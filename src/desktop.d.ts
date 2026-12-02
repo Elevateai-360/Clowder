@@ -14,7 +14,7 @@ import type { AgentPayload, SharePart, ShareSummary } from "./lib/agentSnapshot"
 import type { LocalWriteResult, OpenedShare, ReceivedShare } from "./host/share";
 import type { OrgoComputer, OrgoSize, OrgoStatus } from "./host/orgo";
 import type { PrivateStatus } from "./host/privateDesktop";
-import type { TailscaleStatus } from "./host/tailscale";
+import type { TailnetPeer, TailscaleStatus } from "./host/tailscale";
 import type { McpServer, ProviderConnection } from "./types";
 import type { AppsStatus } from "./host/composio";
 
@@ -110,6 +110,11 @@ export interface SentShare {
 
 export type { LocalWriteResult, OpenedShare, ReceivedShare };
 export type { OrgoComputer, OrgoSize, OrgoStatus, PrivateStatus, TailscaleStatus };
+/** the other machines on the tailnet (without their SSH host keys) */
+export interface TailnetMachines {
+  state: TailscaleStatus["state"];
+  machines: Omit<TailnetPeer, "hostKeys">[];
+}
 
 /** The Clowder account (Google sign-in). The session token never reaches the page. */
 export interface AccountUser {
@@ -248,6 +253,10 @@ declare global {
         create: (input: { name?: string; size?: OrgoSize }) => Promise<OrgoComputer>;
         action: (id: string, action: "start" | "stop" | "delete") => Promise<void>;
         screenshot: (id: string) => Promise<{ url: string; width: number; height: number }>;
+      };
+      tailnet?: {
+        machines: () => Promise<TailnetMachines>;
+        test: (host: string, user: string) => Promise<{ ok: boolean; text: string; checkUrl?: string }>;
       };
       privateDesktop?: {
         status: () => Promise<PrivateStatus>;

@@ -206,6 +206,40 @@ export async function syncTailscale(api: { running: boolean; port: number }): Pr
   }
 }
 
+/** Another machine on the user's tailnet. */
+export interface TailnetPeer {
+  /** its short name, e.g. home-server */
+  name: string;
+  /** its full tailnet name, e.g. home-server.tail1234.ts.net */
+  dnsName: string;
+  /** linux, macOS, windows, iOS, android… as Tailscale reports it */
+  os: string;
+  online: boolean;
+  /** Tailscale SSH is on there (it publishes its SSH host keys) */
+  ssh: boolean;
+  /** its SSH host keys ("ssh-ed25519 AAAA…"), to check we reach the right machine */
+  hostKeys: string[];
+}
+
+/** The other machines on the tailnet; empty when Tailscale isn't running here. */
+export async function tailnetPeers(): Promise<TailnetPeer[]> {
+  const r = await run(["status", "--json"]);
+  if (r.missing || r.code !== 0) return [];
+  try {
+    const j = JSON.parse(r.out) as { Peer?: Record<string, { HostName?: string; DNSName?: string; OS?: string; Online?: boolean; sshHostKeys?: string[] | null }> };
+    return Object.values(j.Peer ?? {})
+      .map((p) => {
+        const dnsName = (p.DNSName ?? "").replace(/\.$/, "");
+        const hostKeys = (p.sshHostKeys ?? []).filter((k) => typeof k === "string" && /^[\w@.-]+ [A-Za-z0-9+/=]+$/.test(k.trim())).map((k) => k.trim());
+        return { name: dnsName.split(".")[0] || p.HostName || "?", dnsName, os: p.OS ?? "", online: p.Online === true, ssh: hostKeys.length > 0, hostKeys };
+      })
+      .filter((p) => p.dnsName)
+      .sort((a, b) => Number(b.online) - Number(a.online) || a.name.localeCompare(b.name));
+  } catch {
+    return [];
+  }
+}
+
 /** Who called, when the call came through Tailscale Serve (it adds this for tailnet users). */
 export function tailnetCaller(headers: Record<string, string | string[] | undefined>): string | undefined {
   const login = headers["tailscale-user-login"];

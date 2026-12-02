@@ -9,7 +9,7 @@ export type AvatarState =
   | "queued";
 
 /** Where an agent's computer work happens (Screen tab → "Where it works"). */
-export type Workplace = "auto" | "cloud" | "private" | "pc" | "browser" | "off";
+export type Workplace = "auto" | "cloud" | "private" | "remote" | "pc" | "browser" | "off";
 
 /** How hard the model thinks. Maps to Claude's `output_config.effort`. */
 export type ThinkingLevel = "auto" | "low" | "medium" | "high" | "xhigh" | "max";
@@ -40,6 +40,8 @@ export interface Bot {
   computerLabel: string;
   /** the Orgo cloud computer this agent works on when its workplace is "cloud" */
   cloudComputerId?: string;
+  /** one of the user's own computers on their tailnet, when its workplace is "remote" (never shared) */
+  remoteComputer?: { host: string; user: string; name: string };
   /** tool groups switched off for this agent: "web", "files", or an MCP server id */
   disabledTools?: string[];
   /**

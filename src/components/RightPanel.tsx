@@ -23,6 +23,7 @@ import {
   RotateCw,
   Sparkles,
   Table,
+  TerminalSquare,
   Timer,
   Upload,
   X,
@@ -36,6 +37,7 @@ import { addLoadedTable, BUILT_IN_TABLES, runWorkspaceQuery, type Row } from "..
 import type { AgentBrowserState } from "../desktop";
 import { CloudComputerPicker, CloudScreen, useOrgo } from "./OrgoComputers";
 import { PrivateDesktopHint, PrivateScreen } from "./PrivateDesktop";
+import { RemoteComputerPicker, RemotePreview } from "./RemoteComputers";
 
 const TABS: { id: RightTab; label: string; icon: typeof Monitor }[] = [
   { id: "screen", label: "Screen", icon: Monitor },
@@ -105,6 +107,13 @@ const PLACES: { id: Workplace; label: string; sub?: string; icon: typeof Monitor
     icon: BotIcon,
     text: "Works on a Linux desktop of its own on this computer, kept apart from yours: it can't see your files or drives. It sees the screen through screenshots, and clicks, types and runs commands there. Those actions ask first unless you allow them in Permissions.",
   },
+  {
+    id: "remote",
+    label: "My computer",
+    sub: "Tailscale",
+    icon: TerminalSquare,
+    text: "Works on one of your own Linux or Mac computers over your private Tailscale network. It runs commands there in a shell, as the user you pick; no screen yet. Each command asks first unless you allow it in Permissions.",
+  },
   { id: "pc", label: "This PC", icon: Monitor, text: "Can also see and use your other windows — reading their buttons and fields as text, clicking and typing. Every action asks first unless you allow it in Permissions. Clowder's own window is never touched." },
   { id: "browser", label: "Browser", icon: Globe, text: "Only the built-in browser — the safest option for web tasks. No files, no other windows." },
   { id: "off", label: "Off", icon: Power, text: "No browser, files or computer use. The agent can still chat, search the web and ask teammates." },
@@ -119,10 +128,12 @@ function ScreenTab({ bot }: { bot: Bot }) {
     <div className="space-y-3 px-4 pb-6">
       <div className="flex items-baseline justify-between">
         <p className="text-[12.5px] text-ink-secondary">{bot.computerLabel}</p>
-        <p className="text-[11px] text-ink-tertiary">{bot.workplace === "cloud" ? "cloud" : "this computer"}</p>
+        <p className="text-[11px] text-ink-tertiary">{bot.workplace === "cloud" ? "cloud" : bot.workplace === "remote" ? "your computer" : "this computer"}</p>
       </div>
       <div className="relative aspect-[16/10] overflow-hidden rounded-[10px] ring-1 ring-white/[0.07]">
-        {bot.workplace === "private" ? (
+        {bot.workplace === "remote" ? (
+          <RemotePreview bot={bot} />
+        ) : bot.workplace === "private" ? (
           <PrivateScreen every={running ? 4000 : 15000} className="absolute inset-0" />
         ) : bot.workplace === "cloud" && bot.cloudComputerId ? (
           <CloudPreview id={bot.cloudComputerId} busy={running} />
@@ -164,6 +175,11 @@ function ScreenTab({ bot }: { bot: Bot }) {
         {place.id === "private" && (
           <div className="mt-2.5">
             <PrivateDesktopHint />
+          </div>
+        )}
+        {place.id === "remote" && (
+          <div className="mt-2.5">
+            <RemoteComputerPicker bot={bot} />
           </div>
         )}
         {place.id === "pc" && !window.desktop?.browser && <p className="mt-1.5 text-[11.5px] text-ink-tertiary">Needs the Clowder desktop app on Windows.</p>}

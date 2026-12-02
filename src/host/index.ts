@@ -35,6 +35,7 @@ import * as share from "./share";
 import * as orgo from "./orgo";
 import * as privateDesktop from "./privateDesktop";
 import * as tailscale from "./tailscale";
+import * as remoteComputer from "./remoteComputer";
 import { memoryDir } from "./memory";
 import { load as loadLearned } from "./learning";
 import {
@@ -638,6 +639,14 @@ export function registerHost(deps: HostDeps): HostApi {
   }
   ipcMain.handle("tailscale:status", () => tailscale.tailscaleStatus(apiStatus().port));
   ipcMain.handle("tailscale:publish", (_event, on: unknown) => tailscale.setPublish(on === true, apiStatus()));
+
+  // your own computers on the tailnet, as a place agents work (over Tailscale SSH)
+  remoteComputer.initRemoteComputers({ dir });
+  ipcMain.handle("tailnet:machines", async () => {
+    const [st, peers] = await Promise.all([tailscale.tailscaleStatus(apiStatus().port), tailscale.tailnetPeers()]);
+    return { state: st.state, machines: peers.map(({ hostKeys: _keys, ...p }) => p) };
+  });
+  ipcMain.handle("tailnet:test", (_event, host: unknown, user: unknown) => remoteComputer.testRemote(user, host));
   ipcMain.handle("botapi:new-key", (_event, botId: string) => newKey(String(botId)));
   ipcMain.handle("botapi:revoke-key", (_event, botId: string) => revokeKey(String(botId)));
   ipcMain.handle("botapi:new-hook", (_event, automationId: string) => newHook(String(automationId)));

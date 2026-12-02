@@ -35,7 +35,7 @@ const oneOf = <T extends string>(v: unknown, options: readonly T[], fallback: T)
 const color = (v: unknown, fallback: string) => (typeof v === "string" && /^#[0-9a-f]{3,8}$/i.test(v) ? v : fallback);
 
 const THINKING: ThinkingLevel[] = ["auto", "low", "medium", "high", "xhigh", "max"];
-const WORKPLACES: Workplace[] = ["auto", "cloud", "private", "pc", "browser", "off"];
+const WORKPLACES: Workplace[] = ["auto", "cloud", "private", "remote", "pc", "browser", "off"];
 const BUILTIN_TOOLS = ["web", "files", "browser", "data", "computer"];
 const LONG = 200_000;
 const MAX_INSTRUCTIONS = 50_000;

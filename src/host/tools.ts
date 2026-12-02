@@ -15,6 +15,7 @@ import * as browser from "./browser";
 import * as computer from "./computer";
 import * as orgo from "./orgo";
 import * as privateDesktop from "./privateDesktop";
+import * as remoteComputer from "./remoteComputer";
 import * as memory from "./memory";
 import * as learning from "./learning";
 
@@ -542,7 +543,9 @@ export async function buildHostTools(
   if (req.tools.browser) tools.push(...browserTools(browser.browserKey(req.tools.browserKey)));
   if (req.tools.data) tools.push(dataTool);
   if (req.tools.computer && computer.computerSupported()) tools.push(...computerTools());
-  if (req.tools.cloud === privateDesktop.PRIVATE_ID) tools.push(...cloudTools(privateDriver, "private desktop"));
+  const remote = remoteComputer.parseRemote(req.tools.cloud);
+  if (remote) tools.push(...cloudTools(remoteDriver(remote.user, remote.host), `computer ${remote.host.split(".")[0]}`));
+  else if (req.tools.cloud === privateDesktop.PRIVATE_ID) tools.push(...cloudTools(privateDriver, "private desktop"));
   else if (req.tools.cloud && orgo.isComputerId(req.tools.cloud)) tools.push(...cloudTools(orgoDriver(req.tools.cloud), "cloud computer"));
   if (req.tools.workspace) tools.push(...workspaceTools());
   if (req.tools.memory) tools.push(...memoryTools(req.botId), ...learningTools(req.botId, req.threadId, !!req.tools.workspace));
@@ -568,11 +571,11 @@ export async function buildHostTools(
 
 /** A Linux desktop an agent sees through screenshots and drives with clicks, keys and commands. */
 interface DesktopDriver {
-  screenshot: (opts: { quality?: number }) => Promise<orgo.Screenshot>;
-  click: (x: number, y: number, button: "left" | "right" | "middle", double: boolean) => Promise<string>;
-  typeText: (text: string) => Promise<string>;
-  pressKey: (key: string) => Promise<string>;
-  scroll: (x: number, y: number, direction: "up" | "down", amount: number) => Promise<string>;
+  screenshot?: (opts: { quality?: number }) => Promise<orgo.Screenshot>;
+  click?: (x: number, y: number, button: "left" | "right" | "middle", double: boolean) => Promise<string>;
+  typeText?: (text: string) => Promise<string>;
+  pressKey?: (key: string) => Promise<string>;
+  scroll?: (x: number, y: number, direction: "up" | "down", amount: number) => Promise<string>;
   bash: (command: string, timeout: number) => Promise<string>;
   /** extra notes for the shell tool */
   shellNote?: string;
@@ -598,12 +601,19 @@ const privateDriver: DesktopDriver = {
     " You are a normal user without admin rights (no sudo). Commands end with the call, background jobs too: to open an app on the screen, run clowder-open APP (for example clowder-open epiphany-browser https://example.com, or clowder-open xfce4-terminal).",
 };
 
-/** The agent's Linux desktop (an Orgo cloud computer or the private desktop on this PC): screenshots, clicks, keys and commands. */
+/** One of the user's own computers on their tailnet: only the shell, over Tailscale SSH. */
+const remoteDriver = (user: string, host: string): DesktopDriver => ({
+  bash: (c, t) => remoteComputer.runRemote(user, host, c, t),
+  shellNote:
+    " This is the user's own computer, reached over their private Tailscale network: work carefully, never delete or overwrite files you didn't create unless asked, and say what you changed. There is no screen to look at, only this shell.",
+});
+
+/** The agent's Linux desktop (an Orgo cloud computer, the private desktop on this PC, or the user's own computer): screenshots, clicks, keys and commands. */
 function cloudTools(d: DesktopDriver, where: string): HostTool[] {
   const obj = (props: Record<string, unknown> = {}, required: string[] = []) => ({ type: "object" as const, properties: props, required, additionalProperties: false });
   const n = (v: unknown, d = 0) => (typeof v === "number" && Number.isFinite(v) ? v : d);
   const xy = { x: { type: "number", description: "Pixels from the left edge of the screenshot" }, y: { type: "number", description: "Pixels from the top edge of the screenshot" } };
-  return [
+  const all: HostTool[] = [
     {
       name: "cloud_screenshot",
       description:
@@ -611,7 +621,7 @@ function cloudTools(d: DesktopDriver, where: string): HostTool[] {
       schema: obj(),
       describe: () => "screenshot",
       run: async () => {
-        const shot = await d.screenshot({ quality: 70 });
+        const shot = await d.screenshot!({ quality: 70 });
         return { text: `Screenshot of the ${where}, ${shot.width}x${shot.height}.`, image: { data: shot.data, mediaType: shot.mediaType } };
       },
     },
@@ -621,7 +631,7 @@ function cloudTools(d: DesktopDriver, where: string): HostTool[] {
       schema: obj({ ...xy, button: { type: "string", enum: ["left", "right", "middle"] }, double: { type: "boolean" } }, ["x", "y"]),
       describe: (i) => `${i.double ? "double-click" : "click"} ${Math.round(n(i.x))}, ${Math.round(n(i.y))}`,
       preview: (i) => `${i.double ? "Double-click" : "Click"} at ${Math.round(n(i.x))}, ${Math.round(n(i.y))} on the ${where}`,
-      run: async (i) => ({ text: await d.click(n(i.x), n(i.y), i.button === "right" || i.button === "middle" ? i.button : "left", i.double === true) }),
+      run: async (i) => ({ text: await d.click!(n(i.x), n(i.y), i.button === "right" || i.button === "middle" ? i.button : "left", i.double === true) }),
     },
     {
       name: "cloud_type",
@@ -629,7 +639,7 @@ function cloudTools(d: DesktopDriver, where: string): HostTool[] {
       schema: obj({ text: { type: "string" } }, ["text"]),
       describe: (i) => `type ${str(i.text).length} characters`,
       preview: (i) => `Type on the ${where}: ${str(i.text).slice(0, 300)}`,
-      run: async (i) => ({ text: await d.typeText(str(i.text)) }),
+      run: async (i) => ({ text: await d.typeText!(str(i.text)) }),
     },
     {
       name: "cloud_key",
@@ -637,7 +647,7 @@ function cloudTools(d: DesktopDriver, where: string): HostTool[] {
       schema: obj({ key: { type: "string" } }, ["key"]),
       describe: (i) => str(i.key),
       preview: (i) => `Press ${str(i.key)} on the ${where}`,
-      run: async (i) => ({ text: await d.pressKey(str(i.key)) }),
+      run: async (i) => ({ text: await d.pressKey!(str(i.key)) }),
     },
     {
       name: "cloud_scroll",
@@ -645,7 +655,7 @@ function cloudTools(d: DesktopDriver, where: string): HostTool[] {
       schema: obj({ ...xy, direction: { type: "string", enum: ["up", "down"] }, amount: { type: "number" } }, ["x", "y", "direction"]),
       describe: (i) => `scroll ${str(i.direction)} ${Math.round(n(i.amount, 3))}`,
       preview: (i) => `Scroll ${str(i.direction)} on the ${where}`,
-      run: async (i) => ({ text: await d.scroll(n(i.x), n(i.y), i.direction === "up" ? "up" : "down", n(i.amount, 3)) }),
+      run: async (i) => ({ text: await d.scroll!(n(i.x), n(i.y), i.direction === "up" ? "up" : "down", n(i.amount, 3)) }),
     },
     {
       name: "cloud_bash",
@@ -658,4 +668,6 @@ ${str(i.command).slice(0, 1000)}`,
       run: async (i) => ({ text: await d.bash(str(i.command), n(i.timeout, 120)) }),
     },
   ];
+  // a computer with no screen here (the user's own, over SSH) gets only the shell
+  return d.screenshot ? all : all.filter((t) => t.name === "cloud_bash");
 }

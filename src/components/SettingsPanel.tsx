@@ -934,7 +934,7 @@ const selectCls = "h-8 rounded-[8px] bg-field px-2 text-[12.5px] text-ink outlin
 const smallBtn = "h-8 shrink-0 rounded-[8px] px-3 text-[12px] text-ink ring-1 ring-white/[0.1] transition hover:bg-white/[0.06] disabled:opacity-40";
 const errText = (e: unknown) => (e instanceof Error ? e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, "") : "Something went wrong.");
 
-const PLACE_LABEL: Record<string, string> = { auto: "Auto", cloud: "Cloud computer", private: "Private desktop", pc: "This PC", browser: "Browser only", off: "Off" };
+const PLACE_LABEL: Record<string, string> = { auto: "Auto", cloud: "Cloud computer", private: "Private desktop", remote: "My computer", pc: "This PC", browser: "Browser only", off: "Off" };
 
 /** Settings → Desktops & browser: the agents' browser, the desktops they can use, and who works where. */
 function DesktopsSection() {
@@ -1031,6 +1031,7 @@ function DesktopsSection() {
                 <span className="shrink-0 text-ink-tertiary">
                   {PLACE_LABEL[b.workplace] ?? b.workplace}
                   {b.workplace === "cloud" ? ` · ${computers.find((c) => c.id === b.cloudComputerId)?.name ?? "no computer picked"}` : ""}
+                  {b.workplace === "remote" ? ` · ${b.remoteComputer ? `${b.remoteComputer.name} as ${b.remoteComputer.user}` : "no computer picked"}` : ""}
                 </span>
               </div>
             ))}

@@ -1179,7 +1179,9 @@ function hostToolConfig(s: AppState, bot: Bot): RunRequest["tools"] {
         ? bot.cloudComputerId
         : place === "private" && window.desktop?.privateDesktop
           ? "private-desktop"
-          : undefined,
+          : place === "remote" && bot.remoteComputer && window.desktop?.tailnet
+            ? `remote:${bot.remoteComputer.user}@${bot.remoteComputer.host}`
+            : undefined,
     // only the Chief of Staff changes the team and its routines
     workspace: !!bot.chief && !!window.desktop?.workspace,
     memory: bot.memory !== false && !!window.desktop?.memory,
@@ -1191,7 +1193,7 @@ function hostToolNames(tools: RunRequest["tools"], protocol: string): string[] {
   const names: string[] = [];
   if (tools.web) names.push(...(protocol === "anthropic" ? ["web_search", "web_fetch"] : ["fetch_url"]));
   if (tools.files) names.push("list_files", "read_file", "write_file");
-  if (tools.cloud) names.push("cloud_screenshot", "cloud_click", "cloud_type", "cloud_key", "cloud_scroll", "cloud_bash");
+  if (tools.cloud) names.push(...(tools.cloud.startsWith("remote:") ? ["cloud_bash"] : ["cloud_screenshot", "cloud_click", "cloud_type", "cloud_key", "cloud_scroll", "cloud_bash"]));
   if (tools.browser)
     names.push(
       "browser_open, browser_read, browser_click, browser_type, browser_scroll and browser_back: a real browser the user watches live in the Browser tab and can sign in to — use it to see, click through or scroll pages (prefer it over app connectors for just looking at a site)",

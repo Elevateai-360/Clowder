@@ -256,6 +256,11 @@ try {
       remove: () => ipcRenderer.invoke("private:remove"),
       screenshot: () => ipcRenderer.invoke("private:screenshot"),
     },
+    // your own computers on your tailnet, for agents to work on over Tailscale SSH
+    tailnet: {
+      machines: () => ipcRenderer.invoke("tailnet:machines"),
+      test: (host, user) => ipcRenderer.invoke("tailnet:test", host, user),
+    },
     // Share agent: packing, upload and the share list run in the main process
     share: {
       preview: (payload, parts) => ipcRenderer.invoke("share:preview", payload, parts),
