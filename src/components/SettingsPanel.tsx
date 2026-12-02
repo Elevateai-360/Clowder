@@ -1,3 +1,8 @@
+import { useOrgo } from "./OrgoComputers";
+import { BrowserProfilesGroup } from "./BrowserProfiles";
+import { PrivateDesktopPanel } from "./PrivateDesktop";
+import { PinnedPagesGroup } from "./PinnedPages";
+import { ThemesGroups } from "./ThemesSection";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowUpRight,
@@ -23,6 +28,7 @@ import {
   Wallet,
   X,
 } from "lucide-react";
+import { HardDrive as HardDriveIcon, Monitor as MonitorIcon } from "lucide-react";
 import { allConnections, modelRef } from "../lib/providers";
 import { formatUsd, priceFor, spendSince, startOfMonth } from "../lib/pricing";
 import { updatesApi, useUpdates } from "../lib/updates";
@@ -49,12 +55,14 @@ const GROUPS: Group[] = [
     icon: Laptop,
     items: [
       { id: "devices", label: "Devices", icon: Network },
+      { id: "desktops", label: "Desktops & browser", icon: MonitorIcon },
       { id: "phone", label: "Phone & devices", icon: Smartphone, advanced: true },
       { id: "ai", label: "AI", icon: Sparkles },
       { id: "permissions", label: "Permissions", icon: ShieldCheck, advanced: true },
       { id: "vault", label: "Vault", icon: Lock },
       { id: "spending", label: "Spending", icon: Wallet },
       { id: "import", label: "Import & export", icon: Upload },
+      { id: "storage", label: "Storage", icon: HardDriveIcon },
       { id: "database", label: "Data", icon: Database, advanced: true },
       { id: "audit", label: "Audit log", icon: ScrollText, advanced: true },
       { id: "features", label: "Features", icon: ToggleLeft },
@@ -199,6 +207,10 @@ function Section({ id }: { id: string }) {
       return <Account />;
     case "billing":
       return <Billing />;
+    case "desktops":
+      return <DesktopsSection />;
+    case "storage":
+      return <StorageSection />;
     case "appearance":
       return <Appearance />;
     case "updates":
@@ -764,9 +776,12 @@ function Updates() {
 
 function Appearance() {
   const prefs = useApp((s) => s.prefs);
+  const chat = { toolCalls: true, width: "standard" as const, font: "default" as const, ...prefs.chat };
+  const sidebar = { threads: true, tools: "rows" as const, ...prefs.sidebar };
   return (
     <>
       <Title title="Appearance" sub="How Clowder looks on this computer." />
+      <ThemesGroups Group={Group} Row={Row} />
       <Group title="Theme">
         <Row label="Mode" hint="System follows your computer's light or dark setting.">
           <div className="flex gap-1 rounded-[9px] bg-sunken p-1">
@@ -794,6 +809,38 @@ function Appearance() {
           <Switch label="Reduce motion" checked={prefs.reduceMotion} onChange={(v) => setPrefs({ reduceMotion: v })} />
         </Row>
       </Group>
+      <Group title="Chat">
+        <Row label="Show tool steps" hint="The searches, files and clicks behind each reply. Failures always show.">
+          <Switch label="Show tool steps" checked={chat.toolCalls} onChange={(v) => setPrefs({ chat: { ...chat, toolCalls: v } })} />
+        </Row>
+        <Row label="Chat width" hint="How wide messages can grow on this computer.">
+          <select value={chat.width} onChange={(e) => setPrefs({ chat: { ...chat, width: e.target.value as typeof chat.width } })} aria-label="Chat width" className={selectCls}>
+            <option value="standard">Standard</option>
+            <option value="wide">Wide</option>
+            <option value="full">Full width</option>
+          </select>
+        </Row>
+        <Row label="Interface font" hint="The font for the whole app on this computer.">
+          <select value={chat.font} onChange={(e) => setPrefs({ chat: { ...chat, font: e.target.value as typeof chat.font } })} aria-label="Interface font" className={selectCls}>
+            <option value="default">Default</option>
+            <option value="system">System</option>
+            <option value="serif">Serif</option>
+            <option value="mono">Monospace</option>
+          </select>
+        </Row>
+      </Group>
+      <Group title="Sidebar">
+        <Row label="Thread lists" hint="The selected agent's threads under the agents. Hiding them keeps every thread.">
+          <Switch label="Thread lists" checked={sidebar.threads} onChange={(v) => setPrefs({ sidebar: { ...sidebar, threads: v } })} />
+        </Row>
+        <Row label="Shortcuts" hint="Automations and Tasks as labelled rows, or as icons only.">
+          <select value={sidebar.tools} onChange={(e) => setPrefs({ sidebar: { ...sidebar, tools: e.target.value as typeof sidebar.tools } })} aria-label="Shortcuts" className={selectCls}>
+            <option value="rows">Rows</option>
+            <option value="icons">Icons</option>
+          </select>
+        </Row>
+      </Group>
+      <PinnedPagesGroup Group={Group} Row={Row} />
     </>
   );
 }
@@ -878,5 +925,188 @@ function Stat({ label, value, sub }: { label: string; value: string; sub: string
       <p className="text-[18px] font-semibold tabular-nums text-ink">{value}</p>
       <p className="text-[11px] text-ink-tertiary">{sub}</p>
     </div>
+  );
+}
+
+const selectCls = "h-8 rounded-[8px] bg-field px-2 text-[12.5px] text-ink outline-none ring-1 ring-white/[0.08] focus:ring-white/25";
+const smallBtn = "h-8 shrink-0 rounded-[8px] px-3 text-[12px] text-ink ring-1 ring-white/[0.1] transition hover:bg-white/[0.06] disabled:opacity-40";
+const errText = (e: unknown) => (e instanceof Error ? e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, "") : "Something went wrong.");
+
+const PLACE_LABEL: Record<string, string> = { auto: "Auto", cloud: "Cloud computer", private: "Private desktop", pc: "This PC", browser: "Browser only", off: "Off" };
+
+/** Settings → Desktops & browser: the agents' browser, the desktops they can use, and who works where. */
+function DesktopsSection() {
+  const features = useApp((s) => s.prefs.features);
+  const bots = useApp((s) => s.bots);
+  const orgo = useOrgo();
+  const api = window.desktop?.browser;
+  const [proxy, setProxy] = useState("");
+  const [savedProxy, setSavedProxy] = useState("");
+  const [proxyError, setProxyError] = useState<string | null>(null);
+  useEffect(() => {
+    void api
+      ?.getProxy?.()
+      .then((p) => {
+        setProxy(p);
+        setSavedProxy(p);
+      })
+      .catch(() => undefined);
+  }, [api]);
+  const computers = orgo?.computers ?? [];
+  return (
+    <>
+      <Title title="Desktops & browser" sub="Where your agents open websites and work on computers." />
+      <Group title="Browser">
+        <Row label="Built-in browser" hint="Agents may open pages in the Browser tab.">
+          <Switch label="Built-in browser" checked={features.browser} onChange={(v) => setPrefs({ features: { ...features, browser: v } })} />
+        </Row>
+        <Row label="SOCKS5 proxy" hint="Sends the agents' browser through a proxy, like socks5://127.0.0.1:1080. Local and private addresses never use it. Empty means off.">
+          {api?.setProxy ? (
+            <div className="flex gap-1.5">
+              <input
+                value={proxy}
+                onChange={(e) => setProxy(e.target.value)}
+                placeholder="socks5://127.0.0.1:1080"
+                aria-label="SOCKS5 proxy"
+                className="h-8 w-[220px] min-w-0 rounded-[8px] bg-field px-2.5 font-mono text-[12px] text-ink outline-none ring-1 ring-white/[0.08] focus:ring-white/25"
+              />
+              <button
+                type="button"
+                className={smallBtn}
+                disabled={proxy.trim() === savedProxy}
+                onClick={() => {
+                  setProxyError(null);
+                  void api
+                    .setProxy!(proxy.trim())
+                    .then((p) => {
+                      setProxy(p);
+                      setSavedProxy(p);
+                      toast(p ? "Proxy on for the agents' browser" : "Proxy off");
+                    })
+                    .catch((e: unknown) => setProxyError(errText(e)));
+                }}
+              >
+                Save
+              </button>
+            </div>
+          ) : (
+            <span className="text-[11.5px] text-ink-tertiary">Desktop app only</span>
+          )}
+        </Row>
+        {proxyError && (
+          <p role="alert" className="px-3.5 pb-3 text-[11.5px] text-danger">
+            {proxyError}
+          </p>
+        )}
+      </Group>
+      <BrowserProfilesGroup Group={Group} Row={Row} />
+      <Group title="Desktops">
+        <Row
+          label="Cloud computers"
+          hint={orgo?.connected ? `Orgo · ${computers.length} computer${computers.length === 1 ? "" : "s"}` : "Linux desktops in the cloud on your own Orgo account, so nothing runs on this computer."}
+        >
+          <button type="button" className={smallBtn} onClick={() => openSheet("settings", { section: "devices" })}>
+            {orgo?.connected ? "Manage" : "Set up"}
+          </button>
+        </Row>
+        <div>
+          <p className="px-3.5 pt-3 text-[12.5px] text-ink">Private desktop on this computer</p>
+          <PrivateDesktopPanel />
+        </div>
+        <Row label="Your own servers" hint="A cloud desktop you run yourself, sharing this workspace through your database.">
+          <button type="button" className={smallBtn} onClick={() => openSheet("settings", { section: "devices" })}>
+            Manage
+          </button>
+        </Row>
+      </Group>
+      <Group title="Where each agent works">
+        <div className="divide-y divide-white/[0.05]">
+          {bots
+            .filter((b) => !b.hidden)
+            .map((b) => (
+              <div key={b.id} className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-[12.5px]">
+                <span className="truncate text-ink">{b.name}</span>
+                <span className="shrink-0 text-ink-tertiary">
+                  {PLACE_LABEL[b.workplace] ?? b.workplace}
+                  {b.workplace === "cloud" ? ` · ${computers.find((c) => c.id === b.cloudComputerId)?.name ?? "no computer picked"}` : ""}
+                </span>
+              </div>
+            ))}
+        </div>
+      </Group>
+    </>
+  );
+}
+
+/** Settings → Storage: what Clowder keeps on this computer, and what can be cleared. */
+function StorageSection() {
+  const api = window.desktop?.storage;
+  const [items, setItems] = useState<{ id: string; label: string; bytes: number }[] | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const load = () => {
+    void api
+      ?.info()
+      .then(setItems)
+      .catch(() => setItems([]));
+  };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(load, [api]);
+  const size = (b: number) => (b < 1024 * 1024 ? `${Math.max(0, Math.round(b / 1024))} KB` : b < 1024 ** 3 ? `${(b / 1024 / 1024).toFixed(1)} MB` : `${(b / 1024 ** 3).toFixed(2)} GB`);
+  const clear = (kind: "runs" | "browser-cache" | "browser-signout", ask?: string) => {
+    if (!api || (ask && !window.confirm(ask))) return;
+    setBusy(kind);
+    void api
+      .clear(kind)
+      .then((msg) => {
+        toast(msg);
+        load();
+      })
+      .catch((e: unknown) => toast(errText(e)))
+      .finally(() => setBusy(null));
+  };
+  return (
+    <>
+      <Title title="Storage" sub="What Clowder keeps on this computer, and what you can clear." />
+      {!api ? (
+        <p className="text-[12px] text-ink-tertiary">Storage details are in the desktop app.</p>
+      ) : (
+        <>
+          <Group title="On this computer">
+            <div className="divide-y divide-white/[0.05]">
+              {(items ?? []).map((i) => (
+                <div key={i.id} className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-[12.5px]">
+                  <span className="text-ink-secondary">{i.label}</span>
+                  <span className="shrink-0 tabular-nums text-ink-tertiary">{size(i.bytes)}</span>
+                </div>
+              ))}
+              {!items && <p className="px-3.5 py-2.5 text-[12px] text-ink-tertiary">Measuring…</p>}
+            </div>
+          </Group>
+          <Group title="Clean up">
+            <Row label="Run history" hint="Finished agent runs kept so a reload can show them. Threads and messages stay.">
+              <button type="button" className={smallBtn} disabled={!!busy} onClick={() => clear("runs")}>
+                Clear
+              </button>
+            </Row>
+            <Row label="Browser cache" hint="Pages the agents' browser saved to load faster. Logins stay.">
+              <button type="button" className={smallBtn} disabled={!!busy} onClick={() => clear("browser-cache")}>
+                Clear
+              </button>
+            </Row>
+            <Row label="Sign agents out of websites" hint="Removes cookies and site data from the agents' browser. They'll need to log in again.">
+              <button
+                type="button"
+                className={smallBtn}
+                disabled={!!busy}
+                onClick={() => clear("browser-signout", "Sign your agents out of every website? They'll need to log in again.")}
+              >
+                Sign out
+              </button>
+            </Row>
+          </Group>
+          <p className="text-[11.5px] leading-4 text-ink-tertiary">Your threads, agent memory and the audit log are never cleared from here.</p>
+        </>
+      )}
+    </>
   );
 }

@@ -17,6 +17,8 @@ export interface ToolOutcome {
   denied?: boolean;
   /** a file the tool wrote, relative to the working folder */
   path?: string;
+  /** a picture for the model to look at (e.g. a screenshot), base64 */
+  image?: { data: string; mediaType: "image/jpeg" | "image/png" };
 }
 
 export interface ClientTool {

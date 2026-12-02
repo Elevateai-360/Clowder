@@ -13,6 +13,8 @@ import type { RunRequest } from "./protocol";
 import { proxyFetch } from "./transport";
 import * as browser from "./browser";
 import * as computer from "./computer";
+import * as orgo from "./orgo";
+import * as privateDesktop from "./privateDesktop";
 import * as memory from "./memory";
 import * as learning from "./learning";
 
@@ -327,6 +329,17 @@ function workspaceTools(): HostTool[] {
   const s = { type: "string" };
   return [
     tool(
+      "set_theme",
+      "Restyle the Clowder app when the user asks for a different look: save a theme and switch to it. Give #hex colours for dark and/or light mode. Keys: canvas (window background), rail (sidebar), panel, card, surface, raised, field (inputs), sunken, line (borders), ink (text), inkSecondary, inkTertiary, accent. Text (ink) must stay easy to read on canvas.",
+      {
+        name: s,
+        dark: { type: "object", description: "Colours for dark mode, e.g. { canvas: '#0b1210', rail: '#0f1814', ink: '#e8f0ec', accent: '#3fbf7f' }" },
+        light: { type: "object", description: "Colours for light mode" },
+      },
+      ["name"],
+      (i) => 'theme "' + str(i.name) + '"',
+    ),
+    tool(
       "create_agent",
       "Create a new agent on the team. Use when the user asks for a new agent/bot/assistant.",
       { name: s, role: { type: "string", description: "Short job title" }, instructions: { type: "string", description: "Standing instructions" }, model: { type: "string", description: "Optional model name; default is your own model" } },
@@ -502,6 +515,7 @@ export function toolSizes(): Record<string, number> {
     browser: browserTools("shared"),
     data: [dataTool],
     computer: computerTools(),
+    cloud: cloudTools(orgoDriver("00000000-0000-0000-0000-000000000000"), "cloud computer"),
     memory: [...memoryTools("x"), ...learningTools("x", "x", false)],
     workspace: workspaceTools(),
   };
@@ -528,6 +542,8 @@ export async function buildHostTools(
   if (req.tools.browser) tools.push(...browserTools(browser.browserKey(req.tools.browserKey)));
   if (req.tools.data) tools.push(dataTool);
   if (req.tools.computer && computer.computerSupported()) tools.push(...computerTools());
+  if (req.tools.cloud === privateDesktop.PRIVATE_ID) tools.push(...cloudTools(privateDriver, "private desktop"));
+  else if (req.tools.cloud && orgo.isComputerId(req.tools.cloud)) tools.push(...cloudTools(orgoDriver(req.tools.cloud), "cloud computer"));
   if (req.tools.workspace) tools.push(...workspaceTools());
   if (req.tools.memory) tools.push(...memoryTools(req.botId), ...learningTools(req.botId, req.threadId, !!req.tools.workspace));
   // servers described by the page never carry headers or borrow the apps id
@@ -548,4 +564,98 @@ export async function buildHostTools(
     }
   }
   return { set: { client: tools, serverWeb: req.tools.web && protocol === "anthropic" }, tools };
+}
+
+/** A Linux desktop an agent sees through screenshots and drives with clicks, keys and commands. */
+interface DesktopDriver {
+  screenshot: (opts: { quality?: number }) => Promise<orgo.Screenshot>;
+  click: (x: number, y: number, button: "left" | "right" | "middle", double: boolean) => Promise<string>;
+  typeText: (text: string) => Promise<string>;
+  pressKey: (key: string) => Promise<string>;
+  scroll: (x: number, y: number, direction: "up" | "down", amount: number) => Promise<string>;
+  bash: (command: string, timeout: number) => Promise<string>;
+  /** extra notes for the shell tool */
+  shellNote?: string;
+}
+
+const orgoDriver = (id: string): DesktopDriver => ({
+  screenshot: (o) => orgo.screenshot(id, o),
+  click: (x, y, b, d) => orgo.click(id, x, y, b, d),
+  typeText: (t) => orgo.typeText(id, t),
+  pressKey: (k) => orgo.pressKey(id, k),
+  scroll: (x, y, dir, n) => orgo.scroll(id, x, y, dir, n),
+  bash: (c, t) => orgo.bash(id, c, t),
+});
+
+const privateDriver: DesktopDriver = {
+  screenshot: (o) => privateDesktop.screenshot(o),
+  click: (x, y, b, d) => privateDesktop.click(x, y, b, d),
+  typeText: (t) => privateDesktop.typeText(t),
+  pressKey: (k) => privateDesktop.pressKey(k),
+  scroll: (x, y, dir, n) => privateDesktop.scroll(x, y, dir, n),
+  bash: (c, t) => privateDesktop.bash(c, t),
+  shellNote:
+    " You are a normal user without admin rights (no sudo). Commands end with the call, background jobs too: to open an app on the screen, run clowder-open APP (for example clowder-open epiphany-browser https://example.com, or clowder-open xfce4-terminal).",
+};
+
+/** The agent's Linux desktop (an Orgo cloud computer or the private desktop on this PC): screenshots, clicks, keys and commands. */
+function cloudTools(d: DesktopDriver, where: string): HostTool[] {
+  const obj = (props: Record<string, unknown> = {}, required: string[] = []) => ({ type: "object" as const, properties: props, required, additionalProperties: false });
+  const n = (v: unknown, d = 0) => (typeof v === "number" && Number.isFinite(v) ? v : d);
+  const xy = { x: { type: "number", description: "Pixels from the left edge of the screenshot" }, y: { type: "number", description: "Pixels from the top edge of the screenshot" } };
+  return [
+    {
+      name: "cloud_screenshot",
+      description:
+        `Take a screenshot of your ${where} (a Linux desktop, normally 1280x720). Look before you act and after each step to check it worked. Coordinates for the other cloud tools are pixels in this picture, from its top-left corner.`,
+      schema: obj(),
+      describe: () => "screenshot",
+      run: async () => {
+        const shot = await d.screenshot({ quality: 70 });
+        return { text: `Screenshot of the ${where}, ${shot.width}x${shot.height}.`, image: { data: shot.data, mediaType: shot.mediaType } };
+      },
+    },
+    {
+      name: "cloud_click",
+      description: `Click on the ${where}'s screen at x, y (from the latest screenshot). Set double for a double-click, or button for right/middle click.`,
+      schema: obj({ ...xy, button: { type: "string", enum: ["left", "right", "middle"] }, double: { type: "boolean" } }, ["x", "y"]),
+      describe: (i) => `${i.double ? "double-click" : "click"} ${Math.round(n(i.x))}, ${Math.round(n(i.y))}`,
+      preview: (i) => `${i.double ? "Double-click" : "Click"} at ${Math.round(n(i.x))}, ${Math.round(n(i.y))} on the ${where}`,
+      run: async (i) => ({ text: await d.click(n(i.x), n(i.y), i.button === "right" || i.button === "middle" ? i.button : "left", i.double === true) }),
+    },
+    {
+      name: "cloud_type",
+      description: `Type text on the ${where}, into whatever has focus (click a field first).`,
+      schema: obj({ text: { type: "string" } }, ["text"]),
+      describe: (i) => `type ${str(i.text).length} characters`,
+      preview: (i) => `Type on the ${where}: ${str(i.text).slice(0, 300)}`,
+      run: async (i) => ({ text: await d.typeText(str(i.text)) }),
+    },
+    {
+      name: "cloud_key",
+      description: `Press a key or combination on the ${where}. X11 key names, case-sensitive, joined with +: "Return", "Tab", "Escape", "BackSpace", "Page_Down", "ctrl+c", "ctrl+shift+t", "alt+F4".`,
+      schema: obj({ key: { type: "string" } }, ["key"]),
+      describe: (i) => str(i.key),
+      preview: (i) => `Press ${str(i.key)} on the ${where}`,
+      run: async (i) => ({ text: await d.pressKey(str(i.key)) }),
+    },
+    {
+      name: "cloud_scroll",
+      description: `Scroll on the ${where} with the pointer at x, y. amount is the number of wheel steps (1-20).`,
+      schema: obj({ ...xy, direction: { type: "string", enum: ["up", "down"] }, amount: { type: "number" } }, ["x", "y", "direction"]),
+      describe: (i) => `scroll ${str(i.direction)} ${Math.round(n(i.amount, 3))}`,
+      preview: (i) => `Scroll ${str(i.direction)} on the ${where}`,
+      run: async (i) => ({ text: await d.scroll(n(i.x), n(i.y), i.direction === "up" ? "up" : "down", n(i.amount, 3)) }),
+    },
+    {
+      name: "cloud_bash",
+      description:
+        `Run a shell command on the ${where} (Linux, bash) and get its output and exit code. Faster than clicking for files, installs and scripts. timeout is in seconds (max 300).${d.shellNote ?? ""}`,
+      schema: obj({ command: { type: "string" }, timeout: { type: "number" } }, ["command"]),
+      describe: (i) => str(i.command).slice(0, 80),
+      preview: (i) => `Run on the ${where}:
+${str(i.command).slice(0, 1000)}`,
+      run: async (i) => ({ text: await d.bash(str(i.command), n(i.timeout, 120)) }),
+    },
+  ];
 }

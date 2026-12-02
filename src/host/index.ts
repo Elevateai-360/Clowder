@@ -5,6 +5,9 @@
  * agent host, the permission engine, the audit log and the database goes
  * through the IPC channels registered here.
  */
+import { clearBrowserData } from "./browser";
+import { applyProxy, forgetBrowser } from "./browser";
+import { clearFinishedRuns } from "./engine";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -29,6 +32,8 @@ import {
 import { stopAllAcp } from "./acp";
 import { accountClient, accountStatus, accountUser, cancelSignIn, initAccount, signIn, signOut, stopAccount } from "./account";
 import * as share from "./share";
+import * as orgo from "./orgo";
+import * as privateDesktop from "./privateDesktop";
 import { memoryDir } from "./memory";
 import { load as loadLearned } from "./learning";
 import {
@@ -87,6 +92,8 @@ export interface HostDeps {
   log: (line: string) => void;
   /** a cloud desktop: headless, keys and database from the environment, nobody to approve things */
   worker?: boolean;
+  /** another computer asked every computer to update (Devices → Update all) */
+  requestUpdate?: () => void;
 }
 
 const DECISIONS = new Set(["allow", "ask", "deny"]);
@@ -153,6 +160,42 @@ export function registerHost(deps: HostDeps): HostApi {
   ipcMain.handle("account:sign-in", () => signIn());
   ipcMain.handle("account:cancel", () => cancelSignIn());
   ipcMain.handle("account:sign-out", () => signOut());
+
+  // Devices → Update all: every other desktop checks for the new version
+  ipcMain.handle("device:update-all", () => {
+    devices.putKv("update-all", { at: Date.now(), from: device.name });
+    return true;
+  });
+
+  /* ------------------------------------------------- cloud computers (Orgo) */
+
+  // each user's own Orgo account; the key stays in the vault, bound to orgo.ai
+  orgo.initOrgo({ dir, secretFor: deps.secretFor, hasSecret: deps.hasSecret, setSecret: deps.setSecret, removeSecret: deps.removeSecret, log: deps.log });
+  ipcMain.handle("orgo:status", () => orgo.orgoStatus());
+  ipcMain.handle("orgo:set-key", (_event, key: unknown) => orgo.setOrgoKey(key));
+  ipcMain.handle("orgo:remove-key", () => orgo.removeOrgoKey());
+  ipcMain.handle("orgo:workspace", (_event, id: unknown) => orgo.setOrgoWorkspace(id));
+  ipcMain.handle("orgo:create", (_event, input: unknown) => orgo.createComputer(input && typeof input === "object" ? (input as { name?: unknown; size?: unknown }) : {}));
+  ipcMain.handle("orgo:action", (_event, id: unknown, action: unknown) => orgo.computerAction(id, action));
+  /* ----------------------------------- private desktop (WSL, this PC) */
+
+  privateDesktop.initPrivateDesktop({ dir, log: deps.log });
+  ipcMain.handle("private:status", () => privateDesktop.privateStatus());
+  ipcMain.handle("private:install-wsl", () => privateDesktop.installWsl());
+  ipcMain.handle("private:setup", () => privateDesktop.setupPrivateDesktop());
+  ipcMain.handle("private:start", () => privateDesktop.startPrivateDesktop());
+  ipcMain.handle("private:stop", () => privateDesktop.stopPrivateDesktop());
+  ipcMain.handle("private:remove", () => privateDesktop.removePrivateDesktop());
+  ipcMain.handle("private:screenshot", async () => {
+    const shot = await privateDesktop.screenshot({ quality: 60, scale: 0.5 });
+    return { url: `data:${shot.mediaType};base64,${shot.data}`, width: shot.width, height: shot.height };
+  });
+
+  ipcMain.handle("orgo:screenshot", async (_event, id: unknown) => {
+    // a small preview for the page (the full-size one is for agents)
+    const shot = await orgo.screenshot(id, { quality: 60, scale: 0.5 });
+    return { url: `data:${shot.mediaType};base64,${shot.data}`, width: shot.width, height: shot.height };
+  });
 
   /* --------------------------------------------------------- share agent */
 
@@ -249,6 +292,8 @@ export function registerHost(deps: HostDeps): HostApi {
         : { platform: process.platform, running: activeRuns().length },
     onKv: (id, doc) => {
       if (id === "botapi") applyShared(doc);
+      // Update all, pressed on another computer (ignored when older than a day)
+      else if (id === "update-all" && !worker && Date.now() - Number((doc as { at?: number } | null)?.at ?? 0) < 86_400_000) deps.requestUpdate?.();
     },
     log: deps.log,
   });
@@ -324,6 +369,71 @@ export function registerHost(deps: HostDeps): HostApi {
 
   const mainWindow = () => deps.BrowserWindow.getAllWindows().find((w) => !w.isDestroyed());
   initBrowser({ window: mainWindow, emit: (s) => broadcast("browser:state", s), log: deps.log });
+
+  // SOCKS5 proxy for the agents' browser, kept per computer (not synced)
+  const proxyFile = path.join(dir, "browser-proxy.json");
+  const readProxy = (): string => {
+    try {
+      return String((JSON.parse(fs.readFileSync(proxyFile, "utf8")) as { rule?: string }).rule ?? "");
+    } catch {
+      return "";
+    }
+  };
+  void applyProxy(readProxy());
+  ipcMain.handle("browser:get-proxy", () => readProxy());
+  ipcMain.handle("browser:forget", (_event, key: unknown) => forgetBrowser(key));
+  ipcMain.handle("browser:set-proxy", async (_event, raw: unknown) => {
+    const rule = typeof raw === "string" ? raw.trim() : "";
+    const m = /^socks5h?:\/\/([A-Za-z0-9.-]{1,253}):(\d{1,5})$/i.exec(rule);
+    if (rule && (!m || Number(m[2]) < 1 || Number(m[2]) > 65535)) throw new Error("Use the form socks5://host:port, for example socks5://127.0.0.1:1080.");
+    const normal = m ? `socks5://${m[1]}:${m[2]}` : "";
+    fs.writeFileSync(proxyFile, JSON.stringify({ rule: normal }), { encoding: "utf8", mode: 0o600 });
+    await applyProxy(normal);
+    deps.log(`browser: proxy ${normal ? "on" : "off"}`);
+    return normal;
+  });
+
+  // Settings → Storage: what Clowder keeps here, and what can be cleared
+  const sizeOf = (p: string, depth = 0): number => {
+    try {
+      const st = fs.statSync(p);
+      if (!st.isDirectory()) return st.size;
+      if (depth > 8) return 0;
+      return fs.readdirSync(p).reduce((n, f) => n + sizeOf(path.join(p, f), depth + 1), 0);
+    } catch {
+      return 0;
+    }
+  };
+  const browserDirs = (): string[] => {
+    try {
+      return fs.readdirSync(path.join(dir, "Partitions")).filter((f) => f.startsWith("clowder-browser")).map((f) => path.join(dir, "Partitions", f));
+    } catch {
+      return [];
+    }
+  };
+  ipcMain.handle("storage:info", () => [
+    { id: "workspace", label: "Your workspace: agents, threads and settings", bytes: sizeOf(path.join(dir, "state.json")) },
+    { id: "memory", label: "Agent memory, lessons and playbooks", bytes: sizeOf(path.join(dir, "memory")) },
+    { id: "runs", label: "Run history", bytes: sizeOf(path.join(dir, "runs.json")) },
+    { id: "audit", label: "Audit log", bytes: sizeOf(path.join(dir, "audit.jsonl")) },
+    { id: "browser", label: "Agents' browser data", bytes: browserDirs().reduce((n, d) => n + sizeOf(d), 0) },
+    { id: "cache", label: "App cache", bytes: ["Cache", "Code Cache", "GPUCache"].reduce((n, d) => n + sizeOf(path.join(dir, d)), 0) },
+  ]);
+  ipcMain.handle("storage:clear", async (_event, kind: unknown) => {
+    if (kind === "runs") {
+      const n = clearFinishedRuns();
+      return `Cleared ${n} finished run${n === 1 ? "" : "s"}`;
+    }
+    if (kind === "browser-cache") {
+      await clearBrowserData(dir, "cache");
+      return "Browser cache cleared";
+    }
+    if (kind === "browser-signout") {
+      await clearBrowserData(dir, "signout");
+      return "Agents signed out of every website";
+    }
+    throw new Error("Unknown cleanup.");
+  });
   initComputer(dir);
   ipcMain.handle("browser:state", (_event, key: string) => browserState(browserKey(key)));
   ipcMain.handle("browser:navigate", (_event, url: string, key: string) => browserNavigate(String(url ?? "").slice(0, 2000), browserKey(key)));
@@ -609,6 +719,7 @@ export function registerHost(deps: HostDeps): HostApi {
     stopAllAcp();
     stopAllLocal();
     stopComputer();
+    privateDesktop.stopPrivateDesktopNow();
     stopBotApi();
     devices.stopDevices();
     void stopSync();

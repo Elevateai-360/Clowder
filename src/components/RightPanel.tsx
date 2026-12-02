@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { browserKeyFor } from "../lib/browserProfiles";
 import {
   ArrowLeft,
   ArrowRight,
@@ -33,6 +34,8 @@ import type { Bot, Workplace } from "../types";
 import { Switch } from "./Sheet";
 import { addLoadedTable, BUILT_IN_TABLES, runWorkspaceQuery, type Row } from "../lib/workspaceData";
 import type { AgentBrowserState } from "../desktop";
+import { CloudComputerPicker, CloudScreen, useOrgo } from "./OrgoComputers";
+import { PrivateDesktopHint, PrivateScreen } from "./PrivateDesktop";
 
 const TABS: { id: RightTab; label: string; icon: typeof Monitor }[] = [
   { id: "screen", label: "Screen", icon: Monitor },
@@ -94,8 +97,14 @@ export function RightPanel({ bot, sheet }: { bot: Bot; sheet: boolean }) {
 
 const PLACES: { id: Workplace; label: string; sub?: string; icon: typeof Monitor; text: string; soon?: boolean }[] = [
   { id: "auto", label: "Auto", icon: Sparkles, text: "Uses the built-in browser (Browser tab) and your working folder (Files tab). It won't touch your other windows unless you pick This PC." },
-  { id: "cloud", label: "Cloud desktop", sub: "Soon", icon: Cloud, soon: true, text: "A remote desktop that keeps working while this computer sleeps. Not available yet." },
-  { id: "private", label: "Private desktop", sub: "Soon", icon: BotIcon, soon: true, text: "A separate desktop on this computer. Not available yet." },
+  { id: "cloud", label: "Cloud computer", sub: "Orgo", icon: Cloud, text: "Works on a Linux desktop in the cloud, on your Orgo account. It sees the screen through screenshots, and clicks, types and runs commands there. Those actions ask first unless you allow them in Permissions. Your own computer isn't touched." },
+  {
+    id: "private",
+    label: "Private desktop",
+    sub: "This PC",
+    icon: BotIcon,
+    text: "Works on a Linux desktop of its own on this computer, kept apart from yours: it can't see your files or drives. It sees the screen through screenshots, and clicks, types and runs commands there. Those actions ask first unless you allow them in Permissions.",
+  },
   { id: "pc", label: "This PC", icon: Monitor, text: "Can also see and use your other windows — reading their buttons and fields as text, clicking and typing. Every action asks first unless you allow it in Permissions. Clowder's own window is never touched." },
   { id: "browser", label: "Browser", icon: Globe, text: "Only the built-in browser — the safest option for web tasks. No files, no other windows." },
   { id: "off", label: "Off", icon: Power, text: "No browser, files or computer use. The agent can still chat, search the web and ask teammates." },
@@ -113,7 +122,13 @@ function ScreenTab({ bot }: { bot: Bot }) {
         <p className="text-[11px] text-ink-tertiary">{bot.workplace === "cloud" ? "cloud" : "this computer"}</p>
       </div>
       <div className="relative aspect-[16/10] overflow-hidden rounded-[10px] ring-1 ring-white/[0.07]">
-        <DesktopPreview asleep={off} busy={running} />
+        {bot.workplace === "private" ? (
+          <PrivateScreen every={running ? 4000 : 15000} className="absolute inset-0" />
+        ) : bot.workplace === "cloud" && bot.cloudComputerId ? (
+          <CloudPreview id={bot.cloudComputerId} busy={running} />
+        ) : (
+          <DesktopPreview asleep={off} busy={running} />
+        )}
       </div>
 
       <section className="rounded-[14px] bg-surface p-3.5">
@@ -126,7 +141,7 @@ function ScreenTab({ bot }: { bot: Bot }) {
               <button
                 key={p.id}
                 type="button"
-                disabled={p.soon || (p.id === "pc" && window.desktop?.platform !== "win32")}
+                disabled={p.soon || ((p.id === "pc" || p.id === "private") && window.desktop?.platform !== "win32")}
                 onClick={() => updateBot(bot.id, { workplace: p.id })}
                 aria-pressed={active}
                 className={`lift flex min-h-[62px] flex-col items-center justify-center gap-1 rounded-[10px] px-1 py-2 text-center ring-1 transition ${
@@ -141,6 +156,16 @@ function ScreenTab({ bot }: { bot: Bot }) {
           })}
         </div>
         <p key={place.id} className="mt-2.5 animate-fade-in text-[12px] leading-5 text-ink-secondary">{place.text}</p>
+        {place.id === "cloud" && (
+          <div className="mt-2.5">
+            <CloudComputerPicker value={bot.cloudComputerId} onChange={(id) => updateBot(bot.id, { cloudComputerId: id })} />
+          </div>
+        )}
+        {place.id === "private" && (
+          <div className="mt-2.5">
+            <PrivateDesktopHint />
+          </div>
+        )}
         {place.id === "pc" && !window.desktop?.browser && <p className="mt-1.5 text-[11.5px] text-ink-tertiary">Needs the Clowder desktop app on Windows.</p>}
       </section>
 
@@ -659,7 +684,8 @@ function FilesTab({ bot }: { bot: Bot }) {
 /** The desktop app's real browser, drawn by main over this placeholder and shared with the agents. */
 function LiveBrowser({ bot }: { bot: Bot }) {
   const api = window.desktop!.browser!;
-  const key = bot.ownBrowser ? bot.id : "shared";
+  const profiles = useApp((st) => st.prefs.browserProfiles);
+  const key = browserKeyFor(bot, profiles);
   const enabled = useApp((st) => st.prefs.features.browser);
   const features = useApp((st) => st.prefs.features);
   const sheet = useApp((st) => st.ui.sheet);
@@ -824,4 +850,17 @@ function RecentActions({ bot }: { bot: Bot }) {
       </ol>
     </section>
   );
+}
+
+/** The agent's cloud computer screen: refreshed every few seconds while agents are working. */
+function CloudPreview({ id, busy }: { id: string; busy: boolean }) {
+  const orgo = useOrgo();
+  const computer = orgo?.computers.find((c) => c.id === id);
+  if (!computer)
+    return (
+      <div className="absolute inset-0 grid place-items-center bg-black p-3 text-center text-[11.5px] text-ink-tertiary">
+        {orgo ? "That cloud computer isn't in your Orgo account any more. Pick another below." : "Loading the cloud computer…"}
+      </div>
+    );
+  return <CloudScreen computer={computer} every={busy ? 4000 : 15000} className="absolute inset-0" />;
 }

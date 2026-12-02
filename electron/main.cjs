@@ -1,4 +1,4 @@
-const { app, BrowserWindow, dialog, ipcMain, powerSaveBlocker, safeStorage, shell } = require("electron");
+const { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, powerMonitor, powerSaveBlocker, safeStorage, shell, Tray } = require("electron");
 const fs = require("node:fs");
 const path = require("node:path");
 
@@ -99,6 +99,98 @@ function chromeOptions() {
 
 let mainWindow = null;
 
+/* --------------------------------------------------------- always-on home */
+// This computer as the 24/7 home: opens at sign-in (hidden), stays awake while
+// plugged in, keeps running in the tray when the window is closed.
+const alwaysOnFile = () => path.join(app.getPath("userData"), "always-on.json");
+let alwaysOn = false;
+let quitting = false;
+let tray = null;
+let plugBlocker = null;
+let reloads = [];
+
+function readAlwaysOn() {
+  try {
+    return JSON.parse(fs.readFileSync(alwaysOnFile(), "utf8")).on === true;
+  } catch {
+    return false;
+  }
+}
+const startHidden = () => process.argv.includes("--hidden") && readAlwaysOn();
+
+function syncPlugBlocker() {
+  const want = alwaysOn && !powerMonitor.isOnBatteryPower();
+  if (want && plugBlocker === null) plugBlocker = powerSaveBlocker.start("prevent-app-suspension");
+  if (!want && plugBlocker !== null) {
+    powerSaveBlocker.stop(plugBlocker);
+    plugBlocker = null;
+  }
+}
+
+function showWindow() {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.show();
+    mainWindow.focus();
+  } else createWindow().catch(fatal);
+}
+
+function trayIcon() {
+  for (const p of [path.join(__dirname, "..", "dist", "icon.png"), path.join(__dirname, "..", "public", "icon.png"), path.join(__dirname, "..", "build", "icon.ico")]) {
+    if (!fs.existsSync(p)) continue;
+    const img = nativeImage.createFromPath(p);
+    if (!img.isEmpty()) return img.resize({ width: 16, height: 16 });
+  }
+  return nativeImage.createEmpty();
+}
+
+function applyAlwaysOn(on) {
+  alwaysOn = on === true && !WORKER;
+  if (app.isPackaged && !WORKER) {
+    try {
+      app.setLoginItemSettings({ openAtLogin: alwaysOn, args: alwaysOn ? ["--hidden"] : [] });
+    } catch (error) {
+      log(`always-on: login item failed: ${error}`);
+    }
+  }
+  syncPlugBlocker();
+  if (alwaysOn && !tray) {
+    tray = new Tray(trayIcon());
+    tray.setToolTip("Clowder is running");
+    tray.setContextMenu(
+      Menu.buildFromTemplate([
+        { label: "Open Clowder", click: showWindow },
+        { type: "separator" },
+        {
+          label: "Quit Clowder",
+          click: () => {
+            quitting = true;
+            app.quit();
+          },
+        },
+      ]),
+    );
+    tray.on("click", showWindow);
+  }
+  if (!alwaysOn && tray) {
+    tray.destroy();
+    tray = null;
+  }
+}
+
+const alwaysOnState = () => ({ on: alwaysOn, loginItem: app.isPackaged, onBattery: powerMonitor.isOnBatteryPower(), awake: plugBlocker !== null });
+
+ipcMain.handle("alwaysOn:get", () => alwaysOnState());
+ipcMain.handle("alwaysOn:set", (_event, on) => {
+  if (WORKER) return alwaysOnState();
+  fs.writeFileSync(alwaysOnFile(), JSON.stringify({ on: on === true }), "utf8");
+  applyAlwaysOn(on === true);
+  log(`always-on: ${on === true ? "on" : "off"}`);
+  return alwaysOnState();
+});
+app.on("before-quit", () => {
+  quitting = true;
+});
+
 function errorPage(title, detail) {
   const html = `<!doctype html><meta charset="utf-8"><body style="margin:0;height:100vh;display:grid;place-items:center;background:#070707;color:#efefef;font:14px/1.6 system-ui,sans-serif">
   <div style="max-width:640px;padding:32px">
@@ -119,7 +211,7 @@ async function createWindow() {
     minWidth: 760,
     minHeight: 520,
     // shown straight away: a slow or failed load must never look like "nothing happened"
-    show: !WORKER,
+    show: !WORKER && !startHidden(),
     backgroundColor: "#070707",
     // the packaged exe has the icon embedded; from source, point at it directly
     ...(app.isPackaged ? {} : { icon: path.join(__dirname, "..", "build", "icon.ico") }),
@@ -145,6 +237,13 @@ async function createWindow() {
     mainWindow = null;
     log("event: closed");
   });
+  // always-on: closing the window keeps Clowder and its agents running in the tray
+  win.on("close", (event) => {
+    if (alwaysOn && !quitting) {
+      event.preventDefault();
+      win.hide();
+    }
+  });
 
   const notify = () => win.webContents.send("window:maximized", win.isMaximized());
   win.on("maximize", notify);
@@ -158,6 +257,29 @@ async function createWindow() {
 
   win.webContents.on("render-process-gone", (_event, details) => {
     log(`render-process-gone ${JSON.stringify(details)}`);
+    // reload a crashed window, at most 3 times in 10 minutes
+    if (details.reason === "clean-exit" || win.isDestroyed()) return;
+    const now = Date.now();
+    reloads = reloads.filter((t) => now - t < 600_000);
+    if (reloads.length >= 3) return;
+    reloads.push(now);
+    setTimeout(() => {
+      if (!win.isDestroyed()) win.webContents.reload();
+    }, 1500);
+  });
+  // always-on: a window frozen for 30 s is restarted (then reloaded above)
+  let hung = null;
+  win.on("unresponsive", () => {
+    log("window unresponsive");
+    if (!alwaysOn || hung) return;
+    hung = setTimeout(() => {
+      hung = null;
+      if (!win.isDestroyed()) win.webContents.forcefullyCrashRenderer();
+    }, 30_000);
+  });
+  win.on("responsive", () => {
+    if (hung) clearTimeout(hung);
+    hung = null;
   });
 
   win.webContents.on("console-message", (_event, level, message) => {
@@ -661,6 +783,7 @@ try {
     },
     files: { list: listFiles, read: readFile, write: writeFile, root: workspaceRoot },
     log,
+    requestUpdate: () => void updateOnRequest(),
   });
   log("host: registered");
 } catch (error) {
@@ -924,6 +1047,22 @@ ipcMain.handle("power:keep-awake", (_event, on) => {
   return awakeBlocker !== null;
 });
 
+// another computer pressed "Update all": check, and download a new version (it installs on the next quit)
+async function updateOnRequest() {
+  if (!updateState.enabled || WORKER) return;
+  log("updates: update requested by another computer");
+  if (isPortable || isMacManual) {
+    await checkPortable();
+    return;
+  }
+  if (!updater) return;
+  await updater.checkForUpdates().catch(() => undefined);
+  if (updateState.phase === "available") {
+    setUpdate({ phase: "downloading", percent: 0 });
+    updater.downloadUpdate().catch((error) => setUpdate({ phase: "error", error: String((error && error.message) || error) }));
+  }
+}
+
 ipcMain.handle("updates:state", () => updateState);
 ipcMain.handle("updates:check", async () => {
   if (!updateState.enabled) return updateState;
@@ -977,6 +1116,11 @@ app.whenReady().then(() => {
   app.setAppUserModelId("com.tombot.app");
   startHost();
   createWindow().catch(fatal);
+  if (!WORKER) {
+    applyAlwaysOn(readAlwaysOn());
+    powerMonitor.on("on-ac", syncPlugBlocker);
+    powerMonitor.on("on-battery", syncPlugBlocker);
+  }
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow().catch(fatal);
   });
@@ -984,5 +1128,5 @@ app.whenReady().then(() => {
 
 app.on("window-all-closed", () => {
   log("window-all-closed");
-  if (process.platform !== "darwin") app.quit();
+  if (process.platform !== "darwin" && !alwaysOn) app.quit();
 });

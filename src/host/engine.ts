@@ -426,3 +426,16 @@ export async function startRun(incoming: RunRequest, files: FileApi): Promise<Ru
   })();
   return snap;
 }
+
+/** Forget finished runs (the journal a reload replays). Threads and messages are untouched. */
+export function clearFinishedRuns(): number {
+  let n = 0;
+  for (const [id, snap] of snapshots) {
+    if (ENDED.has(snap.status)) {
+      snapshots.delete(id);
+      n++;
+    }
+  }
+  save(true);
+  return n;
+}

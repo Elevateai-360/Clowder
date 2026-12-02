@@ -12,6 +12,8 @@ import type {
 } from "./host/protocol";
 import type { AgentPayload, SharePart, ShareSummary } from "./lib/agentSnapshot";
 import type { LocalWriteResult, OpenedShare, ReceivedShare } from "./host/share";
+import type { OrgoComputer, OrgoSize, OrgoStatus } from "./host/orgo";
+import type { PrivateStatus } from "./host/privateDesktop";
 import type { McpServer, ProviderConnection } from "./types";
 import type { AppsStatus } from "./host/composio";
 
@@ -30,6 +32,16 @@ export interface DeviceSelf {
   kind: "desktop" | "cloud";
   paused: boolean;
   revoked: boolean;
+}
+
+/** This computer as the always-on home (Devices). */
+export interface AlwaysOnState {
+  on: boolean;
+  /** opening at sign-in works (the installed app) */
+  loginItem: boolean;
+  onBattery: boolean;
+  /** kept awake right now (on and plugged in) */
+  awake: boolean;
 }
 
 export interface DeviceRow {
@@ -96,6 +108,7 @@ export interface SentShare {
 }
 
 export type { LocalWriteResult, OpenedShare, ReceivedShare };
+export type { OrgoComputer, OrgoSize, OrgoStatus, PrivateStatus };
 
 /** The Clowder account (Google sign-in). The session token never reaches the page. */
 export interface AccountUser {
@@ -180,6 +193,7 @@ declare global {
         desktopOnline: () => Promise<boolean>;
         set: (id: string, patch: { paused?: boolean; revoked?: boolean }) => Promise<DeviceRow[]>;
         remove: (id: string) => Promise<DeviceRow[]>;
+        updateAll?: () => Promise<boolean>;
       };
       cloud?: {
         /** write the setup files into a new folder the user picks; the folder, or null if cancelled */
@@ -210,9 +224,38 @@ declare global {
         state: (key?: string) => Promise<AgentBrowserState>;
         navigate: (url: string, key?: string) => Promise<AgentBrowserState>;
         go: (action: "back" | "forward" | "reload" | "stop", key?: string) => Promise<AgentBrowserState>;
+        getProxy?: () => Promise<string>;
+        setProxy?: (rule: string) => Promise<string>;
+        forget?: (key: string) => Promise<void>;
         control: (on: boolean, key?: string) => Promise<AgentBrowserState>;
         bounds: (rect: { x: number; y: number; width: number; height: number } | null, key?: string) => void;
         onState: (fn: (state: AgentBrowserState) => void) => () => void;
+      };
+      alwaysOn?: {
+        get: () => Promise<AlwaysOnState>;
+        set: (on: boolean) => Promise<AlwaysOnState>;
+      };
+      storage?: {
+        info: () => Promise<{ id: string; label: string; bytes: number }[]>;
+        clear: (kind: "runs" | "browser-cache" | "browser-signout") => Promise<string>;
+      };
+      orgo?: {
+        status: () => Promise<OrgoStatus>;
+        setKey: (key: string) => Promise<OrgoStatus>;
+        removeKey: () => Promise<void>;
+        setWorkspace: (id: string) => Promise<OrgoStatus>;
+        create: (input: { name?: string; size?: OrgoSize }) => Promise<OrgoComputer>;
+        action: (id: string, action: "start" | "stop" | "delete") => Promise<void>;
+        screenshot: (id: string) => Promise<{ url: string; width: number; height: number }>;
+      };
+      privateDesktop?: {
+        status: () => Promise<PrivateStatus>;
+        installWsl: () => Promise<void>;
+        setup: () => Promise<void>;
+        start: () => Promise<void>;
+        stop: () => Promise<void>;
+        remove: () => Promise<void>;
+        screenshot: () => Promise<{ url: string; width: number; height: number }>;
       };
       share?: {
         preview: (payload: AgentPayload, parts: SharePart[]) => Promise<ShareSummary>;

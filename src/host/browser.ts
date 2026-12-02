@@ -1,3 +1,5 @@
+import path from "node:path";
+import fs from "node:fs";
 /// <reference types="node" />
 /**
  * The agents' browser: one real Chromium page in a WebContentsView, shown
@@ -60,6 +62,7 @@ function lockDown(partition: string): void {
   ses.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
   ses.setPermissionCheckHandler(() => false);
   ses.on("will-download", (event) => event.preventDefault());
+  void ses.setProxy(proxyConfig()).catch(() => undefined);
 }
 
 function page(key: string): Page {
@@ -353,4 +356,41 @@ export async function open(url: string, key = SHARED): Promise<string> {
   const state = await navigate(url, key);
   await settle(web(key));
   return `Opened ${state.url || url}${state.title ? ` — "${state.title}"` : ""}. Read the page to see it.`;
+}
+
+/* ------------------------------------------------------------ proxy and cleanup */
+
+let proxyRules = "";
+// local and private addresses never go through the proxy
+const proxyConfig = () =>
+  proxyRules ? { proxyRules, proxyBypassRules: "<local>;localhost;127.0.0.1;::1;10.0.0.0/8;172.16.0.0/12;192.168.0.0/16" } : { mode: "direct" as const };
+
+/** Erase a browser's logins and cache (a deleted profile). The shared browser can't be erased this way. */
+export async function forgetBrowser(key: unknown): Promise<void> {
+  const k = browserKey(key);
+  if (k === SHARED) throw new Error("The shared browser can't be removed.");
+  const ses = session.fromPartition(partitionFor(k));
+  await ses.clearStorageData();
+  await ses.clearCache();
+}
+
+/** Route the agents' browser through a SOCKS5 proxy ("" = straight to the internet). */
+export async function applyProxy(rule: string): Promise<void> {
+  proxyRules = rule;
+  await Promise.all([...sessionsReady].map((p) => session.fromPartition(p).setProxy(proxyConfig()).catch(() => undefined)));
+}
+
+/** Clear the agents' browser cache, or sign them out of every site (cookies and site data). */
+export async function clearBrowserData(userData: string, what: "cache" | "signout"): Promise<void> {
+  const partitions = new Set<string>([...sessionsReady, PARTITION]);
+  try {
+    for (const f of fs.readdirSync(path.join(userData, "Partitions"))) if (f.startsWith("clowder-browser")) partitions.add(`persist:${f}`);
+  } catch {
+    /* nothing stored yet */
+  }
+  for (const p of partitions) {
+    const ses = session.fromPartition(p);
+    if (what === "cache") await ses.clearCache();
+    else await ses.clearStorageData();
+  }
 }

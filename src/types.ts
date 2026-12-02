@@ -38,6 +38,8 @@ export interface Bot {
   skills: string[];
   workplace: Workplace;
   computerLabel: string;
+  /** the Orgo cloud computer this agent works on when its workplace is "cloud" */
+  cloudComputerId?: string;
   /** tool groups switched off for this agent: "web", "files", or an MCP server id */
   disabledTools?: string[];
   /**
@@ -66,6 +68,8 @@ export interface Bot {
   commands?: SlashCommand[];
   /** its own browser session (separate logins) instead of the shared one */
   ownBrowser?: boolean;
+  /** a browser profile (Settings → Desktops & browser) whose logins it shares; wins over ownBrowser */
+  browserProfile?: string;
   /** its own working folder (shown here; the desktop app keeps the real choice) */
   workingFolder?: string;
   /** system voice name for read-aloud and call mode ("" = default) */
@@ -505,4 +509,16 @@ export interface Prefs {
   /** suggest what you might say next after each reply */
   suggestReplies?: boolean;
   automationView?: "list" | "calendar";
+  /** chat display on this computer: tool steps (failures always show), message width, interface font */
+  chat?: { toolCalls: boolean; width: "standard" | "wide" | "full"; font: "default" | "system" | "serif" | "mono" };
+  /** sidebar layout: thread lists, and shortcuts as rows or icons */
+  sidebar?: { threads: boolean; tools: "rows" | "icons" };
+  /** the chosen look (a built-in theme id or one of `themes`) */
+  themeId?: string;
+  /** themes made here, imported, or designed by an agent */
+  themes?: import("./lib/themes").AppTheme[];
+  /** web pages kept one click away in the sidebar; agents can't see them */
+  pinnedPages?: { id: string; title: string; url: string }[];
+  /** named sets of browser logins agents can share */
+  browserProfiles?: import("./lib/browserProfiles").BrowserProfile[];
 }

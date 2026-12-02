@@ -4,6 +4,8 @@
  * that shows exactly what will change); the change itself happens here, in
  * the page, with the same functions the UI uses.
  */
+import { setPrefs } from "./actions";
+import { checkTheme } from "../lib/themes";
 import { allConnections, modelRef } from "../lib/providers";
 import { dateInput, describeSchedule, formatWhen, joinDateTime, nextRunAfter, parseAutomation } from "../lib/schedule";
 import type { Automation, Bot, TaskStatus } from "../types";
@@ -188,6 +190,14 @@ export async function runWorkspaceAction(action: string, input: Input, actorId: 
       else if (["todo", "in_progress", "blocked", "in_review"].includes(status)) setTaskStatus(t.id, status as TaskStatus);
       if (status) done.push(`moved to ${status}`);
       return done.length ? `${t.key}: ${done.join(", ")}.` : `Nothing to change on ${t.key}.`;
+    }
+
+    case "set_theme": {
+      // same checks as an import: real colours, readable text
+      const theme = checkTheme(input, uid("theme"));
+      const p = getState().prefs;
+      setPrefs({ themes: [...(p.themes ?? []), theme].slice(-30), themeId: theme.id });
+      return `Applied the ${theme.name} theme. The user can switch back in Settings → Appearance, or press Ctrl+Alt+Shift+R.`;
     }
 
     default:

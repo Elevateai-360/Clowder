@@ -97,7 +97,7 @@ export function MessageList({ thread, bot }: { thread?: Thread; bot: Bot }) {
         role="log"
         aria-label={`Conversation with ${bot.name}`}
       >
-        <div className="mx-auto flex w-full max-w-[46rem] flex-col gap-2 px-4 py-5 sm:px-6">
+        <div className="mx-auto flex w-full max-w-[var(--chat-width,46rem)] flex-col gap-2 px-4 py-5 sm:px-6">
           {(parent || thread?.origin) && <ContextBanner thread={thread!} parent={parent} />}
 
           {messages.length === 0 && (
@@ -263,13 +263,13 @@ function Row({ message, thread, bot, grouped }: { message: Message; thread: Thre
         </div>
       )}
       <div className="pl-[30px]">
-        {!!message.tools?.length && <ToolSummary tools={message.tools} live={!!message.streaming} />}
+        {!!message.tools?.length && <ToolsFor tools={message.tools} live={!!message.streaming} />}
         {thinking ? (
           <span className="shimmer-text text-[14px]">
             {message.tools?.some((t) => t.status === "running") ? "Using tools…" : "Thinking…"}
           </span>
         ) : (
-          <div className={`max-w-[44rem] ${message.streaming ? "stream-caret-last" : ""}`}>
+          <div className={`max-w-full ${message.streaming ? "stream-caret-last" : ""}`}>
             <Markdown text={body.text} />
           </div>
         )}
@@ -496,7 +496,7 @@ function ToolResults({ tools }: { tools: ToolActivity[] }) {
   const withResults = tools.filter((t) => t.result);
   if (!withResults.length) return null;
   return (
-    <div className="mt-1.5 max-w-[44rem]">
+    <div className="mt-1.5 max-w-full">
       <button type="button" onClick={() => setShown((v) => !v)} aria-expanded={shown} className="text-[11.5px] text-ink-tertiary transition hover:text-ink-secondary">
         {shown ? "Hide what each step returned" : "Show what each step returned"}
       </button>
@@ -519,7 +519,7 @@ function ToolResults({ tools }: { tools: ToolActivity[] }) {
 
 function ToolChips({ tools }: { tools: ToolActivity[] }) {
   return (
-    <div className="flex max-w-[44rem] flex-wrap gap-1.5">
+    <div className="flex max-w-full flex-wrap gap-1.5">
       {tools.map((t) => {
         const label = TOOL_LABELS[t.name] ?? (t.name.startsWith("mcp_") ? "Used" : t.name);
         return (
@@ -773,4 +773,11 @@ function QuestionCard({ message, threadId, chosen }: { message: Message; threadI
       </div>
     </div>
   );
+}
+
+/** Tool steps under a reply. With "Show tool steps" off, only failures show. */
+function ToolsFor({ tools, live }: { tools: ToolActivity[]; live: boolean }) {
+  const show = useApp((s) => s.prefs.chat?.toolCalls !== false);
+  const list = show ? tools : tools.filter((t) => t.status === "error" || t.status === "denied");
+  return list.length ? <ToolSummary tools={list} live={live} /> : null;
 }

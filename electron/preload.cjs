@@ -35,6 +35,7 @@ try {
       desktopOnline: () => ipcRenderer.invoke("device:desktop-online"),
       set: (id, patch) => ipcRenderer.invoke("device:set", id, patch),
       remove: (id) => ipcRenderer.invoke("device:remove", id),
+      updateAll: () => ipcRenderer.invoke("device:update-all"),
     },
     cloud: {
       saveKit: (files) => ipcRenderer.invoke("cloud:save-kit", files),
@@ -81,6 +82,9 @@ try {
       state: (key) => ipcRenderer.invoke("browser:state", key),
       navigate: (url, key) => ipcRenderer.invoke("browser:navigate", url, key),
       go: (action, key) => ipcRenderer.invoke("browser:go", action, key),
+      getProxy: () => ipcRenderer.invoke("browser:get-proxy"),
+      setProxy: (rule) => ipcRenderer.invoke("browser:set-proxy", rule),
+      forget: (key) => ipcRenderer.invoke("browser:forget", key),
       control: (on, key) => ipcRenderer.invoke("browser:control", on === true, key),
       bounds: (rect, key) => ipcRenderer.send("browser:bounds", rect, key),
       onState: (fn) => {
@@ -219,6 +223,36 @@ try {
         ipcRenderer.on("account:changed", handler);
         return () => ipcRenderer.removeListener("account:changed", handler);
       },
+    },
+    // this computer as the always-on home for the agents
+    alwaysOn: {
+      get: () => ipcRenderer.invoke("alwaysOn:get"),
+      set: (on) => ipcRenderer.invoke("alwaysOn:set", on === true),
+    },
+    // Settings → Storage
+    storage: {
+      info: () => ipcRenderer.invoke("storage:info"),
+      clear: (kind) => ipcRenderer.invoke("storage:clear", kind),
+    },
+    // cloud computers on the user's own Orgo account; the key never comes back to the page
+    orgo: {
+      status: () => ipcRenderer.invoke("orgo:status"),
+      setKey: (key) => ipcRenderer.invoke("orgo:set-key", key),
+      removeKey: () => ipcRenderer.invoke("orgo:remove-key"),
+      setWorkspace: (id) => ipcRenderer.invoke("orgo:workspace", id),
+      create: (input) => ipcRenderer.invoke("orgo:create", input),
+      action: (id, action) => ipcRenderer.invoke("orgo:action", id, action),
+      screenshot: (id) => ipcRenderer.invoke("orgo:screenshot", id),
+    },
+    // the private desktop: a Linux desktop in WSL on this PC, for agents
+    privateDesktop: {
+      status: () => ipcRenderer.invoke("private:status"),
+      installWsl: () => ipcRenderer.invoke("private:install-wsl"),
+      setup: () => ipcRenderer.invoke("private:setup"),
+      start: () => ipcRenderer.invoke("private:start"),
+      stop: () => ipcRenderer.invoke("private:stop"),
+      remove: () => ipcRenderer.invoke("private:remove"),
+      screenshot: () => ipcRenderer.invoke("private:screenshot"),
     },
     // Share agent: packing, upload and the share list run in the main process
     share: {

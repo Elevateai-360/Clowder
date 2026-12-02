@@ -1,4 +1,7 @@
 import { FindBar } from "./components/ThreadMenu";
+import { PinnedPageSheet } from "./components/PinnedPages";
+import { resetLook } from "./components/ThemesSection";
+import { applyTheme, findTheme } from "./lib/themes";
 import { answerWorkspaceActions } from "./state/workspaceActions";
 import { answerBotApi } from "./state/botApiBridge";
 import { answerRecall } from "./state/learning";
@@ -45,7 +48,7 @@ import {
   setPrefs,
 } from "./state/actions";
 import { useActiveBot, useActiveThread } from "./state/selectors";
-import { applyRemote, getState, setState, setUi, useApp } from "./state/store";
+import { applyRemote, DEFAULT_PREFS, getState, setState, setUi, useApp } from "./state/store";
 
 /** Fallback when the preload cannot report the platform it was launched with. */
 function detectPlatform(): "win32" | "darwin" | "linux" {
@@ -60,6 +63,9 @@ export default function App() {
   const thread = useActiveThread();
   const ui = useApp((s) => s.ui);
   const accent = useApp((s) => s.prefs.accent);
+  const chatPrefs = useApp((s) => s.prefs.chat);
+  const themeId = useApp((s) => s.prefs.themeId);
+  const customThemes = useApp((s) => s.prefs.themes);
   const reduceMotion = useApp((s) => s.prefs.reduceMotion);
   const theme = useApp((s) => s.prefs.theme);
   const bots = useApp((s) => s.bots);
@@ -80,6 +86,20 @@ export default function App() {
     document.documentElement.classList.toggle("reduce-motion", reduceMotion);
   }, [accent, reduceMotion]);
 
+  // chat width and interface font (Settings → Appearance → Chat)
+  useEffect(() => {
+    const root = document.documentElement.style;
+    root.setProperty("--chat-width", { standard: "46rem", wide: "60rem", full: "100%" }[chatPrefs?.width ?? "standard"]);
+    const fonts = {
+      system: 'system-ui, -apple-system, "Segoe UI", Roboto, sans-serif',
+      serif: 'Georgia, "Iowan Old Style", "Times New Roman", serif',
+      mono: '"Geist Mono Variable", ui-monospace, Consolas, monospace',
+    } as const;
+    const font = chatPrefs?.font && chatPrefs.font !== "default" ? fonts[chatPrefs.font] : null;
+    if (font) root.setProperty("--font-sans", font);
+    else root.removeProperty("--font-sans");
+  }, [chatPrefs?.width, chatPrefs?.font]);
+
   // light / dark / follow the system
   useEffect(() => {
     const mql = window.matchMedia("(prefers-color-scheme: light)");
@@ -87,11 +107,24 @@ export default function App() {
       const light = theme === "light" || (theme === "system" && mql.matches);
       document.documentElement.classList.toggle("light", light);
       document.querySelector('meta[name="theme-color"]')?.setAttribute("content", light ? "#f6f6f4" : "#070707");
+      applyTheme(findTheme(themeId, customThemes), light ? "light" : "dark", accent, accent !== DEFAULT_PREFS.accent);
     };
     apply();
     mql.addEventListener("change", apply);
     return () => mql.removeEventListener("change", apply);
-  }, [theme]);
+  }, [theme, themeId, customThemes, accent]);
+
+  // Ctrl+Alt+Shift+R puts the default look back, from anywhere
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.ctrlKey && e.altKey && e.shiftKey && e.key.toLowerCase() === "r") {
+        e.preventDefault();
+        resetLook();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
 
   // routines run on their schedule while the app is open
   // a brand-new workspace gets the welcome flow; anyone already using Clowder never sees it unasked
@@ -294,6 +327,7 @@ export default function App() {
       {ui.sheet === "team" && <TeamMap />}
       {ui.sheet === "agent" && <AgentEditor />}
       {ui.sheet === "share" && <ShareAgent />}
+      {ui.sheet === "page" && <PinnedPageSheet />}
       {ui.sheet === "published" && <PublishedApps />}
       {ui.sheet === "announcements" && <Announcements />}
       {ui.sheet === "help" && <Help />}

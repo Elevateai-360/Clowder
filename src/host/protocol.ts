@@ -121,6 +121,8 @@ export interface RunRequest {
     data?: boolean;
     /** see and operate windows on this PC through Windows UI Automation */
     computer?: boolean;
+    /** an Orgo cloud computer (its id) the agent may see and operate */
+    cloud?: string;
     /** the Chief of Staff may create and change agents, automations and tasks */
     workspace?: boolean;
     /** the agent keeps notes in its MEMORY.md and gets them every turn */
@@ -254,6 +256,9 @@ export function toolKeyFor(name: string, mcpServerId?: string): string {
       if (name.startsWith("memory_")) return "memory.write";
       if (BROWSER_ACT.has(name)) return "browser.act";
       if (COMPUTER_ACT.has(name)) return "computer.act";
+      // a cloud computer is the agent's own sandbox: looking is free, acting asks
+      if (name === "cloud_screenshot") return "cloud.read";
+      if (name.startsWith("cloud_")) return "cloud.act";
       return name;
   }
 }
@@ -265,6 +270,8 @@ export function defaultDecision(tool: string): Decision {
   if (tool === "browser.act") return "ask";
   // anything on the real screen asks: reading it shows the agent your windows
   if (tool.startsWith("computer.")) return "ask";
+  // clicking, typing or running commands on a cloud computer
+  if (tool === "cloud.act") return "ask";
   // the agent is changing the user's own setup: show exactly what, every time
   if (tool === "workspace.change") return "ask";
   if (tool.startsWith("mcp.")) return "ask";

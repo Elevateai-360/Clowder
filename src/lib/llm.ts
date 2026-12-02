@@ -67,7 +67,7 @@ async function runClientTool(
   name: string,
   input: unknown,
   args: StreamArgs,
-): Promise<{ text: string; isError: boolean }> {
+): Promise<{ text: string; isError: boolean; image?: ToolImage }> {
   const tool = tools.find((t) => t.name === name);
   if (!tool) return { text: `Unknown tool "${name}".`, isError: true };
   const invalid = validateInput(tool, input);
@@ -89,7 +89,7 @@ async function runClientTool(
       path: outcome.path,
       result: clip(outcome.text),
     });
-    return { text: outcome.text, isError: !!outcome.isError };
+    return { text: outcome.text, isError: !!outcome.isError, ...(outcome.image ? { image: outcome.image } : {}) };
   } catch (error) {
     if (args.signal.aborted) throw error;
     const message = error instanceof Error ? error.message : String(error);
@@ -249,13 +249,20 @@ async function streamAnthropic(args: StreamArgs): Promise<StreamResult> {
           return {
             type: "tool_result" as const,
             tool_use_id: call.id,
-            content: result.text,
+            // a screenshot goes back as an image the model can see
+            content: result.image
+              ? [
+                  { type: "text" as const, text: result.text },
+                  { type: "image" as const, source: { type: "base64" as const, media_type: result.image.mediaType, data: result.image.data } },
+                ]
+              : result.text,
             ...(result.isError ? { is_error: true } : {}),
           };
         }),
       );
       // every result for this turn goes back in one user message
-      messages.push({ role: "user", content: results });
+      messages.push({ role: "user", content: results as Anthropic.Beta.BetaToolResultBlockParam[] });
+      pruneImages(messages as unknown as { content: unknown }[]);
     }
   } catch (error) {
     if (args.signal.aborted) throw error;
@@ -299,7 +306,8 @@ function statusMessage(status: number, name: string): string {
 }
 
 type OpenAIMessage =
-  | { role: "system" | "user"; content: string }
+  | { role: "system"; content: string }
+  | { role: "user"; content: string | ({ type: "text"; text: string } | { type: "image_url"; image_url: { url: string } })[] }
   | { role: "assistant"; content: string | null; tool_calls?: { id: string; type: "function"; function: { name: string; arguments: string } }[] }
   | { role: "tool"; tool_call_id: string; content: string };
 
@@ -441,6 +449,18 @@ async function streamOpenAI(args: StreamArgs): Promise<StreamResult> {
       }),
     );
     for (const r of results) messages.push({ role: "tool", tool_call_id: r.id, content: r.text });
+    // tool messages carry text only, so screenshots follow in one user message
+    const pictures = results.filter((r) => r.image);
+    if (pictures.length) {
+      messages.push({
+        role: "user",
+        content: [
+          { type: "text", text: pictures.length === 1 ? "The screenshot from that tool call:" : "The screenshots from those tool calls, in order:" },
+          ...pictures.map((r) => ({ type: "image_url" as const, image_url: { url: `data:${r.image!.mediaType};base64,${r.image!.data}` } })),
+        ],
+      });
+      pruneImages(messages as unknown as { content: unknown }[]);
+    }
   }
   if (!finished) text += stepLimitNote(args, text);
 
@@ -533,4 +553,28 @@ export async function testConnection(
     const e = error instanceof ProviderError ? error : new ProviderError(String(error));
     return { ok: false, message: e.detail ? `${e.message} ${e.detail}` : e.message };
   }
+}
+
+export type ToolImage = { data: string; mediaType: "image/jpeg" | "image/png" };
+
+/** How many screenshots stay in a conversation; older ones become a note, so requests stay small. */
+export const KEEP_IMAGES = 3;
+const IMAGE_GONE = "[An earlier screenshot was removed to save space. Take a new one if you need to see the screen.]";
+
+/**
+ * Replace all but the newest KEEP_IMAGES pictures (Anthropic image blocks inside
+ * tool results, OpenAI image_url parts) with a short note, in place.
+ */
+export function pruneImages(messages: { content: unknown }[]): void {
+  const spots: { parent: unknown[]; index: number }[] = [];
+  const visit = (list: unknown[]) => {
+    list.forEach((part, index) => {
+      if (!part || typeof part !== "object") return;
+      const p = part as { type?: string; content?: unknown };
+      if (p.type === "image" || p.type === "image_url") spots.push({ parent: list, index });
+      else if (Array.isArray(p.content)) visit(p.content);
+    });
+  };
+  for (const m of messages) if (Array.isArray(m.content)) visit(m.content);
+  for (const spot of spots.slice(0, Math.max(0, spots.length - KEEP_IMAGES))) spot.parent[spot.index] = { type: "text", text: IMAGE_GONE };
 }

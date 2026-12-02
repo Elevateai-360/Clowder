@@ -1,4 +1,5 @@
 import { useMemo, useRef, useState } from "react";
+import { PinnedSidebar } from "./PinnedPages";
 import { ChevronDown, Crown, Hamburger, Inbox, ListChecks, Network, Plus, Rocket, Search, SquarePen, X, Zap } from "lucide-react";
 import { newThread, openSheet, selectBot, toast } from "../state/actions";
 import { useActiveThread, useInbox } from "../state/selectors";
@@ -124,6 +125,7 @@ export function Sidebar({ onContextMenu, showTrafficLights = true, macInset = fa
         </button>
 
         {!prefs.advanced && <QuickLinks />}
+        <PinnedSidebar />
 
         {visible.length === 0 ? (
           <p className="px-3 py-6 text-center text-[12.5px] text-ink-tertiary">No agents match “{query}”.</p>
@@ -169,7 +171,7 @@ export function Sidebar({ onContextMenu, showTrafficLights = true, macInset = fa
           </ul>
         )}
 
-        {activeBot && (
+        {activeBot && prefs.sidebar?.threads !== false && (
           <section className="mt-4">
             <div className="flex items-center justify-between px-2.5 pb-1">
               <p className="truncate text-[10.5px] font-semibold uppercase tracking-[0.12em] text-ink-tertiary">
@@ -240,19 +242,21 @@ function QuickLinks() {
     { id: "automations", label: "Automations", icon: Zap, count: autos, title: autos ? `${autos} on` : "Things that run on a schedule" },
     { id: "tasks", label: "Tasks", icon: ListChecks, count: tasks, title: tasks ? `${tasks} open` : "Work your agents own until it's done" },
   ] as const;
+  const compact = useApp((s) => s.prefs.sidebar?.tools === "icons");
   return (
-    <div className="mb-2 grid grid-cols-2 gap-1.5">
+    <div className={compact ? "mb-2 flex gap-1.5" : "mb-2 grid grid-cols-2 gap-1.5"}>
       {links.map(({ id, label, icon: Icon, count, title }) => (
         <button
           key={id}
           type="button"
-          title={title}
+          title={compact ? `${label} · ${title}` : title}
+          aria-label={label}
           aria-current={sheet === id ? "page" : undefined}
           onClick={() => openSheet(id)}
           className={`flex h-9 items-center gap-2 rounded-[10px] px-2.5 text-left text-[12.5px] transition ${sheet === id ? "bg-white/[0.08] text-ink" : "text-ink-secondary hover:bg-white/[0.045] hover:text-ink"}`}
         >
           <Icon size={14} className={sheet === id ? "text-accent" : ""} />
-          <span className="flex-1 truncate">{label}</span>
+          {!compact && <span className="flex-1 truncate">{label}</span>}
           {count > 0 && <span className="text-[11px] tabular-nums text-ink-tertiary">{count}</span>}
         </button>
       ))}

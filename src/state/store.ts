@@ -35,7 +35,8 @@ export type SheetId =
   | "help"
   | "agent"
   | "share"
-  | "tasks";
+  | "tasks"
+  | "page";
 
 export type RightTab = "screen" | "browser" | "data" | "files";
 
@@ -44,6 +45,8 @@ export interface UiState {
   settingsSection: string;
   /** which agent the editor (or the Share sheet) is open for; null = creating a new one */
   editingBotId: string | null;
+  /** the pinned page shown in its sheet */
+  pinnedPageId?: string | null;
   right: "computer" | "inbox" | null;
   rightTab: RightTab;
   pickerOpen: boolean;

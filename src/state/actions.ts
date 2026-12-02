@@ -1,4 +1,5 @@
 import { notify, summary as summarize } from "../lib/notify";
+import { browserKeyFor } from "../lib/browserProfiles";
 import { claimJob, isCloud, shouldRunHere } from "../lib/devices";
 import { learnFromJob, maybeLearnFromChat, scanRepeats } from "./learning";
 import { inCall, speak } from "../lib/voice";
@@ -1172,10 +1173,17 @@ function hostToolConfig(s: AppState, bot: Bot): RunRequest["tools"] {
     browser: features.browser && !off.has("browser") && place !== "off" && !!window.desktop?.browser,
     data: !off.has("data"),
     computer: place === "pc" && !off.has("computer") && !!window.desktop?.browser,
+    cloud: off.has("computer")
+      ? undefined
+      : place === "cloud" && bot.cloudComputerId
+        ? bot.cloudComputerId
+        : place === "private" && window.desktop?.privateDesktop
+          ? "private-desktop"
+          : undefined,
     // only the Chief of Staff changes the team and its routines
     workspace: !!bot.chief && !!window.desktop?.workspace,
     memory: bot.memory !== false && !!window.desktop?.memory,
-    browserKey: bot.ownBrowser ? bot.id : "shared",
+    browserKey: browserKeyFor(bot, getState().prefs.browserProfiles),
   };
 }
 
@@ -1183,6 +1191,7 @@ function hostToolNames(tools: RunRequest["tools"], protocol: string): string[] {
   const names: string[] = [];
   if (tools.web) names.push(...(protocol === "anthropic" ? ["web_search", "web_fetch"] : ["fetch_url"]));
   if (tools.files) names.push("list_files", "read_file", "write_file");
+  if (tools.cloud) names.push("cloud_screenshot", "cloud_click", "cloud_type", "cloud_key", "cloud_scroll", "cloud_bash");
   if (tools.browser)
     names.push(
       "browser_open, browser_read, browser_click, browser_type, browser_scroll and browser_back: a real browser the user watches live in the Browser tab and can sign in to — use it to see, click through or scroll pages (prefer it over app connectors for just looking at a site)",
@@ -1195,7 +1204,7 @@ function hostToolNames(tools: RunRequest["tools"], protocol: string): string[] {
   if (tools.data) names.push("query_workspace (read-only SQL over this workspace's agents, threads, messages, tasks, goals, automations and usage)");
   if (tools.workspace)
     names.push(
-      "workspace_create_agent, workspace_update_agent, workspace_create_automation, workspace_update_automation, workspace_create_task and workspace_update_task: as Chief of Staff you can add and change agents, automations (scheduled routines, e.g. daily reminders) and tasks yourself — do it directly when asked instead of giving the user steps; the user approves each change on a card",
+      "workspace_create_agent, workspace_update_agent, workspace_create_automation, workspace_update_automation, workspace_create_task, workspace_update_task and workspace_set_theme: as Chief of Staff you can add and change agents, automations (scheduled routines, e.g. daily reminders) and tasks, and restyle the app's look, yourself — do it directly when asked instead of giving the user steps; the user approves each change on a card",
     );
   if (tools.computer)
     names.push("computer_windows, computer_read, computer_focus, computer_click, computer_type and computer_key: the user's other windows on this PC, read as text — list windows, read one, then act; each action may need the user's OK, so use as few as you can: focus the window and enter a whole value with one computer_type (e.g. \"12*8=\" in Calculator) rather than clicking button by button, and read the window again before each click because the numbers shift");
@@ -1552,6 +1561,7 @@ const PROFILE_FIELDS: (keyof Bot)[] = [
   "commands",
   "workplace",
   "ownBrowser",
+  "browserProfile",
   "thinking",
   "from",
   "to",

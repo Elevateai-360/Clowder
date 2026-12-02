@@ -170,7 +170,7 @@ export function Composer({ bot, thread }: { bot: Bot; thread?: Thread }) {
 
   return (
     <div className="shrink-0 px-3 pb-3 pt-1 sm:px-6 sm:pb-5">
-      <div className="relative mx-auto w-full max-w-[46rem]">
+      <div className="relative mx-auto w-full max-w-[var(--chat-width,46rem)]">
         {slash && (
           <div role="listbox" aria-label="Commands" className="absolute bottom-[calc(100%+8px)] left-2 z-30 w-[320px] animate-pop-in rounded-[12px] border border-white/[0.08] bg-surface p-1 shadow-[0_18px_50px_-12px_rgba(0,0,0,0.9)]">
             <p className="px-2.5 pb-1 pt-1.5 text-[10.5px] font-semibold uppercase tracking-[0.12em] text-ink-tertiary">{bot.name}'s commands</p>

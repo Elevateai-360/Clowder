@@ -1,4 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
+import type { AlwaysOnState } from "../desktop";
+import { Switch } from "./Sheet";
+import { RefreshCw as RefreshIcon } from "lucide-react";
 import { Cloud, Copy, FolderDown, Laptop, Pause, Play, Plug, Server, Trash2 } from "lucide-react";
 import { cloudKit } from "../lib/cloudKit";
 import { RUN_ON_LABEL } from "../lib/devices";
@@ -8,6 +11,7 @@ import { useApp } from "../state/store";
 import type { RunOn } from "../types";
 import type { DeviceRow } from "../desktop";
 import type { DbStatus } from "../host/protocol";
+import { OrgoComputers } from "./OrgoComputers";
 
 const APP_VERSION = typeof __APP_VERSION__ === "string" ? __APP_VERSION__ : "0.0.0";
 const box = "rounded-[12px] bg-white/[0.03] ring-1 ring-white/[0.06]";
@@ -55,6 +59,16 @@ export function DevicesSection({
   const others = (list ?? []).filter((d) => !d.self);
   const connected = db?.phase === "online" || db?.phase === "connecting" || db?.phase === "offline";
 
+  const clouds = others.filter((d) => d.kind === "cloud");
+  const desktops = others.filter((d) => d.kind === "desktop");
+  const [home, setHome] = useState<AlwaysOnState | null>(null);
+  useEffect(() => {
+    void window.desktop?.alwaysOn
+      ?.get()
+      .then(setHome)
+      .catch(() => undefined);
+  }, []);
+
   const act = (p: Promise<DeviceRow[]> | undefined, done?: string) =>
     void p
       ?.then(() => {
@@ -63,21 +77,56 @@ export function DevicesSection({
       })
       .catch((e: unknown) => toast(clean(e)));
 
+  const itemFor = (d: DeviceRow) => (
+    <DeviceItem
+      key={d.id}
+      d={d}
+      onPause={() => act(window.desktop!.device!.set(d.id, { paused: !d.paused }), d.paused ? `${d.name} resumed` : `${d.name} paused`)}
+      onDisconnect={() => {
+        if (window.confirm(`Disconnect ${d.name}? It stops working on this workspace right away. To use it again, remove it here and set it up again.`))
+          act(window.desktop!.device!.set(d.id, { revoked: true }), `${d.name} disconnected`);
+      }}
+      onRemove={() => act(window.desktop!.device!.remove(d.id), `${d.name} removed`)}
+    />
+  );
+
   return (
     <>
-      <Title title="Devices" sub="Computers your agents can work on. They share one workspace through your database." />
-      <Group title="This computer">
-        <div className="flex items-center gap-3 px-3.5 py-3">
-          <Laptop size={16} className="text-ink-tertiary" />
-          <span className="min-w-0 flex-1">
-            <span className="block text-[13px] text-ink">{platform === "browser" ? "Browser preview" : `Desktop app · ${platform}`}</span>
-            <span className="block truncate text-[11.5px] text-ink-tertiary">{navigator.userAgent.split(")")[0]?.replace("(", "") ?? ""}</span>
-          </span>
-          <span className="rounded-full bg-[#4ade80]/15 px-2 py-0.5 text-[11px] text-[#86efac]">Online</span>
+      <div className="flex items-start gap-3">
+        <div className="min-w-0 flex-1">
+          <Title title="Devices" sub="The computers your agents work on: this one, your other computers, and computers in the cloud." />
         </div>
+        <UpdateAll desktops={desktops} clouds={clouds} connected={connected} />
+      </div>
+      <Group title="This computer">
+        <ThisComputer platform={platform} home={home} />
       </Group>
 
-      <Group title="Other computers">
+      <AlwaysOnGroup Group={Group} state={home} onChange={setHome} />
+
+      <Group title="Computers">
+        {!window.desktop?.device ? (
+          <p className="px-3.5 py-3 text-[12px] text-ink-tertiary">Your other computers show up in the desktop app.</p>
+        ) : !connected ? (
+          <div className="space-y-2 px-3.5 py-3">
+            <p className="text-[12.5px] text-ink">Your other computers join through one shared database.</p>
+            <p className="text-[11.5px] text-ink-tertiary">Install Clowder on the other computer and connect it to the same database. It shows up here, and agents can run on whichever is awake.</p>
+            <button type="button" className={btn} onClick={() => openSheet("settings", { section: "database" })}>
+              Connect a database
+            </button>
+          </div>
+        ) : desktops.length === 0 ? (
+          <p className="px-3.5 py-3 text-[12px] text-ink-tertiary">No other computers yet. Install Clowder on another computer and connect it to the same database.</p>
+        ) : (
+          <div className="divide-y divide-white/[0.05]">{desktops.map(itemFor)}</div>
+        )}
+      </Group>
+
+      <Group title="Cloud computers">
+        <OrgoComputers />
+      </Group>
+
+      <Group title="Cloud desktop on your own server">
         {!window.desktop?.device ? (
           <p className="px-3.5 py-3 text-[12px] text-ink-tertiary">Cloud desktops are set up from the desktop app.</p>
         ) : !connected ? (
@@ -90,19 +139,8 @@ export function DevicesSection({
           </div>
         ) : (
           <div className="divide-y divide-white/[0.05]">
-            {others.length === 0 && <p className="px-3.5 py-3 text-[12px] text-ink-tertiary">No other computers yet.</p>}
-            {others.map((d) => (
-              <DeviceItem
-                key={d.id}
-                d={d}
-                onPause={() => act(window.desktop!.device!.set(d.id, { paused: !d.paused }), d.paused ? `${d.name} resumed` : `${d.name} paused`)}
-                onDisconnect={() => {
-                  if (window.confirm(`Disconnect ${d.name}? It stops working on this workspace right away. To use it again, remove it here and set it up again.`))
-                    act(window.desktop!.device!.set(d.id, { revoked: true }), `${d.name} disconnected`);
-                }}
-                onRemove={() => act(window.desktop!.device!.remove(d.id), `${d.name} removed`)}
-              />
-            ))}
+            {clouds.length === 0 && <p className="px-3.5 py-3 text-[12px] text-ink-tertiary">No cloud desktops yet.</p>}
+            {clouds.map(itemFor)}
             <div className="px-3.5 py-3">
               {setup ? (
                 <SetupWizard existing={list ?? []} onClose={() => setSetup(false)} onRefresh={refresh} />
@@ -114,6 +152,10 @@ export function DevicesSection({
             </div>
           </div>
         )}
+      </Group>
+
+      <Group title="Phones and tablets">
+        <p className="px-3.5 py-3 text-[12px] text-ink-tertiary">Chatting with your agents from a phone or tablet is coming later.</p>
       </Group>
     </>
   );
@@ -413,5 +455,132 @@ export function WorkerScreen() {
         </p>
       </div>
     </div>
+  );
+}
+
+const PLATFORM: Record<string, string> = { win32: "Windows", darwin: "Mac", linux: "Linux" };
+
+/** Devices → This computer: what it is, what runs here, whether it's the always-on home. */
+function ThisComputer({ platform, home }: { platform: string; home: AlwaysOnState | null }) {
+  const bots = useApp((s) => s.bots);
+  const here = bots.filter((b) => !b.hidden && b.workplace !== "cloud").length;
+  return (
+    <div className="flex items-center gap-3 px-3.5 py-3">
+      <Laptop size={16} className="text-ink-tertiary" />
+      <span className="min-w-0 flex-1">
+        <span className="block text-[13px] text-ink">{platform === "browser" ? "Browser preview" : `This computer · ${PLATFORM[platform] ?? platform}`}</span>
+        <span className="block text-[11.5px] text-ink-tertiary">
+          Clowder {APP_VERSION} · {here} agent{here === 1 ? " works" : "s work"} here{home?.on ? " · always-on home" : ""}
+        </span>
+      </span>
+      <span className="rounded-full bg-[#4ade80]/15 px-2 py-0.5 text-[11px] text-[#86efac]">Online</span>
+    </div>
+  );
+}
+
+/** Devices → Always-on home. */
+function AlwaysOnGroup({
+  Group,
+  state,
+  onChange,
+}: {
+  Group: (p: { title: string; children: React.ReactNode }) => React.ReactElement;
+  state: AlwaysOnState | null;
+  onChange: (s: AlwaysOnState) => void;
+}) {
+  const api = window.desktop?.alwaysOn;
+  const [busy, setBusy] = useState(false);
+  return (
+    <Group title="Always-on home">
+      <p className="px-3.5 pt-3 text-[12px] leading-5 text-ink-secondary">
+        A computer that stays on, like a desktop or a Mac mini, can run your agents all day, so routines and tasks keep going while your laptop sleeps or travels.
+      </p>
+      <div className="flex items-start gap-3 px-3.5 py-3">
+        <span className="min-w-0 flex-1">
+          <span className="block text-[12.5px] text-ink">Use this computer as an always-on home</span>
+          <span className="block text-[11.5px] leading-4 text-ink-tertiary">
+            Opens Clowder when you sign in, keeps the computer awake while it's plugged in, and keeps agents running in the system tray when you close the window. A window that stops responding reloads itself.
+          </span>
+          {state?.on && (
+            <span className="mt-1 block text-[11.5px] text-ink-secondary">
+              {state.onBattery ? "On battery: it may sleep until it's plugged in again." : "Plugged in: staying awake."}
+              {!state.loginItem ? " Opening at sign-in works in the installed app." : ""}
+            </span>
+          )}
+        </span>
+        {api ? (
+          <Switch
+            label="Use this computer as an always-on home"
+            checked={!!state?.on}
+            onChange={(v) => {
+              if (busy) return;
+              setBusy(true);
+              void api
+                .set(v)
+                .then((s) => {
+                  onChange(s);
+                  toast(v ? "This computer is now an always-on home" : "Always-on home turned off");
+                })
+                .catch((e: unknown) => toast(clean(e)))
+                .finally(() => setBusy(false));
+            }}
+          />
+        ) : (
+          <span className="text-[11.5px] text-ink-tertiary">Desktop app only</span>
+        )}
+      </div>
+      <div className="border-t border-white/[0.05] px-3.5 py-3">
+        <span className="block text-[12.5px] text-ink">Make another computer the home</span>
+        <span className="block text-[11.5px] leading-4 text-ink-tertiary">
+          Install Clowder on it, connect it to the same database, and turn on the switch above there. Your agents keep running on it while this computer sleeps.
+        </span>
+      </div>
+    </Group>
+  );
+}
+
+/** Devices → Update all: this computer now, the other desktops through the shared database. */
+function UpdateAll({ desktops, clouds, connected }: { desktops: DeviceRow[]; clouds: DeviceRow[]; connected: boolean }) {
+  const [busy, setBusy] = useState(false);
+  const updates = window.desktop?.updates;
+  if (!updates) return null;
+  const behind = clouds.filter((d) => d.appVersion && d.appVersion !== APP_VERSION && !d.revoked).length;
+  return (
+    <button
+      type="button"
+      className={`${btn} mr-8 mt-1 shrink-0`}
+      disabled={busy}
+      title="Update this computer, and ask your other computers to update too"
+      onClick={() => {
+        setBusy(true);
+        void (async () => {
+          try {
+            const st = await updates.check();
+            if (st.phase === "available") await updates.download();
+            let asked = 0;
+            if (connected && desktops.length && window.desktop?.device?.updateAll) {
+              await window.desktop.device.updateAll();
+              asked = desktops.length;
+            }
+            const here = !st.enabled
+              ? st.reason ?? "Updates are checked in the installed app"
+              : st.phase === "available" || st.phase === "downloading"
+                ? `Downloading Clowder ${st.version ?? ""} here`.replace(/\s+$/, "")
+                : st.phase === "ready"
+                  ? "An update is ready here: restart to install it"
+                  : "This computer is up to date";
+            const others = asked ? `. Asked ${asked} other computer${asked === 1 ? "" : "s"} to update` : "";
+            const cloud = behind ? `. ${behind} cloud desktop${behind === 1 ? " needs" : "s need"} a redeploy (see below)` : "";
+            toast(`${here}${others}${cloud}`);
+          } catch (e) {
+            toast(clean(e));
+          } finally {
+            setBusy(false);
+          }
+        })();
+      }}
+    >
+      <RefreshIcon size={13} className={busy ? "animate-spin" : ""} /> {busy ? "Checking…" : "Update all"}
+    </button>
   );
 }

@@ -55,7 +55,10 @@ export function AgentEditor() {
   const [upkeep, setUpkeep] = useState(existing?.memoryUpkeep !== false);
   const [learnOn, setLearnOn] = useState(existing?.learning !== false);
   const [checkDone, setCheckDone] = useState(!!existing?.checkBeforeDone);
-  const [ownBrowser, setOwnBrowser] = useState(!!existing?.ownBrowser);
+  const browserProfiles = useApp((s) => s.prefs.browserProfiles) ?? [];
+  const [browserChoice, setBrowserChoice] = useState<string>(
+    existing?.browserProfile && browserProfiles.some((p) => p.id === existing.browserProfile) ? existing.browserProfile : existing?.ownBrowser ? "own" : "shared",
+  );
   const [commands, setCommands] = useState<SlashCommand[]>(existing?.commands ?? []);
   const [voice, setVoice] = useState(existing?.voice ?? "");
   const [speakReplies, setSpeakReplies] = useState(!!existing?.speakReplies);
@@ -102,7 +105,8 @@ export function AgentEditor() {
       memoryUpkeep: upkeep,
       learning: learnOn,
       checkBeforeDone: checkDone,
-      ownBrowser,
+      ownBrowser: browserChoice === "own",
+      browserProfile: browserChoice !== "own" && browserChoice !== "shared" ? browserChoice : undefined,
       voice,
       speakReplies,
       commands: commands.filter((c) => c.name.trim() && c.prompt.trim()).map((c) => ({ ...c, name: c.name.trim().replace(/^\//, "").replace(/\s+/g, "-").toLowerCase() })),
@@ -282,10 +286,23 @@ export function AgentEditor() {
 
         <label className="flex items-start justify-between gap-3 rounded-[12px] bg-white/[0.03] p-3 ring-1 ring-white/[0.06]">
           <span>
-            <span className="block text-[12.5px] text-ink">Own browser logins</span>
-            <span className="block text-[11.5px] leading-4 text-ink-tertiary">Its own browser with separate sign-ins, instead of the one the team shares.</span>
+            <span className="block text-[12.5px] text-ink">Browser logins</span>
+            <span className="block text-[11.5px] leading-4 text-ink-tertiary">The team's shared sign-ins, its own, or a profile from Settings → Desktops & browser.</span>
           </span>
-          <Switch label="Own browser logins" checked={ownBrowser} onChange={setOwnBrowser} />
+          <select
+            value={browserChoice}
+            onChange={(e) => setBrowserChoice(e.target.value)}
+            aria-label="Browser logins"
+            className="h-8 shrink-0 rounded-[8px] bg-field px-2 text-[12.5px] text-ink outline-none ring-1 ring-white/[0.08] focus:ring-white/25"
+          >
+            <option value="shared">Shared</option>
+            <option value="own">Its own</option>
+            {browserProfiles.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </select>
         </label>
 
         <label className="flex items-start justify-between gap-3 rounded-[12px] bg-white/[0.03] p-3 ring-1 ring-white/[0.06]">
