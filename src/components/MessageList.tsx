@@ -24,6 +24,7 @@ import {
   dismissQuestion,
   isApprovalLive,
   openSheet,
+  resolveAccess,
   resolveApproval,
   retryLast,
   selectThread,
@@ -35,6 +36,7 @@ import { getState, setUi, useApp } from "../state/store";
 import { setPaused } from "../state/tasks";
 import type { Bot, Message, Thread, ToolActivity } from "../types";
 import { CatAvatar } from "./CatAvatar";
+import { AccessChoices, accessLabel } from "./ThreadAccess";
 import { Markdown } from "./Markdown";
 
 const GAP_MS = 30 * 60 * 1000;
@@ -561,11 +563,19 @@ function ApprovalCard({ message }: { message: Message }) {
         <div className="flex items-center gap-2.5">
           {bot && <CatAvatar bot={bot} size={24} />}
           <p className="min-w-0 flex-1 text-[13px] text-ink">
-            <b className="font-medium">{bot?.name ?? "An agent"}</b> wants to: <span className="font-mono text-[12px]">{body.summary}</span>
+            {body.access ? (
+              <>
+                <b className="font-medium">{bot?.name ?? "An agent"}</b> needs access in this thread. First step: <span className="font-mono text-[12px]">{body.summary}</span>
+              </>
+            ) : (
+              <>
+                <b className="font-medium">{bot?.name ?? "An agent"}</b> wants to: <span className="font-mono text-[12px]">{body.summary}</span>
+              </>
+            )}
           </p>
           {!live && (
-            <span className={`rounded-full px-2 py-0.5 text-[11px] ${body.status === "approved" ? "bg-[#4ade80]/15 text-[#86efac]" : "bg-white/[0.06] text-ink-tertiary"}`}>
-              {body.status === "approved" ? "Allowed" : "Declined"}
+            <span className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] ${body.status === "approved" ? "bg-[#4ade80]/15 text-[#86efac]" : "bg-white/[0.06] text-ink-tertiary"}`}>
+              {body.level ? `${accessLabel(body.level)} · this thread` : body.status === "approved" ? "Allowed" : "Declined"}
             </span>
           )}
         </div>
@@ -581,7 +591,8 @@ function ApprovalCard({ message }: { message: Message }) {
             </div>
           </>
         )}
-        {live && (
+        {live && body.access && <AccessChoices onPick={(level) => resolveAccess(message.id, level)} />}
+        {live && !body.access && (
           <div className="mt-2.5 flex gap-2">
             <button type="button" onClick={() => resolveApproval(message.id, true)} className="h-8 rounded-[8px] bg-accent px-3.5 text-[12.5px] font-medium text-accent-ink hover:brightness-110">
               Allow

@@ -28,7 +28,12 @@ export interface FileApi {
 }
 
 /** A tool plus the server it came from, so the engine can key its permission. */
-export type HostTool = ClientTool & { mcpServerId?: string; preview?: (input: Record<string, unknown>) => string | undefined };
+export type HostTool = ClientTool & {
+  mcpServerId?: string;
+  preview?: (input: Record<string, unknown>) => string | undefined;
+  /** the permission key, when the tool's name alone doesn't say (My computer's shell is "remote.act") */
+  key?: string;
+};
 
 const str = (v: unknown) => (typeof v === "string" ? v : "");
 
@@ -579,6 +584,8 @@ interface DesktopDriver {
   bash: (command: string, timeout: number) => Promise<string>;
   /** extra notes for the shell tool */
   shellNote?: string;
+  /** permission key for its actions, instead of "cloud.act" (the user's own computers) */
+  actKey?: string;
 }
 
 const orgoDriver = (id: string): DesktopDriver => ({
@@ -604,6 +611,7 @@ const privateDriver: DesktopDriver = {
 /** One of the user's own computers on their tailnet: only the shell, over Tailscale SSH. */
 const remoteDriver = (user: string, host: string): DesktopDriver => ({
   bash: (c, t) => remoteComputer.runRemote(user, host, c, t),
+  actKey: "remote.act",
   shellNote:
     " This is the user's own computer, reached over their private Tailscale network: work carefully, never delete or overwrite files you didn't create unless asked, and say what you changed. There is no screen to look at, only this shell.",
 });
@@ -669,5 +677,6 @@ ${str(i.command).slice(0, 1000)}`,
     },
   ];
   // a computer with no screen here (the user's own, over SSH) gets only the shell
-  return d.screenshot ? all : all.filter((t) => t.name === "cloud_bash");
+  const tools = d.screenshot ? all : all.filter((t) => t.name === "cloud_bash");
+  return d.actKey ? tools.map((t) => (t.name === "cloud_screenshot" ? t : { ...t, key: d.actKey })) : tools;
 }

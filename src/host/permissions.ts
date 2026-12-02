@@ -9,7 +9,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { record } from "./audit";
-import { evaluate, type Decision, type PolicyCheck, type PolicyRule } from "./protocol";
+import { evaluate, THREAD_ACCESS, type Decision, type PolicyCheck, type PolicyRule, type ThreadAccess } from "./protocol";
 
 let file = "";
 let rules: PolicyRule[] = [];
@@ -24,7 +24,46 @@ export function setHostAllows(keys: string[]): void {
     .map((tool) => ({ id: `host-${tool}`, agentId: "*", tool, decision: "allow" as const, createdAt: 0 }));
 }
 
+/* ------------------------------------------------- per-thread access */
+
+// one choice per thread (Full / Semi-governed / Ask each time / No access), device-local like the rules
+let accessFile = "";
+let access: Record<string, { level: ThreadAccess; at: number }> = {};
+const MAX_THREADS = 2000;
+const LABEL: Record<ThreadAccess, string> = { full: "full access", semi: "semi-governed", ask: "ask each time", none: "no access" };
+
+export function threadAccess(threadId: string | undefined): ThreadAccess | undefined {
+  return threadId ? access[threadId]?.level : undefined;
+}
+
+/** Set (or clear, with null) one thread's access level. */
+export function setThreadAccess(threadId: string, level: ThreadAccess | null, agentId?: string): ThreadAccess | undefined {
+  if (typeof threadId !== "string" || !/^[\w:.-]{1,120}$/.test(threadId)) throw new Error("invalid thread");
+  if (level !== null && !THREAD_ACCESS.includes(level)) throw new Error("invalid access level");
+  const before = access[threadId]?.level;
+  if (level) access[threadId] = { level, at: Date.now() };
+  else delete access[threadId];
+  // keep the file small: drop the oldest choices
+  const ids = Object.keys(access);
+  if (ids.length > MAX_THREADS) for (const id of ids.sort((a, b) => access[a]!.at - access[b]!.at).slice(0, ids.length - MAX_THREADS)) delete access[id];
+  const tmp = `${accessFile}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify({ version: 1, threads: access }), { encoding: "utf8", mode: 0o600 });
+  fs.renameSync(tmp, accessFile);
+  if (before !== (level ?? undefined))
+    record({ kind: "policy", agentId, decidedBy: "user", summary: level ? `Thread access set: ${LABEL[level]}${before ? ` (was ${LABEL[before]})` : ""}` : "Thread access cleared" });
+  return threadAccess(threadId);
+}
+
 export function initPermissions(dir: string): void {
+  accessFile = path.join(dir, "thread-access.json");
+  try {
+    const parsed = JSON.parse(fs.readFileSync(accessFile, "utf8")) as { threads?: Record<string, { level?: unknown; at?: unknown }> };
+    access = {};
+    for (const [id, v] of Object.entries(parsed.threads ?? {}))
+      if (v && THREAD_ACCESS.includes(v.level as ThreadAccess)) access[id] = { level: v.level as ThreadAccess, at: Number(v.at) || 0 };
+  } catch {
+    access = {};
+  }
   file = path.join(dir, "policies.json");
   try {
     const parsed = JSON.parse(fs.readFileSync(file, "utf8")) as { rules?: PolicyRule[] };

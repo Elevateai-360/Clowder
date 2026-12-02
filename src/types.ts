@@ -165,6 +165,10 @@ export type MessageBody =
       summary: string;
       preview?: string;
       status: "pending" | "approved" | "denied";
+      /** this card asks how much access the whole thread gets, once */
+      access?: boolean;
+      /** the access level chosen on it */
+      level?: "full" | "semi" | "ask" | "none";
     }
   | { kind: "suggestions"; items: { id: string; label: string; icon: string }[] };
 

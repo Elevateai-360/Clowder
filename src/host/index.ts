@@ -57,8 +57,8 @@ import { apiStatus, applyShared, initBotApi, newHook, newKey, removeHooksFor, re
 import * as devices from "./devices";
 import { Notification } from "electron";
 import type { McpServer } from "../types";
-import { ackRun, activeRuns, attach as attachRuns, cancelAll, cancelRun, complete, initEngine, resolveApproval, setUnattended, startRun } from "./engine";
-import { initPermissions, listRules, setHostAllows, setRule } from "./permissions";
+import { ackRun, activeRuns, attach as attachRuns, cancelAll, cancelRun, complete, initEngine, resolveAccess, resolveApproval, setUnattended, startRun } from "./engine";
+import { initPermissions, listRules, setHostAllows, setRule, setThreadAccess, threadAccess } from "./permissions";
 import type { Decision, HostEvent, RunRequest } from "./protocol";
 import {
   confirmDeletes,
@@ -700,6 +700,10 @@ export function registerHost(deps: HostDeps): HostApi {
   ipcMain.handle("host:ack", (_event, runId: string) => ackRun(String(runId)));
   ipcMain.handle("host:cancel", (_event, runId: string) => cancelRun(String(runId)));
   ipcMain.handle("host:approve", (_event, approvalId: string, ok: boolean) => resolveApproval(String(approvalId), ok === true));
+  // how much agents may do in one thread without asking (Full / Semi-governed / Ask each time / No access)
+  ipcMain.handle("host:access", (_event, approvalId: unknown, level: unknown) => resolveAccess(String(approvalId), level));
+  ipcMain.handle("host:thread-access", (_event, threadId: unknown) => threadAccess(String(threadId)) ?? null);
+  ipcMain.handle("host:set-thread-access", (_event, threadId: unknown, level: unknown) => setThreadAccess(String(threadId), level === null ? null : (level as never)) ?? null);
   ipcMain.handle("host:runs", () => activeRuns());
   ipcMain.handle("host:complete", (_event, req) => complete(req));
 

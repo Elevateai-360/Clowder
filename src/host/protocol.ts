@@ -150,6 +150,32 @@ export interface ApprovalRequest {
   tool: string;
   summary: string;
   preview?: string;
+  /** the thread has no access level yet: ask Full / Semi-governed / No access once, for the whole thread */
+  access?: boolean;
+}
+
+/** How much an agent may do in one thread without asking, chosen once per thread. */
+export type ThreadAccess = "full" | "semi" | "ask" | "none";
+export const THREAD_ACCESS: ThreadAccess[] = ["full", "semi", "ask", "none"];
+
+/**
+ * Actions on the agent's own computers (the private desktop, an Orgo cloud computer):
+ * free in a semi-governed thread. Everything else that asks (your files, your PC,
+ * your own computers, websites, apps, your Clowder setup) still asks there.
+ */
+export const SANDBOX_KEYS = new Set(["cloud.act"]);
+
+/**
+ * What a thread's access level says about an action Permissions would ask about:
+ * allow or deny it outright, ask once for the whole thread (no level yet), or ask
+ * about this one action.
+ */
+export function accessDecision(level: ThreadAccess | undefined, key: string): "allow" | "deny" | "ask-thread" | "ask-action" {
+  if (!level) return "ask-thread";
+  if (level === "full") return "allow";
+  if (level === "none") return "deny";
+  if (level === "semi" && SANDBOX_KEYS.has(key)) return "allow";
+  return "ask-action";
 }
 
 /** Every run event carries `seq`, so a page that reattaches skips what it already applied. */
@@ -272,6 +298,8 @@ export function defaultDecision(tool: string): Decision {
   if (tool.startsWith("computer.")) return "ask";
   // clicking, typing or running commands on a cloud computer
   if (tool === "cloud.act") return "ask";
+  // commands on one of the user's own computers (My computer, over Tailscale SSH)
+  if (tool === "remote.act") return "ask";
   // the agent is changing the user's own setup: show exactly what, every time
   if (tool === "workspace.change") return "ask";
   if (tool.startsWith("mcp.")) return "ask";

@@ -24,10 +24,13 @@ import type { ToolOutcome } from "../lib/tools";
 import type { ToolActivity } from "../types";
 import { runAcp } from "./acp";
 import { record } from "./audit";
-import { check } from "./permissions";
+import { check, setThreadAccess, threadAccess } from "./permissions";
 import {
+  accessDecision,
+  THREAD_ACCESS,
   toolKeyFor,
   type ApprovalRequest,
+  type ThreadAccess,
   type HostEvent,
   type RunInfo,
   type RunRequest,
@@ -47,7 +50,8 @@ interface LiveRun {
 const live = new Map<string, LiveRun>();
 /** finished runs the page hasn't confirmed yet, plus the live ones' snapshots */
 const snapshots = new Map<string, RunSnapshot>();
-const approvals = new Map<string, { runId: string; resolve: (ok: boolean) => void }>();
+/** a pending approval; an access card resolves with the level chosen for its thread */
+const approvals = new Map<string, { runId: string; threadId: string; botId: string; access: boolean; resolve: (r: { ok: boolean; level?: ThreadAccess }) => void }>();
 
 let journalFile = "";
 let broadcast: (e: HostEvent) => void = () => undefined;
@@ -179,13 +183,30 @@ export function resolveApproval(approvalId: string, ok: boolean): boolean {
   const pending = approvals.get(approvalId);
   if (!pending) return false;
   approvals.delete(approvalId);
-  pending.resolve(ok);
+  pending.resolve({ ok });
+  return true;
+}
+
+/**
+ * The user picked how much access this thread gets. Every access card waiting
+ * in the same thread closes with that choice, and its action re-checks under it.
+ */
+export function resolveAccess(approvalId: string, level: unknown): boolean {
+  const pending = approvals.get(approvalId);
+  if (!pending || !pending.access || !THREAD_ACCESS.includes(level as ThreadAccess)) return false;
+  setThreadAccess(pending.threadId, level as ThreadAccess, pending.botId);
+  for (const [id, p] of [...approvals]) {
+    if (p.access && p.threadId === pending.threadId) {
+      approvals.delete(id);
+      p.resolve({ ok: false, level: level as ThreadAccess });
+    }
+  }
   return true;
 }
 
 /* ------------------------------------------------------------ approvals */
 
-function waitForUser(run: LiveRun, tool: string, summary: string, preview: string | undefined): Promise<boolean> {
+function waitForUser(run: LiveRun, tool: string, summary: string, preview: string | undefined, access = false): Promise<{ ok: boolean; level?: ThreadAccess }> {
   const approvalId = `ap-${randomUUID()}`;
   emit(run.snap, {
     type: "approval",
@@ -196,17 +217,18 @@ function waitForUser(run: LiveRun, tool: string, summary: string, preview: strin
     tool,
     summary,
     preview,
+    ...(access ? { access: true } : {}),
   } satisfies ApprovalRequest);
   return new Promise((resolve) => {
-    const done = (ok: boolean) => {
+    const done = (r: { ok: boolean; level?: ThreadAccess }) => {
       run.controller.signal.removeEventListener("abort", onAbort);
-      emit(run.snap, { type: "approval-closed", runId: run.snap.runId, approvalId, ok });
-      resolve(ok);
+      emit(run.snap, { type: "approval-closed", runId: run.snap.runId, approvalId, ok: r.ok || (r.level !== undefined && r.level !== "none") });
+      resolve(r);
     };
     const onAbort = () => {
-      if (approvals.delete(approvalId)) done(false);
+      if (approvals.delete(approvalId)) done({ ok: false });
     };
-    approvals.set(approvalId, { runId: run.snap.runId, resolve: done });
+    approvals.set(approvalId, { runId: run.snap.runId, threadId: run.snap.threadId, botId: run.snap.botId, access, resolve: done });
     run.controller.signal.addEventListener("abort", onAbort, { once: true });
   });
 }
@@ -223,27 +245,39 @@ export function setUnattended(on: boolean): void {
  * Ask the permission engine about one action; `ask` shows an approval card.
  * Shared by model tools and CLI agents' permission requests.
  */
-async function permit(run: LiveRun, key: string, what: string, preview?: string): Promise<{ ok: boolean; decidedBy: Decider; unattended?: boolean }> {
+async function permit(run: LiveRun, key: string, what: string, preview?: string): Promise<{ ok: boolean; decidedBy: Decider; unattended?: boolean; thread?: ThreadAccess }> {
   const verdict = check(run.snap.botId, key);
+  // a "deny" in Permissions always wins, whatever the thread allows
   if (verdict.decision === "deny") return { ok: false, decidedBy: verdict.source };
   if (verdict.decision === "allow") return { ok: true, decidedBy: verdict.source };
-  if (unattended) return { ok: false, decidedBy: "system", unattended: true };
-  const ok = await waitForUser(run, key, what, preview);
-  return { ok, decidedBy: run.controller.signal.aborted ? "system" : "user" };
+  // the thread's access level answers before anyone is asked
+  for (;;) {
+    const level = threadAccess(run.snap.threadId);
+    const step = accessDecision(level, key);
+    if (step === "allow" || step === "deny") return { ok: step === "allow", decidedBy: "user", thread: level };
+    if (unattended) return { ok: false, decidedBy: "system", unattended: true };
+    // no level yet: this card asks once for the whole thread; with a level, it asks about this action
+    const r = await waitForUser(run, key, what, preview, step === "ask-thread");
+    if (r.level === undefined) return { ok: r.ok, decidedBy: run.controller.signal.aborted ? "system" : "user" };
+    // a level was just chosen: decide this action under it (semi-governed may still ask about it)
+  }
 }
 
 /** Put the permission check and audit trail around one tool. */
 function guard(tool: HostTool, run: LiveRun): HostTool {
-  const key = toolKeyFor(tool.name, tool.mcpServerId);
+  const key = tool.key ?? toolKeyFor(tool.name, tool.mcpServerId);
   return {
     ...tool,
     run: async (input, ctx): Promise<ToolOutcome> => {
       const { snap } = run;
       const what = `${tool.name} ${tool.describe(input)}`.trim();
-      const base = { kind: "tool" as const, runId: snap.runId, agentId: snap.botId, threadId: snap.threadId, tool: key, summary: what };
-      const { ok, decidedBy, unattended: nobody } = await permit(run, key, what, tool.preview?.(input));
+      const { ok, decidedBy, unattended: nobody, thread } = await permit(run, key, what, tool.preview?.(input));
+      const how = thread ? ` (thread: ${thread === "full" ? "full access" : thread === "semi" ? "semi-governed" : "no access"})` : "";
+      const base = { kind: "tool" as const, runId: snap.runId, agentId: snap.botId, threadId: snap.threadId, tool: key, summary: what + how };
       if (!ok) {
         record({ ...base, decision: "deny", decidedBy, outcome: run.controller.signal.aborted ? "cancelled" : "denied" });
+        if (thread === "none")
+          return { text: "This thread is set to No access, so nothing that needs permission runs here. Don't retry; say what you wanted to do. The user can change this thread's access with the shield button by the message box.", denied: true };
         if (nobody)
           return {
             text: "This action needs the user's approval, and nobody can approve it on the cloud desktop. Don't retry it. Finish what you can and say exactly what you wanted to do, so the user can allow it in Permissions or run this on their PC.",
@@ -387,7 +421,7 @@ export async function startRun(incoming: RunRequest, files: FileApi): Promise<Ru
         // explicit "allow" turns Claude's own web search on
         const serverWeb = set.serverWeb && check(req.botId, "web.search").decision === "allow";
         // tools the user blocked outright aren't offered to the model at all
-        const offered = guarded.filter((t) => check(req.botId, toolKeyFor(t.name, t.mcpServerId)).decision !== "deny");
+        const offered = guarded.filter((t) => check(req.botId, t.key ?? toolKeyFor(t.name, t.mcpServerId)).decision !== "deny");
         result = await streamChat({
           connection: req.connection,
           modelId: req.modelId,
@@ -419,7 +453,7 @@ export async function startRun(incoming: RunRequest, files: FileApi): Promise<Ru
       for (const [id, pending] of approvals) {
         if (pending.runId === req.runId) {
           approvals.delete(id);
-          pending.resolve(false);
+          pending.resolve({ ok: false });
         }
       }
     }

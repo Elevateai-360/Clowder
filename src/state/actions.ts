@@ -1,4 +1,5 @@
 import { notify, summary as summarize } from "../lib/notify";
+import { noteThreadAccess } from "./threadAccess";
 import { browserKeyFor } from "../lib/browserProfiles";
 import { claimJob, isCloud, shouldRunHere } from "../lib/devices";
 import { learnFromJob, maybeLearnFromChat, scanRepeats } from "./learning";
@@ -1024,6 +1025,24 @@ export function isApprovalLive(messageId: string): boolean {
   return approvals.has(messageId) || hostApprovals.has(messageId);
 }
 
+/**
+ * The user chose how much access a thread gets, on its access card. Every access
+ * card waiting in that thread closes with the same choice.
+ */
+export function resolveAccess(messageId: string, level: "full" | "semi" | "ask" | "none"): void {
+  const hosted = hostApprovals.get(messageId);
+  if (!hosted) return;
+  const thread = getState().threads[hosted.threadId];
+  for (const m of thread?.messages ?? []) {
+    if (m.body.kind === "approval" && m.body.access && m.body.status === "pending" && hostApprovals.has(m.id)) {
+      hostApprovals.delete(m.id);
+      patchMessage(hosted.threadId, m.id, (x) => (x.body.kind === "approval" ? { ...x, body: { ...x.body, status: level === "none" ? "denied" : "approved", level } } : x));
+    }
+  }
+  noteThreadAccess(hosted.threadId, level);
+  void window.desktop?.host?.access?.(messageId, level);
+}
+
 /** Whether the card can offer "always allow" (host approvals only). */
 export function canAlwaysAllow(messageId: string): boolean {
   return hostApprovals.has(messageId);
@@ -1048,7 +1067,7 @@ function showApproval(a: ApprovalRequest): void {
       id: a.approvalId,
       author: "system",
       at: Date.now(),
-      body: { kind: "approval", botId: a.botId, action: a.tool, summary: a.summary, preview: a.preview, status: "pending" },
+      body: { kind: "approval", botId: a.botId, action: a.tool, summary: a.summary, preview: a.preview, status: "pending", ...(a.access ? { access: true } : {}) },
     });
   }
   setAvatar(a.botId, "review");

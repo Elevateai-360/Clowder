@@ -356,6 +356,9 @@ declare global {
         ack: (runId: string) => Promise<void>;
         cancel: (runId: string) => Promise<void>;
         approve: (approvalId: string, ok: boolean) => Promise<boolean>;
+        access?: (approvalId: string, level: "full" | "semi" | "ask" | "none") => Promise<boolean>;
+        threadAccess?: (threadId: string) => Promise<"full" | "semi" | "ask" | "none" | null>;
+        setThreadAccess?: (threadId: string, level: "full" | "semi" | "ask" | "none" | null) => Promise<"full" | "semi" | "ask" | "none" | null>;
         runs: () => Promise<RunInfo[]>;
         toolSizes: () => Promise<Record<string, number>>;
         complete: (req: { botId: string; connection: ProviderConnection; modelId: string; system: string; prompt: string; purpose: string }) => Promise<{ text: string; input: number; output: number }>;

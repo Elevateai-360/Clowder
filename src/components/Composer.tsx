@@ -18,6 +18,7 @@ import { CatAvatar } from "./CatAvatar";
 import { CallButton } from "./VoiceAndApi";
 import { canTranscribe, listenOnce } from "../lib/voice";
 import { thinkingLabel } from "./ModelPicker";
+import { ThreadAccessButton } from "./ThreadAccess";
 
 type SpeechCtor = new () => {
   lang: string;
@@ -330,6 +331,7 @@ export function Composer({ bot, thread }: { bot: Bot; thread?: Thread }) {
             className="composer-field my-[7px] min-h-[24px] w-full resize-none bg-transparent px-1 text-[14.5px] leading-6 text-ink outline-none placeholder:text-ink-tertiary"
           />
 
+          {thread && <ThreadAccessButton threadId={thread.id} />}
           <div ref={thinkRef} className="relative flex items-end">
             <ComposerButton label={`Thinking: ${thinkingLabel(bot.thinking)}`} active={thinkOpen || bot.thinking !== "auto"} onClick={() => setThinkOpen((v) => !v)}>
               <Gauge size={17} strokeWidth={1.9} />
