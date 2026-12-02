@@ -166,7 +166,7 @@ export function BotApiSettings({ Row }: { Row: (p: { label: string; hint?: strin
   const state = !status ? "" : status.running ? `Listening on 127.0.0.1:${status.port}` : status.enabled ? status.error ?? "Not running" : "Off";
   return (
     <>
-      <Row label="Bot API & webhooks" hint={`Lets programs on this computer (only) message agents with a key and start webhook automations. ${state}`}>
+      <Row label="Bot API & webhooks" hint={`Lets programs on this computer message agents with a key and start webhook automations (and your other devices too, over Tailscale below). ${state}`}>
         <Switch label="Bot API" checked={!!status?.enabled} onChange={apply} />
       </Row>
       <Row label="Port" hint="1024–65535. Changing it changes every webhook address.">

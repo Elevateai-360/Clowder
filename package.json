@@ -2,7 +2,7 @@
   "name": "tombot",
   "productName": "Clowder",
   "private": true,
-  "version": "0.16.0",
+  "version": "0.17.0",
   "description": "Clowder — a desktop team of AI agents",
   "author": "Clowder",
   "type": "module",

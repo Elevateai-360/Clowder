@@ -34,6 +34,7 @@ import { accountClient, accountStatus, accountUser, cancelSignIn, initAccount, s
 import * as share from "./share";
 import * as orgo from "./orgo";
 import * as privateDesktop from "./privateDesktop";
+import * as tailscale from "./tailscale";
 import { memoryDir } from "./memory";
 import { load as loadLearned } from "./learning";
 import {
@@ -622,7 +623,21 @@ export function registerHost(deps: HostDeps): HostApi {
     onShare: (shared) => devices.putKv("botapi", shared),
   });
   ipcMain.handle("botapi:status", () => apiStatus());
-  ipcMain.handle("botapi:enable", (_event, on: boolean, port?: number) => setApiEnabled(on === true, port === undefined || port === null ? undefined : Number(port)));
+  ipcMain.handle("botapi:enable", async (_event, on: boolean, port?: number) => {
+    const status = await setApiEnabled(on === true, port === undefined || port === null ? undefined : Number(port));
+    // Tailscale follows the Bot API: off, or moved to another port
+    await tailscale.syncTailscale(status);
+    return status;
+  });
+
+  // reach this computer's Bot API from your other devices, over your tailnet (desktops only)
+  if (!worker) {
+    tailscale.initTailscale({ dir, log: deps.log, audit: (summary) => record({ kind: "policy", decidedBy: "user", summary }) });
+    // the Bot API starts in the background; check once it has had a moment
+    setTimeout(() => void tailscale.syncTailscale(apiStatus()), 4000);
+  }
+  ipcMain.handle("tailscale:status", () => tailscale.tailscaleStatus(apiStatus().port));
+  ipcMain.handle("tailscale:publish", (_event, on: unknown) => tailscale.setPublish(on === true, apiStatus()));
   ipcMain.handle("botapi:new-key", (_event, botId: string) => newKey(String(botId)));
   ipcMain.handle("botapi:revoke-key", (_event, botId: string) => revokeKey(String(botId)));
   ipcMain.handle("botapi:new-hook", (_event, automationId: string) => newHook(String(automationId)));

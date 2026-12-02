@@ -14,6 +14,7 @@ import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
+import { tailnetCaller } from "./tailscale";
 
 interface Saved {
   enabled: boolean;
@@ -141,6 +142,12 @@ function bearer(req: http.IncomingMessage, url: URL): string {
   return h.toLowerCase().startsWith("bearer ") ? h.slice(7).trim() : (url.searchParams.get("token") ?? "");
 }
 
+/** " from someone@ over Tailscale" when the call came across the tailnet */
+const from = (req: http.IncomingMessage) => {
+  const who = tailnetCaller(req.headers);
+  return who ? ` from ${who} over Tailscale` : "";
+};
+
 async function handle(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
   const url = new URL(req.url ?? "/", "http://127.0.0.1");
   // only programs on this computer, never a web page in a browser
@@ -162,7 +169,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       return send(res, 400, { error: 'Send JSON like {"text": "..."} (at most 64 KB).' });
     }
     if (!text) return send(res, 400, { error: "Empty message." });
-    deps!.audit(`Bot API message for ${botId} (${text.length} chars)`);
+    deps!.audit(`Bot API message for ${botId} (${text.length} chars)${from(req)}`);
     try {
       return send(res, 200, { reply: await deps!.ask(botId, text.slice(0, 20_000)) });
     } catch (error) {
@@ -181,7 +188,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
     } catch {
       return send(res, 413, { error: "Body too large (64 KB max)." });
     }
-    deps!.audit(`Webhook received for automation ${h.automationId} (${payload.length} bytes)`);
+    deps!.audit(`Webhook received for automation ${h.automationId} (${payload.length} bytes)${from(req)}`);
     const ok = await deps!.hook(h.automationId, payload).catch(() => false);
     return send(res, ok ? 202 : 404, ok ? { accepted: true } : { error: "That automation no longer exists or is off." });
   }

@@ -38,6 +38,7 @@ import { closeSheet, openSheet, setPrefs, toast, updateConnection } from "../sta
 import { exportSnapshot, importSnapshot, resetAll, setUi, useApp } from "../state/store";
 import type { Features, Theme } from "../types";
 import { BotApiSettings } from "./VoiceAndApi";
+import { TailscaleSettings } from "./TailscaleSettings";
 import { DevicesSection, useDevices } from "./CloudDesktop";
 import { BrandMark } from "./ModelPicker";
 import { Switch } from "./Sheet";
@@ -651,6 +652,7 @@ function FeaturesSection() {
       </Group>
       <Group title="Other apps">
         <BotApiSettings Row={Row} />
+        <TailscaleSettings Row={Row} />
       </Group>
     </>
   );

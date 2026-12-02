@@ -14,6 +14,7 @@ import type { AgentPayload, SharePart, ShareSummary } from "./lib/agentSnapshot"
 import type { LocalWriteResult, OpenedShare, ReceivedShare } from "./host/share";
 import type { OrgoComputer, OrgoSize, OrgoStatus } from "./host/orgo";
 import type { PrivateStatus } from "./host/privateDesktop";
+import type { TailscaleStatus } from "./host/tailscale";
 import type { McpServer, ProviderConnection } from "./types";
 import type { AppsStatus } from "./host/composio";
 
@@ -108,7 +109,7 @@ export interface SentShare {
 }
 
 export type { LocalWriteResult, OpenedShare, ReceivedShare };
-export type { OrgoComputer, OrgoSize, OrgoStatus, PrivateStatus };
+export type { OrgoComputer, OrgoSize, OrgoStatus, PrivateStatus, TailscaleStatus };
 
 /** The Clowder account (Google sign-in). The session token never reaches the page. */
 export interface AccountUser {
@@ -301,6 +302,8 @@ declare global {
         revokeKey: (botId: string) => Promise<BotApiStatus>;
         newHook: (automationId: string) => Promise<{ hookId: string; secret: string; url: string }>;
         removeHooks: (automationId: string) => Promise<BotApiStatus>;
+        tailscale?: () => Promise<TailscaleStatus>;
+        publishToTailnet?: (on: boolean) => Promise<TailscaleStatus>;
         onAsk: (fn: (id: string, botId: string, text: string) => void) => () => void;
         onHook: (fn: (id: string, automationId: string, payload: string) => void) => () => void;
         answer: (id: string, res: { ok: boolean; text: string }) => void;

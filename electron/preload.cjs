@@ -126,6 +126,8 @@ try {
       revokeKey: (botId) => ipcRenderer.invoke("botapi:revoke-key", botId),
       newHook: (automationId) => ipcRenderer.invoke("botapi:new-hook", automationId),
       removeHooks: (automationId) => ipcRenderer.invoke("botapi:remove-hooks", automationId),
+      tailscale: () => ipcRenderer.invoke("tailscale:status"),
+      publishToTailnet: (on) => ipcRenderer.invoke("tailscale:publish", on === true),
       onAsk: (fn) => {
         const listener = (_event, id, botId, text) => fn(String(id), String(botId), String(text));
         ipcRenderer.on("botapi:ask", listener);
