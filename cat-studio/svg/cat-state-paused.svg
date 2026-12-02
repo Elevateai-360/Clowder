@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" width="512" height="512" role="img" aria-label="Dark cat icon, paused state" style="display:block;overflow:visible">
+<title>Paused — animated dark cat icon</title>
+<style>
+.ci-paused-aura{transform-origin:64px 65px}
+.ci-paused-head{transform-origin:64px 65px}
+.ci-paused-eyes{transform-origin:64px 65px}
+
+.ci-paused-aura{animation:ci-paused-aura 4.6s ease-in-out infinite}
+@keyframes ci-paused-aura{0%,100%{opacity:.2;transform:scale(.99)}50%{opacity:.38;transform:scale(1.03)}}
+@media (prefers-reduced-motion: reduce){
+  .ci-paused-aura,.ci-paused-head,.ci-paused-eyes,.ci-paused-ring,.ci-paused-ping,.ci-paused-badge,.ci-paused-spark,
+  .ci-paused-orb,.ci-paused-eq rect,.ci-paused-zz,.ci-paused-arc1,.ci-paused-arc2,.ci-paused-dash,.ci-paused-rim,.ci-paused-hue{
+    animation:none !important}
+}</style>
+<defs>
+  <radialGradient id="ci-paused-body" cx="34%" cy="26%" r="82%">
+    <stop offset="0" stop-color="#222530"/><stop offset=".52" stop-color="#0d0e14"/><stop offset="1" stop-color="#050508"/>
+  </radialGradient>
+  <linearGradient id="ci-paused-glow" x1="0" y1="0" x2="1" y2="1">
+    <stop offset="0" stop-color="#fcd34d"/><stop offset=".5" stop-color="#94a3b8"/><stop offset="1" stop-color="#475569"/>
+  </linearGradient>
+  <linearGradient id="ci-paused-sheen" x1=".18" y1="0" x2=".62" y2="1">
+    <stop offset="0" stop-color="#ffffff" stop-opacity=".13"/>
+    <stop offset=".42" stop-color="#ffffff" stop-opacity=".03"/>
+    <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+  </linearGradient>
+  <filter id="ci-paused-auraBlur" x="-60%" y="-60%" width="220%" height="220%">
+    <feGaussianBlur stdDeviation="6.5"/>
+  </filter>
+  <filter id="ci-paused-neon" x="-70%" y="-70%" width="240%" height="240%">
+    <feGaussianBlur stdDeviation="2" result="b"/>
+    <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+  </filter>
+  <filter id="ci-paused-shadow" x="-40%" y="-40%" width="180%" height="190%">
+    <feDropShadow dx="0" dy="3.6" stdDeviation="3.2" flood-color="#000000" flood-opacity=".62"/>
+  </filter>
+</defs>
+
+<g class="ci-paused-aura" filter="url(#ci-paused-auraBlur)" opacity=".46">
+  <path d="M54 46 C62 40,69 30,74 27 C77 25,80 27,81 31 C84 40,92 45,94 52 C96 63,81 84,69 90 C59 95,45 83,38 73 C31 63,25 57,24 53 C23 49,26 47,32 47 C40 47,48 48,54 46 Z" fill="url(#ci-paused-glow)" transform="translate(64 65) scale(1.13) translate(-64 -65)"/>
+</g>
+
+
+<g class="ci-paused-head">
+  <g filter="url(#ci-paused-shadow)"><path d="M54 46 C62 40,69 30,74 27 C77 25,80 27,81 31 C84 40,92 45,94 52 C96 63,81 84,69 90 C59 95,45 83,38 73 C31 63,25 57,24 53 C23 49,26 47,32 47 C40 47,48 48,54 46 Z" fill="url(#ci-paused-body)"/></g>
+  <path d="M54 46 C62 40,69 30,74 27 C77 25,80 27,81 31 C84 40,92 45,94 52 C96 63,81 84,69 90 C59 95,45 83,38 73 C31 63,25 57,24 53 C23 49,26 47,32 47 C40 47,48 48,54 46 Z" fill="url(#ci-paused-sheen)"/>
+  <path d="M54 46 C62 40,69 30,74 27 C77 25,80 27,81 31 C84 40,92 45,94 52 C96 63,81 84,69 90 C59 95,45 83,38 73 C31 63,25 57,24 53 C23 49,26 47,32 47 C40 47,48 48,54 46 Z" fill="none" stroke="url(#ci-paused-glow)" stroke-width="3.4" stroke-linejoin="round" opacity=".3" filter="url(#ci-paused-neon)"/>
+  <path d="M54 46 C62 40,69 30,74 27 C77 25,80 27,81 31 C84 40,92 45,94 52 C96 63,81 84,69 90 C59 95,45 83,38 73 C31 63,25 57,24 53 C23 49,26 47,32 47 C40 47,48 48,54 46 Z" fill="none" stroke="url(#ci-paused-glow)" stroke-width="1.7" stroke-linejoin="round" opacity=".95" filter="url(#ci-paused-neon)"/>
+  <g transform="rotate(-20 64 65)"><g class="ci-paused-eyes">
+        <g fill="#ffe9a8" filter="url(#ci-paused-neon)">
+          <rect x="51.3" y="59.4" width="3.4" height="11.2" rx="1.7"/>
+          <rect x="73.3" y="59.4" width="3.4" height="11.2" rx="1.7"/>
+        </g></g></g>
+</g>
+
+</svg>

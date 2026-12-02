@@ -1,0 +1,439 @@
+import { useMemo, useState } from "react";
+import { Check, Crown, Share2, TerminalSquare, TriangleAlert, ChevronDown } from "lucide-react";
+import { ACP_PRESETS } from "../host/protocol";
+import { allConnections, modelRef } from "../lib/providers";
+import { closeSheet, createBot, openSheet, setChief, toast, updateBot } from "../state/actions";
+import { useApp } from "../state/store";
+import { CatAvatar } from "./CatAvatar";
+import { Sheet, Switch } from "./Sheet";
+import { AgentFolder, BackupModels, MemorySection, ProfileHistory, useToolSizes } from "./AgentExtras";
+import type { SlashCommand } from "../types";
+import { AgentApiKey, AgentVoice } from "./VoiceAndApi";
+import { LearnedSection } from "./LearnedSection";
+
+const COLORS: [string, string][] = [
+  ["#ff7a85", "#e8434f"],
+  ["#5ce68a", "#1c9d4e"],
+  ["#3ff0d0", "#0e9e93"],
+  ["#c9f26d", "#5f8f1f"],
+  ["#ffc46b", "#ee8420"],
+  ["#e879f9", "#9333ea"],
+  ["#7fb2ff", "#2f6bff"],
+  ["#d9d9d9", "#7a7a7a"],
+];
+
+const TEMPLATES = [
+  { name: "Researcher", role: "Research analyst", instructions: "Find facts, cite sources, and say plainly where the evidence is thin." },
+  { name: "Writer", role: "Writer & editor", instructions: "Draft clear, concise copy and tighten whatever you're given." },
+  { name: "Coder", role: "Software engineer", instructions: "Write correct, idiomatic code with short explanations. Ask before big refactors." },
+  { name: "Planner", role: "Project planner", instructions: "Turn goals into concrete steps with owners and dates." },
+];
+
+/** Create a new agent, or edit one ("Edit profile" in the agent menu). */
+export function AgentEditor() {
+  const editingId = useApp((s) => s.ui.editingBotId);
+  const bots = useApp((s) => s.bots);
+  const skills = useApp((s) => s.skills);
+  const connections = useApp((s) => s.connections);
+  const defaultModel = useApp((s) => s.prefs.defaultModel);
+  const existing = editingId ? bots.find((b) => b.id === editingId) : undefined;
+
+  const [name, setName] = useState(existing?.name ?? "");
+  const [role, setRole] = useState(existing?.role ?? "");
+  const [instructions, setInstructions] = useState(existing?.instructions ?? "");
+  const [color, setColor] = useState<[string, string]>(existing ? [existing.from, existing.to] : COLORS[6]!);
+  const [model, setModel] = useState(existing?.modelId ?? defaultModel);
+  const [picked, setPicked] = useState<string[]>(existing?.skills ?? []);
+  const [disabled, setDisabled] = useState<string[]>(existing?.disabledTools ?? []);
+  // "model" or a CLI preset id (or "custom"): what answers for this agent
+  const [runsOn, setRunsOn] = useState<string>(existing?.engine?.preset ?? "model");
+  const [command, setCommand] = useState(existing?.engine?.command ?? "");
+  const [budget, setBudget] = useState(existing?.budget ? String(existing.budget) : "");
+  const [paused, setPaused] = useState(!!existing?.paused);
+  const [backups, setBackups] = useState<string[]>(existing?.backupModels ?? []);
+  const [memoryOn, setMemoryOn] = useState(existing?.memory !== false);
+  const [upkeep, setUpkeep] = useState(existing?.memoryUpkeep !== false);
+  const [learnOn, setLearnOn] = useState(existing?.learning !== false);
+  const [checkDone, setCheckDone] = useState(!!existing?.checkBeforeDone);
+  const [ownBrowser, setOwnBrowser] = useState(!!existing?.ownBrowser);
+  const [commands, setCommands] = useState<SlashCommand[]>(existing?.commands ?? []);
+  const [voice, setVoice] = useState(existing?.voice ?? "");
+  const [speakReplies, setSpeakReplies] = useState(!!existing?.speakReplies);
+  const desktop = !!window.desktop?.host;
+  // Simple mode keeps the form short; everything else is one click away
+  const advancedMode = useApp((s) => s.prefs.advanced);
+  const [moreOpen, setMoreOpen] = useState(false);
+  const showMore = advancedMode || moreOpen;
+  const mcpServers = useApp((s) => s.mcpServers);
+  const features = useApp((s) => s.prefs.features);
+  const folder = useApp((s) => s.prefs.workingFolder);
+  const sizes = useToolSizes();
+  const toolGroups = [
+    { id: "web", label: "Web search & reading", note: features.webTools ? "" : "off in Settings" },
+    { id: "files", label: "Files in the working folder", note: !features.fileTools ? "off in Settings" : !folder && !existing?.workingFolder ? "no folder chosen" : "" },
+    { id: "browser", label: "Built-in browser", note: features.browser ? "" : "off in the Browser tab" },
+    { id: "data", label: "Workspace data", note: "" },
+    { id: "computer", label: "This PC (when picked on the Screen tab)", note: "" },
+    ...mcpServers.map((s) => ({ id: s.id, label: `MCP · ${s.name}`, note: s.enabled ? "" : "server disabled" })),
+  ];
+
+  const options = useMemo(
+    () => allConnections(connections).filter((c) => c.enabled).flatMap((c) => c.models.map((m) => ({ value: modelRef(c.id, m.id), label: `${c.name} · ${m.label}` }))),
+    [connections],
+  );
+  const clash = bots.some((b) => b.id !== existing?.id && b.name.toLowerCase() === name.trim().toLowerCase());
+  const cliCommand = runsOn === "model" ? "" : command.trim() || ACP_PRESETS[runsOn]?.command || "";
+  const ready = name.trim().length > 0 && !clash && /^[\w .'-]+$/.test(name.trim()) && (runsOn === "model" || cliCommand.length > 0);
+
+  const save = () => {
+    const patch = {
+      name: name.trim(),
+      role: role.trim() || "General assistant",
+      instructions: instructions.trim(),
+      from: color[0],
+      to: color[1],
+      modelId: model,
+      skills: picked,
+      disabledTools: disabled,
+      budget: Number(budget) > 0 ? Number(budget) : undefined,
+      paused,
+      backupModels: backups.filter((m) => m !== model),
+      memory: memoryOn,
+      memoryUpkeep: upkeep,
+      learning: learnOn,
+      checkBeforeDone: checkDone,
+      ownBrowser,
+      voice,
+      speakReplies,
+      commands: commands.filter((c) => c.name.trim() && c.prompt.trim()).map((c) => ({ ...c, name: c.name.trim().replace(/^\//, "").replace(/\s+/g, "-").toLowerCase() })),
+      computerLabel: `${name.trim()}'s screen`,
+      engine:
+        runsOn === "model"
+          ? undefined
+          : { kind: "acp" as const, preset: runsOn, command: (command.trim() || ACP_PRESETS[runsOn]?.command || "").trim() },
+    };
+    if (existing) {
+      updateBot(existing.id, patch);
+      toast(`${patch.name} updated`);
+    } else {
+      createBot(patch);
+      toast(`${patch.name} joined the team`);
+    }
+    closeSheet();
+  };
+
+  return (
+    <Sheet title={existing ? `Edit ${existing.name}` : "New agent"} subtitle="Every agent has its own threads, can see the team's context, and can be asked things by teammates." onClose={closeSheet} width="max-w-[640px]">
+      <div className="space-y-4 p-5">
+        {!existing && (
+          <div className="flex flex-wrap gap-1.5">
+            {TEMPLATES.map((t) => (
+              <button
+                key={t.name}
+                type="button"
+                onClick={() => {
+                  setName(t.name);
+                  setRole(t.role);
+                  setInstructions(t.instructions);
+                }}
+                className="lift rounded-full bg-white/[0.05] px-3 py-1 text-[12px] text-ink-secondary ring-1 ring-white/[0.07] hover:text-ink"
+              >
+                {t.name}
+              </button>
+            ))}
+          </div>
+        )}
+
+        <div className="flex items-start gap-4">
+          <CatAvatar bot={{ id: existing?.id ?? "preview", from: color[0], to: color[1] }} size={64} />
+          <div className="min-w-0 flex-1 space-y-3">
+            <Field label="Name" error={clash ? "Another agent already has this name." : undefined}>
+              <input autoFocus value={name} onChange={(e) => setName(e.target.value)} maxLength={24} placeholder="e.g. Nova" className={input} />
+            </Field>
+            <div className="flex flex-wrap gap-1.5">
+              {COLORS.map((c) => (
+                <button
+                  key={c[0]}
+                  type="button"
+                  aria-label={`Color ${c[0]}`}
+                  onClick={() => setColor(c)}
+                  style={{ background: `linear-gradient(135deg, ${c[0]}, ${c[1]})` }}
+                  className={`grid size-6 place-items-center rounded-full transition ${color[0] === c[0] ? "ring-2 ring-white/80 ring-offset-2 ring-offset-panel" : "hover:scale-110"}`}
+                >
+                  {color[0] === c[0] && <Check size={12} strokeWidth={3} className="text-black/70" />}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        <Field label="Role" hint="Teammates see this when deciding who to ask.">
+          <input value={role} onChange={(e) => setRole(e.target.value)} maxLength={60} placeholder="e.g. Market researcher" className={input} />
+        </Field>
+        <Field label="Instructions" hint="Standing guidance, part of every prompt.">
+          <textarea value={instructions} onChange={(e) => setInstructions(e.target.value)} rows={4} placeholder="How should this agent work?" className={`${input} h-auto resize-y py-2 leading-5`} />
+        </Field>
+        {(showMore || runsOn !== "model") && (
+        <Field label="Runs on" hint="A model, or a CLI agent on this computer.">
+          <select
+            value={runsOn}
+            onChange={(e) => {
+              setRunsOn(e.target.value);
+              setCommand(e.target.value === "custom" ? command : "");
+            }}
+            className={input}
+          >
+            <option value="model">A model (Clowder runs it)</option>
+            {Object.entries(ACP_PRESETS).map(([id, p]) => (
+              <option key={id} value={id}>CLI agent · {p.name}</option>
+            ))}
+            <option value="custom">CLI agent · custom command</option>
+          </select>
+        </Field>
+        )}
+        {runsOn === "model" ? (
+          <>
+            <Field label="Model">
+              <select value={model} onChange={(e) => setModel(e.target.value)} className={input}>
+                {options.map((o) => (
+                  <option key={o.value} value={o.value}>{o.label}</option>
+                ))}
+              </select>
+            </Field>
+            {showMore && (
+              <Field label="Backup models" hint="Tried in order when the model is at its limit or down">
+                <BackupModels value={backups} onChange={setBackups} options={options} primary={model} />
+              </Field>
+            )}
+          </>
+        ) : (
+          <div className="space-y-2 rounded-[12px] bg-white/[0.03] p-3 ring-1 ring-white/[0.06]">
+            <Field label="Command" hint={runsOn === "custom" ? "Any program that speaks the Agent Client Protocol on stdin/stdout. You'll confirm it the first time it runs." : ACP_PRESETS[runsOn]?.note}>
+              <div className="flex items-center gap-2">
+                <TerminalSquare size={15} className="shrink-0 text-ink-tertiary" />
+                <input
+                  value={runsOn === "custom" ? command : command || ACP_PRESETS[runsOn]?.command || ""}
+                  onChange={(e) => setCommand(e.target.value)}
+                  spellCheck={false}
+                  placeholder="e.g. my-agent --acp"
+                  className={`${input} font-mono text-[12px]`}
+                />
+              </div>
+            </Field>
+            <p className="flex items-start gap-1.5 text-[11.5px] leading-4 text-ink-tertiary">
+              <TriangleAlert size={12} className="mt-0.5 shrink-0 text-[#f5a524]" />
+              It runs in the working folder with your user account and its own tools. When it asks permission, Clowder asks you (Settings → Permissions → its CLI row). Edited commands need your confirmation before they run.
+              {!desktop && " Needs the desktop app."}
+            </p>
+          </div>
+        )}
+        {showMore ? (
+          <>
+        <Field label="Skills">
+          <div className="flex flex-wrap gap-1.5">
+            {skills.map((s) => {
+              const on = picked.includes(s.id);
+              return (
+                <button
+                  key={s.id}
+                  type="button"
+                  aria-pressed={on}
+                  onClick={() => setPicked((p) => (on ? p.filter((x) => x !== s.id) : [...p, s.id]))}
+                  className={`rounded-full px-3 py-1 text-[12px] ring-1 transition ${on ? "bg-accent/15 text-ink ring-accent/60" : "bg-white/[0.04] text-ink-secondary ring-white/[0.07] hover:text-ink"}`}
+                >
+                  {s.emoji} {s.name}
+                </button>
+              );
+            })}
+          </div>
+        </Field>
+
+        <Field label="Tools" hint="What this agent may use beyond chatting.">
+          <div className="flex flex-wrap gap-1.5">
+            {toolGroups.map((g) => {
+              const on = !disabled.includes(g.id);
+              return (
+                <button
+                  key={g.id}
+                  type="button"
+                  aria-pressed={on}
+                  title={g.note || undefined}
+                  onClick={() => setDisabled((d) => (on ? [...d, g.id] : d.filter((x) => x !== g.id)))}
+                  className={`rounded-full px-3 py-1 text-[12px] ring-1 transition ${on ? "bg-accent/15 text-ink ring-accent/60" : "bg-white/[0.04] text-ink-tertiary ring-white/[0.07] hover:text-ink"} ${g.note ? "opacity-60" : ""}`}
+                >
+                  {g.label}
+                  {g.note && <span className="ml-1 text-[10.5px] text-ink-tertiary">({g.note})</span>}
+                  {sizes[g.id] ? <span className="ml-1 text-[10.5px] text-ink-tertiary">~{sizes[g.id]!.toLocaleString()} tok</span> : null}
+                </button>
+              );
+            })}
+          </div>
+        </Field>
+
+        {existing && (
+          <div>
+            <span className="mb-1 flex items-baseline justify-between">
+              <span className="text-[12.5px] text-ink">Working folder</span>
+              <span className="text-[11px] text-ink-tertiary">Where its file tools and CLI runs start</span>
+            </span>
+            <AgentFolder bot={existing} />
+          </div>
+        )}
+
+        <label className="flex items-start justify-between gap-3 rounded-[12px] bg-white/[0.03] p-3 ring-1 ring-white/[0.06]">
+          <span>
+            <span className="block text-[12.5px] text-ink">Own browser logins</span>
+            <span className="block text-[11.5px] leading-4 text-ink-tertiary">Its own browser with separate sign-ins, instead of the one the team shares.</span>
+          </span>
+          <Switch label="Own browser logins" checked={ownBrowser} onChange={setOwnBrowser} />
+        </label>
+
+        <label className="flex items-start justify-between gap-3 rounded-[12px] bg-white/[0.03] p-3 ring-1 ring-white/[0.06]">
+          <span>
+            <span className="block text-[12.5px] text-ink">Check before done</span>
+            <span className="block text-[11.5px] leading-4 text-ink-tertiary">Another AI checks each finished answer against your request before it counts: up to 3 checks and 2 fixes per answer, each a full turn.</span>
+          </span>
+          <Switch label="Check before done" checked={checkDone} onChange={setCheckDone} />
+        </label>
+
+        <div>
+          <span className="mb-1 flex items-baseline justify-between">
+            <span className="text-[12.5px] text-ink">Commands</span>
+            <span className="text-[11px] text-ink-tertiary">Type /name in its chat; {"{input}"} is what follows</span>
+          </span>
+          <div className="space-y-2">
+            {commands.map((c, i) => (
+              <div key={i} className="space-y-1.5 rounded-[10px] bg-white/[0.03] p-2 ring-1 ring-white/[0.06]">
+                <div className="flex gap-1.5">
+                  <input value={c.name} onChange={(e) => setCommands((l) => l.map((x, j) => (j === i ? { ...x, name: e.target.value } : x)))} placeholder="/name" aria-label="Command name" className={`${input} w-[130px] font-mono`} />
+                  <input value={c.description ?? ""} onChange={(e) => setCommands((l) => l.map((x, j) => (j === i ? { ...x, description: e.target.value } : x)))} placeholder="What it does, in one line" aria-label="Command description" className={input} />
+                  <button type="button" aria-label="Remove command" onClick={() => setCommands((l) => l.filter((_, j) => j !== i))} className="h-9 rounded-[9px] px-2.5 text-[12px] text-ink-tertiary hover:text-danger">
+                    Remove
+                  </button>
+                </div>
+                <textarea value={c.prompt} onChange={(e) => setCommands((l) => l.map((x, j) => (j === i ? { ...x, prompt: e.target.value } : x)))} rows={2} placeholder="What the agent should do. Use {input} for the text typed after the command." aria-label="Command prompt" className={`${input} h-auto py-2`} />
+              </div>
+            ))}
+            <button type="button" onClick={() => setCommands((l) => [...l, { name: "", prompt: "" }])} className="text-[12px] text-ink-secondary hover:text-ink">
+              + Add a command
+            </button>
+          </div>
+        </div>
+
+        <div>
+          <span className="mb-1 block text-[12.5px] text-ink">Memory</span>
+          {existing ? (
+            <>
+              <MemorySection bot={existing} enabled={memoryOn} upkeep={upkeep} onEnabled={setMemoryOn} onUpkeep={setUpkeep} />
+              <span className="mb-1 mt-3 block text-[12.5px] text-ink">What it learned</span>
+              <LearnedSection bot={existing} enabled={learnOn && memoryOn} onEnabled={setLearnOn} onCommand={(c) => setCommands((l) => [...l, c])} />
+            </>
+          ) : (
+            <label className="flex items-center justify-between gap-3 rounded-[12px] bg-white/[0.03] p-3 text-[12.5px] text-ink ring-1 ring-white/[0.06]">
+              Keep notes between conversations
+              <Switch label="Memory" checked={memoryOn} onChange={setMemoryOn} />
+            </label>
+          )}
+        </div>
+
+        <div>
+          <span className="mb-1 block text-[12.5px] text-ink">Voice</span>
+          <AgentVoice voice={voice} speakReplies={speakReplies} onVoice={setVoice} onSpeak={setSpeakReplies} />
+        </div>
+
+        {existing && (
+          <div>
+            <span className="mb-1 block text-[12.5px] text-ink">Bot API</span>
+            <AgentApiKey bot={existing} />
+          </div>
+        )}
+
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Field label="Monthly budget" hint="Warns at 80%, stops at 100%">
+            <div className="flex items-center gap-1.5">
+              <span className="text-[13px] text-ink-tertiary">$</span>
+              <input value={budget} onChange={(e) => setBudget(e.target.value.replace(/[^\d.]/g, ""))} placeholder="No cap" inputMode="decimal" className={input} />
+            </div>
+          </Field>
+          <div>
+            <span className="mb-1 flex items-baseline justify-between gap-3">
+              <span className="text-[12.5px] text-ink">Paused</span>
+              <span className="text-[11px] text-ink-tertiary">Starts nothing new until resumed</span>
+            </span>
+            <div className="flex h-9 items-center">
+              <Switch label="Paused" checked={paused} onChange={setPaused} />
+            </div>
+          </div>
+        </div>
+
+        {existing && (
+          <div>
+            <span className="mb-1 block text-[12.5px] text-ink">History</span>
+            <ProfileHistory bot={existing} />
+          </div>
+        )}
+
+          </>
+        ) : (
+          <button
+            type="button"
+            onClick={() => setMoreOpen(true)}
+            className="flex w-full items-center justify-between rounded-[12px] bg-white/[0.03] px-3.5 py-3 text-left ring-1 ring-white/[0.06] transition hover:bg-white/[0.05]"
+          >
+            <span>
+              <span className="block text-[12.5px] text-ink">More settings</span>
+              <span className="block text-[11.5px] text-ink-tertiary">Skills, tools, memory, voice, budget and more. The defaults work well.</span>
+            </span>
+            <ChevronDown size={15} className="text-ink-tertiary" />
+          </button>
+        )}
+
+        {/* a paused agent stays obvious, even with More settings closed */}
+        {!showMore && existing?.paused && (
+          <label className="flex items-center justify-between gap-3 rounded-[12px] bg-[#f5a524]/10 p-3 ring-1 ring-[#f5a524]/30">
+            <span>
+              <span className="block text-[12.5px] text-ink">Paused</span>
+              <span className="block text-[11.5px] text-ink-tertiary">{paused ? "It starts nothing new until resumed. Turn this off, then Save." : "Will resume when you Save."}</span>
+            </span>
+            <Switch label="Paused" checked={paused} onChange={setPaused} />
+          </label>
+        )}
+
+        <div className="flex items-center justify-between gap-2 pt-1">
+          <div className="flex items-center gap-4">
+            {existing && !existing.chief && (
+              <button type="button" onClick={() => { setChief(existing.id); toast(`${existing.name} is now Chief of Staff`); }} className="flex items-center gap-1.5 text-[12px] text-ink-tertiary hover:text-ink">
+                <Crown size={13} /> Make Chief of Staff
+              </button>
+            )}
+            {existing && (
+              <button type="button" title="Saved changes go with it; unsaved ones don't" onClick={() => openSheet("share", { botId: existing.id })} className="flex items-center gap-1.5 text-[12px] text-ink-tertiary hover:text-ink">
+                <Share2 size={13} /> Share agent
+              </button>
+            )}
+          </div>
+          <div className="flex gap-2">
+            <button type="button" onClick={closeSheet} className="h-9 rounded-[9px] px-4 text-[13px] text-ink-secondary hover:bg-white/[0.06] hover:text-ink">Cancel</button>
+            <button type="button" disabled={!ready} onClick={save} className="h-9 rounded-[9px] bg-accent px-4 text-[13px] font-medium text-accent-ink transition hover:brightness-110 disabled:bg-white/[0.07] disabled:text-ink-tertiary">
+              {existing ? "Save" : "Create agent"}
+            </button>
+          </div>
+        </div>
+      </div>
+    </Sheet>
+  );
+}
+
+const input = "h-9 w-full rounded-[9px] bg-field px-3 text-[13px] text-ink outline-none ring-1 ring-white/[0.07] transition placeholder:text-ink-tertiary focus:ring-white/20";
+
+function Field({ label, hint, error, children }: { label: string; hint?: string; error?: string; children: React.ReactNode }) {
+  return (
+    <label className="block">
+      <span className="mb-1 flex items-baseline justify-between gap-3">
+        <span className="text-[12.5px] text-ink">{label}</span>
+        {(error || hint) && <span className={`text-[11px] ${error ? "text-[#ff8a83]" : "text-ink-tertiary"}`}>{error ?? hint}</span>}
+      </span>
+      {children}
+    </label>
+  );
+}

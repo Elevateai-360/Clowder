@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" width="512" height="512" role="img" aria-label="Dark cat icon, offline state" style="display:block;overflow:visible">
+<title>Offline — animated dark cat icon</title>
+<style>
+.ci-offline-aura{transform-origin:64px 65px}
+.ci-offline-head{transform-origin:64px 65px}
+.ci-offline-eyes{transform-origin:64px 65px}
+
+.ci-offline-aura{animation:ci-offline-aura 6s ease-in-out infinite}
+@keyframes ci-offline-aura{0%,100%{opacity:.18;transform:scale(1)}50%{opacity:.32;transform:scale(1.02)}}
+.ci-offline-rim{animation:ci-offline-flicker 4.4s steps(2,end) infinite}
+@keyframes ci-offline-flicker{0%,88%,100%{opacity:1}90%{opacity:.25}92%{opacity:1}94%{opacity:.35}96%,98%{opacity:1}}
+@media (prefers-reduced-motion: reduce){
+  .ci-offline-aura,.ci-offline-head,.ci-offline-eyes,.ci-offline-ring,.ci-offline-ping,.ci-offline-badge,.ci-offline-spark,
+  .ci-offline-orb,.ci-offline-eq rect,.ci-offline-zz,.ci-offline-arc1,.ci-offline-arc2,.ci-offline-dash,.ci-offline-rim,.ci-offline-hue{
+    animation:none !important}
+}</style>
+<defs>
+  <radialGradient id="ci-offline-body" cx="34%" cy="26%" r="82%">
+    <stop offset="0" stop-color="#222530"/><stop offset=".52" stop-color="#0d0e14"/><stop offset="1" stop-color="#050508"/>
+  </radialGradient>
+  <linearGradient id="ci-offline-glow" x1="0" y1="0" x2="1" y2="1">
+    <stop offset="0" stop-color="#94a3b8"/><stop offset=".5" stop-color="#475569"/><stop offset="1" stop-color="#ef4444"/>
+  </linearGradient>
+  <linearGradient id="ci-offline-sheen" x1=".18" y1="0" x2=".62" y2="1">
+    <stop offset="0" stop-color="#ffffff" stop-opacity=".13"/>
+    <stop offset=".42" stop-color="#ffffff" stop-opacity=".03"/>
+    <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+  </linearGradient>
+  <filter id="ci-offline-auraBlur" x="-60%" y="-60%" width="220%" height="220%">
+    <feGaussianBlur stdDeviation="6.5"/>
+  </filter>
+  <filter id="ci-offline-neon" x="-70%" y="-70%" width="240%" height="240%">
+    <feGaussianBlur stdDeviation="2" result="b"/>
+    <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+  </filter>
+  <filter id="ci-offline-shadow" x="-40%" y="-40%" width="180%" height="190%">
+    <feDropShadow dx="0" dy="3.6" stdDeviation="3.2" flood-color="#000000" flood-opacity=".62"/>
+  </filter>
+</defs>
+
+<g class="ci-offline-aura" filter="url(#ci-offline-auraBlur)" opacity=".46">
+  <path d="M54 46 C62 40,69 30,74 27 C77 25,80 27,81 31 C84 40,92 45,94 52 C96 63,81 84,69 90 C59 95,45 83,38 73 C31 63,25 57,24 53 C23 49,26 47,32 47 C40 47,48 48,54 46 Z" fill="url(#ci-offline-glow)" transform="translate(64 65) scale(1.13) translate(-64 -65)"/>
+</g>
+
+
+<g class="ci-offline-head">
+  <g filter="url(#ci-offline-shadow)"><path d="M54 46 C62 40,69 30,74 27 C77 25,80 27,81 31 C84 40,92 45,94 52 C96 63,81 84,69 90 C59 95,45 83,38 73 C31 63,25 57,24 53 C23 49,26 47,32 47 C40 47,48 48,54 46 Z" fill="url(#ci-offline-body)"/></g>
+  <path d="M54 46 C62 40,69 30,74 27 C77 25,80 27,81 31 C84 40,92 45,94 52 C96 63,81 84,69 90 C59 95,45 83,38 73 C31 63,25 57,24 53 C23 49,26 47,32 47 C40 47,48 48,54 46 Z" fill="url(#ci-offline-sheen)"/>
+  <path class="ci-offline-rim" d="M54 46 C62 40,69 30,74 27 C77 25,80 27,81 31 C84 40,92 45,94 52 C96 63,81 84,69 90 C59 95,45 83,38 73 C31 63,25 57,24 53 C23 49,26 47,32 47 C40 47,48 48,54 46 Z" fill="none" stroke="url(#ci-offline-glow)" stroke-width="3.4" stroke-linejoin="round" opacity=".3" filter="url(#ci-offline-neon)"/>
+  <path d="M54 46 C62 40,69 30,74 27 C77 25,80 27,81 31 C84 40,92 45,94 52 C96 63,81 84,69 90 C59 95,45 83,38 73 C31 63,25 57,24 53 C23 49,26 47,32 47 C40 47,48 48,54 46 Z" fill="none" stroke="url(#ci-offline-glow)" stroke-width="1.7" stroke-linejoin="round" opacity=".95" filter="url(#ci-offline-neon)"/>
+  <g transform="rotate(-20 64 65)"><g class="ci-offline-eyes">
+        <g fill="none" stroke="#cbd5e1" stroke-width="1.9">
+          <circle cx="53" cy="65" r="3.7"/><circle cx="75" cy="65" r="3.7"/>
+        </g></g></g>
+</g>
+
+</svg>

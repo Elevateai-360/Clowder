@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <title>Animated Dark Cat Icons — 12 states</title>
+    <meta
+      name="description"
+      content="Twelve self-contained animated cat SVG icons for dark UIs, with one-click copy and download."
+    />
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <aside class="rail" aria-label="Cat states">
+      <p class="rail__title">CATS</p>
+      <div class="rail__list" id="rail-list"></div>
+      <p class="rail__hint">click to<br />download</p>
+    </aside>
+
+    <main class="page">
+      <header class="topbar">
+        <div class="topbar__preview" id="demo-preview" aria-hidden="true"></div>
+
+        <div class="topbar__meta">
+          <span class="state-badge" id="demo-badge">IDLE</span>
+          <h1 class="topbar__title" id="demo-title">Idle</h1>
+          <p class="topbar__desc" id="demo-desc">
+            Floats gently, breathing aura, glowing eyes with a natural double blink.
+          </p>
+        </div>
+
+        <div class="topbar__actions">
+          <button class="btn btn--primary" id="play" type="button" aria-pressed="false">
+            ▶ Play Agent Workflow
+          </button>
+          <button class="btn" id="step" type="button">Step Next →</button>
+        </div>
+      </header>
+
+      <section class="section" aria-labelledby="core-heading">
+        <div class="section__head">
+          <h2 id="core-heading">Core 5 States</h2>
+          <span class="section__meta">everyday agent runs</span>
+        </div>
+        <div class="grid" id="grid-core"></div>
+      </section>
+
+      <section class="section" aria-labelledby="bonus-heading">
+        <div class="section__head">
+          <h2 id="bonus-heading">Suggested Bonus States</h2>
+          <span class="section__meta">the long tail of a run</span>
+        </div>
+        <div class="grid" id="grid-bonus"></div>
+      </section>
+
+      <footer class="foot">
+        <p>
+          Each SVG embeds its own <code>&lt;defs&gt;</code>, <code>&lt;style&gt;</code> and
+          <code>@keyframes</code>, so a downloaded file animates inside
+          <code>&lt;img&gt;</code>, Electron and webviews. Inline instances get a unique id,
+          class and keyframe prefix, so dozens can share one page without collisions.
+        </p>
+      </footer>
+    </main>
+
+    <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+    <script type="module" src="./studio.js"></script>
+  </body>
+</html>

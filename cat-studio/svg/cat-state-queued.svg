@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" width="512" height="512" role="img" aria-label="Dark cat icon, queued state" style="display:block;overflow:visible">
+<title>Queued — animated dark cat icon</title>
+<style>
+.ci-queued-aura{transform-origin:64px 65px}
+.ci-queued-head{transform-origin:64px 65px}
+.ci-queued-eyes{transform-origin:64px 65px}
+
+.ci-queued-aura{animation:ci-queued-aura 3.2s ease-in-out infinite}
+@keyframes ci-queued-aura{0%,100%{opacity:.34;transform:scale(1)}50%{opacity:.6;transform:scale(1.045)}}
+.ci-queued-dash{animation:ci-queued-march 2.6s linear infinite}
+@keyframes ci-queued-march{to{stroke-dashoffset:-48}}
+@media (prefers-reduced-motion: reduce){
+  .ci-queued-aura,.ci-queued-head,.ci-queued-eyes,.ci-queued-ring,.ci-queued-ping,.ci-queued-badge,.ci-queued-spark,
+  .ci-queued-orb,.ci-queued-eq rect,.ci-queued-zz,.ci-queued-arc1,.ci-queued-arc2,.ci-queued-dash,.ci-queued-rim,.ci-queued-hue{
+    animation:none !important}
+}</style>
+<defs>
+  <radialGradient id="ci-queued-body" cx="34%" cy="26%" r="82%">
+    <stop offset="0" stop-color="#222530"/><stop offset=".52" stop-color="#0d0e14"/><stop offset="1" stop-color="#050508"/>
+  </radialGradient>
+  <linearGradient id="ci-queued-glow" x1="0" y1="0" x2="1" y2="1">
+    <stop offset="0" stop-color="#bae6fd"/><stop offset=".5" stop-color="#38bdf8"/><stop offset="1" stop-color="#818cf8"/>
+  </linearGradient>
+  <linearGradient id="ci-queued-sheen" x1=".18" y1="0" x2=".62" y2="1">
+    <stop offset="0" stop-color="#ffffff" stop-opacity=".13"/>
+    <stop offset=".42" stop-color="#ffffff" stop-opacity=".03"/>
+    <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+  </linearGradient>
+  <filter id="ci-queued-auraBlur" x="-60%" y="-60%" width="220%" height="220%">
+    <feGaussianBlur stdDeviation="6.5"/>
+  </filter>
+  <filter id="ci-queued-neon" x="-70%" y="-70%" width="240%" height="240%">
+    <feGaussianBlur stdDeviation="2" result="b"/>
+    <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+  </filter>
+  <filter id="ci-queued-shadow" x="-40%" y="-40%" width="180%" height="190%">
+    <feDropShadow dx="0" dy="3.6" stdDeviation="3.2" flood-color="#000000" flood-opacity=".62"/>
+  </filter>
+</defs>
+
+<g class="ci-queued-aura" filter="url(#ci-queued-auraBlur)" opacity=".46">
+  <path d="M54 46 C62 40,69 30,74 27 C77 25,80 27,81 31 C84 40,92 45,94 52 C96 63,81 84,69 90 C59 95,45 83,38 73 C31 63,25 57,24 53 C23 49,26 47,32 47 C40 47,48 48,54 46 Z" fill="url(#ci-queued-glow)" transform="translate(64 65) scale(1.13) translate(-64 -65)"/>
+</g>
+
+<circle class="ci-queued-dash" cx="60" cy="60" r="44" fill="none" stroke="url(#ci-queued-glow)"
+          stroke-width="1.5" stroke-dasharray="3 9" stroke-linecap="round" opacity=".8"/>
+<g class="ci-queued-head">
+  <g filter="url(#ci-queued-shadow)"><path d="M54 46 C62 40,69 30,74 27 C77 25,80 27,81 31 C84 40,92 45,94 52 C96 63,81 84,69 90 C59 95,45 83,38 73 C31 63,25 57,24 53 C23 49,26 47,32 47 C40 47,48 48,54 46 Z" fill="url(#ci-queued-body)"/></g>
+  <path d="M54 46 C62 40,69 30,74 27 C77 25,80 27,81 31 C84 40,92 45,94 52 C96 63,81 84,69 90 C59 95,45 83,38 73 C31 63,25 57,24 53 C23 49,26 47,32 47 C40 47,48 48,54 46 Z" fill="url(#ci-queued-sheen)"/>
+  <path d="M54 46 C62 40,69 30,74 27 C77 25,80 27,81 31 C84 40,92 45,94 52 C96 63,81 84,69 90 C59 95,45 83,38 73 C31 63,25 57,24 53 C23 49,26 47,32 47 C40 47,48 48,54 46 Z" fill="none" stroke="url(#ci-queued-glow)" stroke-width="3.4" stroke-linejoin="round" opacity=".3" filter="url(#ci-queued-neon)"/>
+  <path d="M54 46 C62 40,69 30,74 27 C77 25,80 27,81 31 C84 40,92 45,94 52 C96 63,81 84,69 90 C59 95,45 83,38 73 C31 63,25 57,24 53 C23 49,26 47,32 47 C40 47,48 48,54 46 Z" fill="none" stroke="url(#ci-queued-glow)" stroke-width="1.7" stroke-linejoin="round" opacity=".95" filter="url(#ci-queued-neon)"/>
+  <g transform="rotate(-20 64 65)"><g class="ci-queued-eyes">
+        <circle cx="53" cy="65" r="5.1" fill="#bae6fd" opacity=".32" filter="url(#ci-queued-neon)"/>
+        <circle cx="75" cy="65" r="5.1" fill="#bae6fd" opacity=".32" filter="url(#ci-queued-neon)"/>
+        <circle cx="53" cy="65" r="3.6" fill="#f2fbff" filter="url(#ci-queued-neon)"/>
+        <circle cx="75" cy="65" r="3.6" fill="#f2fbff" filter="url(#ci-queued-neon)"/>
+        <circle cx="52" cy="63.9" r="1.05" fill="#fff"/>
+        <circle cx="74" cy="63.9" r="1.05" fill="#fff"/></g></g>
+</g>
+
+</svg>

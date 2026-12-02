@@ -1,0 +1,208 @@
+import { ArrowDownLeft, CheckCircle2, CircleHelp, Gift, Inbox, Loader2, Maximize2, MessageSquare, Minimize2, ShieldAlert, UserPlus, X } from "lucide-react";
+import { useState } from "react";
+import { selectThread } from "../state/actions";
+import { useInbox, type InboxItem } from "../state/selectors";
+import { setUi, useApp } from "../state/store";
+import { acceptShare, declineShare } from "../state/sharing";
+import type { ReceivedShare } from "../desktop";
+import { CatAvatar } from "./CatAvatar";
+import { ago } from "./ThreadTree";
+
+export function InboxPanel({ sheet }: { sheet: boolean }) {
+  const { needs, replies, finished, shares } = useInbox();
+  const bots = useApp((s) => s.bots);
+  const [wide, setWide] = useState(false);
+  const nameOf = (id: string) => bots.find((b) => b.id === id);
+  const empty = !needs.length && !replies.length && !shares.length;
+
+  return (
+    <aside
+      aria-label="Inbox"
+      className={
+        sheet
+          ? "fixed inset-0 z-40 flex animate-sheet-in flex-col bg-rail"
+          : `flex h-full shrink-0 animate-panel-in flex-col border-l border-white/[0.055] bg-rail transition-[width] duration-300 ${wide ? "w-[520px]" : "w-[340px]"}`
+      }
+    >
+      <header className="flex h-[56px] shrink-0 items-center gap-2 px-4">
+        <Inbox size={15} className="text-ink-secondary" />
+        <h2 className="flex-1 text-[14px] font-medium text-ink">Inbox</h2>
+        {!sheet && (
+          <button type="button" onClick={() => setWide((v) => !v)} aria-label={wide ? "Narrow inbox" : "Widen inbox"} className="grid size-8 place-items-center rounded-lg text-ink-tertiary hover:bg-white/[0.06] hover:text-ink">
+            {wide ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+          </button>
+        )}
+        <button type="button" onClick={() => setUi({ right: null })} aria-label="Close inbox" className="grid size-8 place-items-center rounded-lg text-ink-tertiary hover:bg-white/[0.06] hover:text-ink">
+          <X size={16} />
+        </button>
+      </header>
+
+      <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-4">
+        {empty && (
+          <div className="flex animate-rise-in flex-col items-center px-6 py-8 text-center">
+            <Inbox size={20} className="text-ink-tertiary" />
+            <p className="mt-2 text-[13.5px] font-medium text-ink">Nothing for you yet.</p>
+            <p className="mt-1 text-[12px] leading-5 text-ink-secondary">When an agent needs your OK, has a question, hears back from a teammate or finishes something, it shows up here. So do agents people share with you.</p>
+          </div>
+        )}
+
+        {shares.length > 0 && (
+          <Section title="Shared with you">
+            <div className="space-y-2 px-0.5">
+              {shares.map((sh, i) => (
+                <SharedCard key={sh.id} share={sh} index={i} />
+              ))}
+            </div>
+          </Section>
+        )}
+        {needs.length > 0 && (
+          <Section title="Needs you">
+            {needs.map((item, i) => (
+              <ItemRow key={item.message.id} item={item} index={i} bot={nameOf(item.thread.botId)} />
+            ))}
+          </Section>
+        )}
+        {replies.length > 0 && (
+          <Section title="New replies">
+            {replies.map((item, i) => (
+              <ItemRow key={item.message.id} item={item} index={i} bot={nameOf(item.thread.botId)} />
+            ))}
+          </Section>
+        )}
+        {finished.length > 0 && (
+          <Section title="Finished">
+            {finished.map((t, i) => {
+              const bot = nameOf(t.botId);
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => selectThread(t.id)}
+                  style={{ animationDelay: `${i * 25}ms` }}
+                  className="lift flex w-full animate-rise-in items-center gap-2.5 rounded-[10px] px-2.5 py-2 text-left hover:bg-white/[0.045]"
+                >
+                  <CheckCircle2 size={14} className="shrink-0 text-ink-tertiary" />
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-[12.5px] text-ink">{t.title}</span>
+                    <span className="block text-[11px] text-ink-tertiary">{bot?.name} · {ago(t.at)} ago</span>
+                  </span>
+                </button>
+              );
+            })}
+          </Section>
+        )}
+      </div>
+    </aside>
+  );
+}
+
+function Section({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <section className="mt-2">
+      <p className="px-2.5 pb-1 text-[10.5px] font-semibold uppercase tracking-[0.12em] text-ink-tertiary">{title}</p>
+      <div className="space-y-0.5">{children}</div>
+    </section>
+  );
+}
+
+function ItemRow({ item, index, bot }: { item: InboxItem; index: number; bot?: import("../types").Bot }) {
+  const body = item.message.body;
+  const text = body.kind === "text" ? body.text : body.kind === "question" ? body.prompt : body.kind === "approval" ? `Wants to: ${body.summary}` : "";
+  const Icon = item.kind === "question" ? CircleHelp : item.kind === "approval" ? ShieldAlert : item.kind === "handoff" ? ArrowDownLeft : MessageSquare;
+  return (
+    <button
+      type="button"
+      onClick={() => selectThread(item.thread.id)}
+      style={{ animationDelay: `${index * 25}ms` }}
+      className="lift flex w-full animate-rise-in items-start gap-2.5 rounded-[10px] px-2.5 py-2 text-left hover:bg-white/[0.045]"
+    >
+      {bot ? <CatAvatar bot={bot} size={28} /> : <span className="size-7" />}
+      <span className="min-w-0 flex-1">
+        <span className="flex items-center gap-1.5 text-[12.5px]">
+          <span className="font-medium text-ink">{bot?.name}</span>
+          <Icon size={11.5} className={item.kind === "question" || item.kind === "approval" ? "text-[#f5a524]" : "text-ink-tertiary"} />
+          <span className="truncate text-ink-tertiary">{item.thread.title}</span>
+          <span className="ml-auto shrink-0 text-[10.5px] text-ink-tertiary">{ago(item.message.at)}</span>
+        </span>
+        <span className="mt-0.5 line-clamp-2 block text-[12px] leading-[17px] text-ink-secondary">{text.replace(/[*_`#>]/g, "")}</span>
+      </span>
+    </button>
+  );
+}
+
+const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
+const cleanError = (e: unknown) => (e instanceof Error ? e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, "") : "Something went wrong.");
+
+/** An agent a teammate shared: what's in it, and Add / Decline. */
+function SharedCard({ share, index }: { share: ReceivedShare; index: number }) {
+  const [busy, setBusy] = useState<"add" | "decline" | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [open, setOpen] = useState(false);
+  const s = share.summary ?? ({} as ReceivedShare["summary"]);
+  const from = share.owner_name || share.owner_email;
+  const inside = [
+    s.threads ? plural(s.threads, "past thread") : "",
+    s.memoryLines || s.memoryTopics ? "memory notes" : "",
+    s.lessons ? plural(s.lessons, "lesson") : "",
+    s.playbooks ? plural(s.playbooks, "playbook") : "",
+    s.automations ? plural(s.automations, "automation") : "",
+    s.files ? plural(s.files, "file") : "",
+  ].filter(Boolean);
+
+  const run = (kind: "add" | "decline") => {
+    setBusy(kind);
+    setError(null);
+    const task = kind === "add" ? acceptShare(share).then(() => setUi({ right: null })) : declineShare(share);
+    void task.catch((e: unknown) => setError(cleanError(e))).finally(() => setBusy(null));
+  };
+
+  return (
+    <div style={{ animationDelay: `${index * 25}ms` }} className="animate-rise-in rounded-[12px] bg-accent/[0.07] p-3 ring-1 ring-accent/25">
+      <div className="flex items-start gap-2.5">
+        <span className="mt-0.5 grid size-7 shrink-0 place-items-center rounded-full bg-accent/15 text-accent">
+          <Gift size={14} />
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="block text-[12.5px] leading-5 text-ink">
+            <span className="font-medium">{from}</span> shared <span className="font-medium">{share.agent_name}</span> with you
+          </span>
+          <span className="block text-[11px] text-ink-tertiary">
+            {ago(Date.parse(share.created_at))} ago{share.status === "accepted" ? " · accepted, not added on this computer yet" : ""}
+          </span>
+        </span>
+      </div>
+      <p className="mt-2 text-[11.5px] leading-4 text-ink-secondary">
+        {inside.length ? `Comes with ${inside.join(", ")}.` : "Its profile and skills."} It becomes your own copy.
+      </p>
+      {open && (
+        <p className="mt-2 rounded-[8px] bg-black/25 p-2 text-[11px] leading-4 text-ink-tertiary">
+          From {share.owner_email}. It uses your AI accounts, not theirs, and its automations arrive switched off. Look over its instructions after adding it: it follows them with your tools.
+        </p>
+      )}
+      {error && (
+        <p role="alert" className="mt-2 text-[11.5px] text-danger">
+          {error}
+        </p>
+      )}
+      <div className="mt-2.5 flex items-center gap-1.5">
+        <button
+          type="button"
+          disabled={!!busy}
+          onClick={() => run("add")}
+          className="flex h-7 items-center gap-1.5 rounded-[7px] bg-accent px-2.5 text-[11.5px] font-medium text-accent-ink transition hover:brightness-110 disabled:opacity-50"
+        >
+          {busy === "add" ? <Loader2 size={12} className="animate-spin" /> : <UserPlus size={12} />}
+          {busy === "add" ? "Adding…" : "Add to my team"}
+        </button>
+        {share.status === "pending" && (
+          <button type="button" disabled={!!busy} onClick={() => run("decline")} className="h-7 rounded-[7px] px-2.5 text-[11.5px] text-ink-secondary ring-1 ring-white/[0.1] transition hover:text-ink disabled:opacity-50">
+            {busy === "decline" ? "Declining…" : "Decline"}
+          </button>
+        )}
+        <button type="button" onClick={() => setOpen((v) => !v)} aria-expanded={open} className="ml-auto text-[11px] text-ink-tertiary hover:text-ink">
+          {open ? "Less" : "Details"}
+        </button>
+      </div>
+    </div>
+  );
+}

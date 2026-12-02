@@ -1,0 +1,320 @@
+import { FindBar } from "./components/ThreadMenu";
+import { answerWorkspaceActions } from "./state/workspaceActions";
+import { answerBotApi } from "./state/botApiBridge";
+import { answerRecall } from "./state/learning";
+import { startCloudLoop } from "./state/cloud";
+import { WorkerScreen } from "./components/CloudDesktop";
+import { Welcome } from "./components/Welcome";
+import { answerWorkspaceQueries } from "./lib/workspaceData";
+import { useEffect, useState } from "react";
+import { useMediaQuery } from "./hooks";
+import { AgentEditor } from "./components/AgentEditor";
+import { AppsPanel } from "./components/AppsPanel";
+import { AutomationsPanel } from "./components/AutomationsPanel";
+import { TasksPage } from "./components/TasksPage";
+import { ChatHeader } from "./components/ChatHeader";
+import { Composer } from "./components/Composer";
+import { ContextMenu, type MenuAnchor } from "./components/ContextMenu";
+import { InboxPanel } from "./components/InboxPanel";
+import { MessageList } from "./components/MessageList";
+import { Announcements, Help, PublishedApps } from "./components/MiscPanels";
+import { ProfileMenu } from "./components/ProfileMenu";
+import { ProvidersWindow } from "./components/ProvidersWindow";
+import { RightPanel } from "./components/RightPanel";
+import { SettingsPanel } from "./components/SettingsPanel";
+import { Sidebar } from "./components/Sidebar";
+import { SkillsPanel } from "./components/SkillsPanel";
+import { TeamMap } from "./components/TeamMap";
+import { ShareAgent } from "./components/ShareAgent";
+import { startShareWatch } from "./state/sharing";
+import { UpdateModal } from "./components/UpdateModal";
+import { WindowFrameBar } from "./components/WindowFrameBar";
+import {
+  closeSheet,
+  duplicateBot,
+  newThread,
+  openSheet,
+  removeBot,
+  selectBot,
+  selectThread,
+  setChief,
+  reattachRuns,
+  startScheduler,
+  toast,
+  updateBot,
+  setPrefs,
+} from "./state/actions";
+import { useActiveBot, useActiveThread } from "./state/selectors";
+import { applyRemote, getState, setState, setUi, useApp } from "./state/store";
+
+/** Fallback when the preload cannot report the platform it was launched with. */
+function detectPlatform(): "win32" | "darwin" | "linux" {
+  const ua = navigator.userAgent;
+  if (/Windows/i.test(ua)) return "win32";
+  if (/Mac OS X|Macintosh/i.test(ua)) return "darwin";
+  return "linux";
+}
+
+export default function App() {
+  const bot = useActiveBot();
+  const thread = useActiveThread();
+  const ui = useApp((s) => s.ui);
+  const accent = useApp((s) => s.prefs.accent);
+  const reduceMotion = useApp((s) => s.prefs.reduceMotion);
+  const theme = useApp((s) => s.prefs.theme);
+  const bots = useApp((s) => s.bots);
+  const [menu, setMenu] = useState<MenuAnchor | null>(null);
+  const narrow = useMediaQuery("(max-width: 1023px)");
+
+  const platform = window.desktop ? (window.desktop.platform ?? detectPlatform()) : "browser";
+  const isDesktop = platform !== "browser";
+  const drawsFrameBar = platform === "win32" || platform === "linux";
+
+  // open the remembered agent with its tab strip populated
+  useEffect(() => {
+    selectBot(getState().activeBotId);
+  }, []);
+
+  useEffect(() => {
+    document.documentElement.style.setProperty("--color-accent", accent);
+    document.documentElement.classList.toggle("reduce-motion", reduceMotion);
+  }, [accent, reduceMotion]);
+
+  // light / dark / follow the system
+  useEffect(() => {
+    const mql = window.matchMedia("(prefers-color-scheme: light)");
+    const apply = () => {
+      const light = theme === "light" || (theme === "system" && mql.matches);
+      document.documentElement.classList.toggle("light", light);
+      document.querySelector('meta[name="theme-color"]')?.setAttribute("content", light ? "#f6f6f4" : "#070707");
+    };
+    apply();
+    mql.addEventListener("change", apply);
+    return () => mql.removeEventListener("change", apply);
+  }, [theme]);
+
+  // routines run on their schedule while the app is open
+  // a brand-new workspace gets the welcome flow; anyone already using Clowder never sees it unasked
+  useEffect(() => {
+    const s = getState();
+    if (s.prefs.onboarded !== undefined || window.desktop?.worker) return;
+    const fresh = !s.connections.some((c) => c.kind !== "demo") && Object.keys(s.threads).length <= 1;
+    if (fresh) setUi({ welcome: true });
+    else setPrefs({ onboarded: true });
+  }, []);
+  useEffect(() => startScheduler(), []);
+  // agents teammates shared with this account
+  useEffect(() => startShareWatch(), []);
+  // a cloud desktop also picks up tasks left waiting while no desktop is awake
+  useEffect(() => startCloudLoop(), []);
+  useEffect(() => answerWorkspaceQueries(), []);
+  useEffect(() => answerWorkspaceActions(), []);
+  useEffect(() => answerBotApi(), []);
+  useEffect(() => answerRecall(), []);
+  // clicking a system notification opens its thread
+  useEffect(
+    () =>
+      window.desktop?.notify?.onOpen((threadId) => {
+        if (getState().threads[threadId]) selectThread(threadId);
+      }),
+    [],
+  );
+  // Ctrl/Cmd+F: find in this conversation
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === "f" && !getState().ui.sheet) {
+        e.preventDefault();
+        setUi({ find: getState().ui.find ?? "" });
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+  // pick up replies still being written in the main process, then send anything queued
+  useEffect(() => {
+    void reattachRuns();
+  }, []);
+  // rows another device wrote, pulled from the database by the main process
+  useEffect(() => window.desktop?.state?.onRemote(applyRemote), []);
+  // which apps are really connected comes from Composio, via the main process
+  useEffect(() => {
+    const broker = window.desktop?.apps;
+    if (!broker) return;
+    const apply = (st: { configured: boolean; accounts: { appId: string }[] }) =>
+      setState((s) => ({
+        apps: s.apps.map((a) =>
+          a.id === "composio"
+            ? { ...a, connected: st.configured }
+            : { ...a, connected: st.configured && st.accounts.some((x) => x.appId === a.id) },
+        ),
+      }));
+    void broker.status().then(apply);
+    return broker.onStatus(apply);
+  }, []);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const mod = e.ctrlKey || e.metaKey;
+      if (mod && e.key === ",") {
+        e.preventDefault();
+        openSheet("settings", { section: "computer" });
+      } else if (mod && e.shiftKey && e.key.toLowerCase() === "n") {
+        e.preventDefault();
+        newThread(getState().activeBotId);
+        toast("New thread");
+      } else if (mod && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setUi({ navOpen: true });
+        window.setTimeout(() => document.querySelector<HTMLButtonElement>('[aria-label="Search agents"][aria-pressed="false"]')?.click(), 30);
+      } else if (e.key === "Escape") {
+        setUi({ pickerOpen: false, navOpen: false, profileOpen: false });
+        setMenu(null);
+      }
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, []);
+
+  // a cloud desktop runs everything above; its window is never looked at
+  if (window.desktop?.worker) return <WorkerScreen />;
+  if (!bot) return null;
+
+  const onAction = (action: string, botId: string) => {
+    const target = bots.find((b) => b.id === botId);
+    if (!target) return;
+    switch (action) {
+      case "pin":
+        updateBot(botId, { pinned: !target.pinned });
+        toast(target.pinned ? `${target.name} unpinned` : `${target.name} pinned`);
+        break;
+      case "chief":
+        setChief(botId);
+        toast(`${target.name} is now Chief of Staff`);
+        break;
+      case "unread":
+        updateBot(botId, { unread: true });
+        toast(`${target.name} marked unread`);
+        break;
+      case "edit":
+        openSheet("agent", { botId });
+        break;
+      case "newthread":
+        selectBot(botId);
+        newThread(botId);
+        break;
+      case "share":
+        openSheet("share", { botId });
+        break;
+      case "duplicate":
+        duplicateBot(botId);
+        toast(`${target.name} duplicated`);
+        break;
+      case "copyid":
+        void navigator.clipboard?.writeText(botId).catch(() => undefined);
+        toast("Agent ID copied");
+        break;
+      case "hide":
+        updateBot(botId, { hidden: true });
+        if (getState().activeBotId === botId) {
+          const next = getState().bots.find((b) => !b.hidden && b.id !== botId);
+          if (next) selectBot(next.id);
+        }
+        toast(`${target.name} hidden`);
+        break;
+      case "delete":
+        if (!window.confirm(`Delete ${target.name}? Its threads and settings go too. This can't be undone.`)) break;
+        removeBot(botId);
+        toast(`${target.name} deleted`);
+        break;
+      default:
+        break;
+    }
+  };
+
+  const sidebar = (
+    <Sidebar
+      onContextMenu={(e, id) => {
+        e.preventDefault();
+        setMenu({ botId: id, x: e.clientX, y: e.clientY });
+      }}
+      showTrafficLights={!isDesktop}
+      macInset={platform === "darwin"}
+      className="h-full"
+    />
+  );
+
+  return (
+    <div className="flex h-full w-full flex-col overflow-hidden bg-canvas">
+      {drawsFrameBar && (
+        <WindowFrameBar sidebarOpen={ui.sidebarOpen} onToggleSidebar={() => setUi({ sidebarOpen: !ui.sidebarOpen })} />
+      )}
+
+      <div className="flex min-h-0 flex-1 overflow-hidden">
+        <div
+          className={`hidden h-full overflow-hidden transition-[width] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] lg:flex ${ui.sidebarOpen ? "w-[300px]" : "w-0"}`}
+        >
+          {sidebar}
+        </div>
+
+        {narrow && ui.navOpen && (
+          <div className="fixed inset-0 z-40 flex">
+            <button type="button" aria-label="Close agents" onClick={() => setUi({ navOpen: false })} className="absolute inset-0 animate-fade-in bg-black/55 backdrop-blur-[2px]" />
+            <div className="relative animate-panel-in bg-rail shadow-2xl">{sidebar}</div>
+          </div>
+        )}
+
+        {ui.sheet === "automations" ? (
+          <AutomationsPanel />
+        ) : ui.sheet === "tasks" ? (
+          <TasksPage />
+        ) : (
+          <>
+            <main className="flex min-w-0 flex-1 flex-col bg-canvas">
+              <ChatHeader bot={bot} activeThread={thread} />
+              <div key={thread?.id ?? bot.id} className="flex min-h-0 flex-1 animate-fade-in flex-col">
+                <div className="relative flex min-h-0 flex-1 flex-col">
+                  <FindBar threadId={thread?.id} />
+                  <MessageList thread={thread} bot={bot} />
+                </div>
+                <Composer bot={bot} thread={thread} />
+              </div>
+            </main>
+
+            {ui.right === "computer" && <RightPanel bot={bot} sheet={narrow} />}
+            {ui.right === "inbox" && <InboxPanel sheet={narrow} />}
+          </>
+        )}
+      </div>
+
+      {ui.welcome && <Welcome />}
+      {ui.sheet === "providers" && <ProvidersWindow onClose={closeSheet} />}
+      {ui.sheet === "settings" && <SettingsPanel />}
+      {ui.sheet === "apps" && <AppsPanel />}
+      {ui.sheet === "skills" && <SkillsPanel />}
+      {ui.sheet === "team" && <TeamMap />}
+      {ui.sheet === "agent" && <AgentEditor />}
+      {ui.sheet === "share" && <ShareAgent />}
+      {ui.sheet === "published" && <PublishedApps />}
+      {ui.sheet === "announcements" && <Announcements />}
+      {ui.sheet === "help" && <Help />}
+
+      {ui.profileOpen && <ProfileMenu />}
+
+      <UpdateModal />
+
+      {menu && bots.some((b) => b.id === menu.botId) && (
+        <ContextMenu anchor={menu} bot={bots.find((b) => b.id === menu.botId)!} onClose={() => setMenu(null)} onAction={onAction} />
+      )}
+
+      {ui.toast && (
+        <div
+          key={ui.toast.id}
+          role="status"
+          className="pointer-events-none fixed bottom-6 left-1/2 z-[60] animate-toast-in rounded-full border border-white/10 bg-raised/95 px-4 py-2 text-[13px] text-ink shadow-xl backdrop-blur"
+        >
+          {ui.toast.text}
+        </div>
+      )}
+    </div>
+  );
+}

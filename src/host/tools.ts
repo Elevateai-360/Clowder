@@ -1,0 +1,551 @@
+/// <reference types="node" />
+/**
+ * The tools an agent may call, as the main process runs them. Each one is
+ * wrapped by the engine with a permission check and an audit entry; nothing
+ * here decides whether it is allowed.
+ */
+import type { ClientTool, ToolSet } from "../lib/tools";
+import { callTool, listTools, type McpTool } from "../lib/mcp";
+import type { McpServer } from "../types";
+import { mcpServerFor } from "./composio";
+import { callToolLocal, listToolsLocal } from "./mcpLocal";
+import type { RunRequest } from "./protocol";
+import { proxyFetch } from "./transport";
+import * as browser from "./browser";
+import * as computer from "./computer";
+import * as memory from "./memory";
+import * as learning from "./learning";
+
+export interface FileApi {
+  list(rel: string, botId?: string): { path: string; dir: boolean; size: number }[];
+  read(rel: string, botId?: string): string;
+  write(rel: string, content: string, botId?: string): { path: string; bytes: number };
+  /** the agent's own folder if it has one, else the shared working folder */
+  root(botId?: string): string | null;
+}
+
+/** A tool plus the server it came from, so the engine can key its permission. */
+export type HostTool = ClientTool & { mcpServerId?: string; preview?: (input: Record<string, unknown>) => string | undefined };
+
+const str = (v: unknown) => (typeof v === "string" ? v : "");
+
+function htmlToText(html: string): string {
+  return html
+    .replace(/<(script|style|noscript|svg)[\s\S]*?<\/\1>/gi, " ")
+    .replace(/<br\s*\/?>|<\/(p|div|li|h\d|tr)>/gi, "\n")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/g, " ")
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/[ \t]+/g, " ")
+    .replace(/\n\s*\n+/g, "\n\n")
+    .trim();
+}
+
+const fetchUrl: HostTool = {
+  name: "fetch_url",
+  description: "Fetch a web page or text file over HTTPS and return its readable text (up to 20,000 characters).",
+  schema: {
+    type: "object",
+    properties: { url: { type: "string", description: "Absolute https:// URL" } },
+    required: ["url"],
+    additionalProperties: false,
+  },
+  describe: (input) => str(input.url).replace(/^https?:\/\//, "").slice(0, 60),
+  run: async (input, ctx) => {
+    const url = str(input.url);
+    if (!/^https:\/\//i.test(url)) return { text: "Only https:// URLs can be fetched.", isError: true };
+    const res = await proxyFetch(url, {
+      method: "GET",
+      headers: { accept: "text/html,text/plain,application/json;q=0.9,*/*;q=0.5", "user-agent": "Clowder" },
+      signal: ctx.signal,
+    });
+    if (!res.ok) return { text: `The page answered ${res.status} ${res.statusText}.`, isError: true };
+    const type = res.headers.get("content-type") ?? "";
+    if (!/text|json|xml|javascript/.test(type)) return { text: `Not a text page (${type || "unknown type"}).`, isError: true };
+    const raw = (await res.text()).slice(0, 2_000_000);
+    const text = /html/.test(type) ? htmlToText(raw) : raw;
+    return { text: text.slice(0, 20_000) + (text.length > 20_000 ? "\n…(truncated)" : "") };
+  },
+};
+
+function fileTools(files: FileApi, botId: string): HostTool[] {
+  const api = { list: (rel: string) => files.list(rel, botId), read: (rel: string) => files.read(rel, botId), write: (rel: string, content: string) => files.write(rel, content, botId) };
+  return [
+    {
+      name: "list_files",
+      description: "List files and folders in the user's working folder (or a sub-folder of it).",
+      schema: {
+        type: "object",
+        properties: { path: { type: "string", description: "Folder relative to the working folder; '.' for the top" } },
+        required: [],
+        additionalProperties: false,
+      },
+      describe: (input) => str(input.path) || ".",
+      run: async (input) => {
+        const entries = api.list(str(input.path) || ".");
+        if (!entries.length) return { text: "(empty folder)" };
+        return { text: entries.map((e) => (e.dir ? `${e.path}/` : `${e.path} (${e.size} bytes)`)).join("\n") };
+      },
+    },
+    {
+      name: "read_file",
+      description: "Read a UTF-8 text file from the working folder.",
+      schema: {
+        type: "object",
+        properties: { path: { type: "string", description: "File path relative to the working folder" } },
+        required: ["path"],
+        additionalProperties: false,
+      },
+      describe: (input) => str(input.path),
+      run: async (input) => ({ text: api.read(str(input.path)).slice(0, 100_000) }),
+    },
+    {
+      name: "write_file",
+      description: "Create or overwrite a UTF-8 text file in the working folder. The user may be asked to approve it.",
+      schema: {
+        type: "object",
+        properties: {
+          path: { type: "string", description: "File path relative to the working folder" },
+          content: { type: "string", description: "The complete file contents" },
+        },
+        required: ["path", "content"],
+        additionalProperties: false,
+      },
+      describe: (input) => `${str(input.path)} (${str(input.content).length.toLocaleString()} characters)`,
+      preview: (input) => str(input.content).slice(0, 1200),
+      run: async (input) => {
+        const done = api.write(str(input.path), str(input.content));
+        return { text: `Wrote ${done.path} (${done.bytes} bytes).`, path: done.path };
+      },
+    },
+  ];
+}
+
+const mcpCache = new Map<string, { at: number; tools: McpTool[] }>();
+
+function slug(text: string): string {
+  return text.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "").slice(0, 16) || "server";
+}
+
+async function mcpTools(server: McpServer, signal: AbortSignal): Promise<HostTool[]> {
+  let cached = mcpCache.get(server.id);
+  if (!cached || Date.now() - cached.at > 60_000) {
+    const local = server.transport === "stdio";
+    cached = { at: Date.now(), tools: local ? await listToolsLocal(server, signal) : await listTools(server, signal) };
+    mcpCache.set(server.id, cached);
+  }
+  return cached.tools.map((tool) => {
+    const schema = (tool.inputSchema ?? {}) as { properties?: Record<string, unknown>; required?: string[] };
+    return {
+      name: `mcp_${slug(server.name)}_${tool.name}`.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 64),
+      description: `[${server.name}] ${tool.description ?? tool.name}`.slice(0, 1000),
+      schema: { type: "object" as const, properties: schema.properties ?? {}, required: schema.required ?? [] },
+      describe: () => `${server.name} · ${tool.name}`,
+      preview: (input) => JSON.stringify(input, null, 2).slice(0, 1200),
+      mcpServerId: server.id,
+      run: async (input, ctx) => {
+        const result =
+          server.transport === "stdio"
+            ? await callToolLocal(server, tool.name, input, ctx.signal)
+            : await callTool(server, tool.name, input, ctx.signal);
+        return { text: result.text || "(no output)", isError: result.isError };
+      },
+    };
+  });
+}
+
+/* ------------------------------------------------------- the browser */
+
+const num = (v: unknown) => (typeof v === "number" ? v : Number(v));
+
+function browserTools(key: string): HostTool[] {
+  const obj = (props: Record<string, unknown> = {}, required: string[] = []) => ({ type: "object" as const, properties: props, required, additionalProperties: false });
+  return [
+    {
+      name: "browser_open",
+      description:
+        "Open a web page in the built-in browser (shown live to the user in the Browser tab). Pass a URL or search words. Use it for pages you need to see, click or scroll, including sites the user is signed into there.",
+      schema: obj({ url: { type: "string", description: "URL, domain, or search words" } }, ["url"]),
+      describe: (input) => str(input.url).slice(0, 80),
+      run: async (input) => ({ text: await browser.open(str(input.url), key) }),
+    },
+    {
+      name: "browser_read",
+      description: "Read the page open in the built-in browser: its text, plus a numbered list of links, buttons and fields to use with browser_click and browser_type.",
+      schema: obj(),
+      describe: () => "the current page",
+      run: async () => ({ text: await browser.readPage(key) }),
+    },
+    {
+      name: "browser_click",
+      description: "Click a link or button in the built-in browser by its number from browser_read.",
+      schema: obj({ element: { type: "number", description: "The [number] from browser_read" } }, ["element"]),
+      describe: (input) => "element [" + num(input.element) + "]",
+      run: async (input) => ({ text: await browser.click(num(input.element), key) }),
+    },
+    {
+      name: "browser_type",
+      description: "Type into a field in the built-in browser by its number from browser_read, optionally pressing Enter afterwards.",
+      schema: obj(
+        {
+          element: { type: "number", description: "The [number] from browser_read" },
+          text: { type: "string" },
+          submit: { type: "boolean", description: "Press Enter after typing" },
+        },
+        ["element", "text"],
+      ),
+      describe: (input) => '"' + str(input.text).slice(0, 40) + '" into [' + num(input.element) + "]" + (input.submit ? " + Enter" : ""),
+      run: async (input) => ({ text: await browser.typeInto(num(input.element), str(input.text), input.submit === true, key) }),
+    },
+    {
+      name: "browser_scroll",
+      description: "Scroll the page in the built-in browser.",
+      schema: obj({ direction: { type: "string", enum: ["down", "up", "top", "bottom"] } }, ["direction"]),
+      describe: (input) => str(input.direction) || "down",
+      run: async (input) => {
+        const d = str(input.direction);
+        return { text: await browser.scroll(d === "up" || d === "top" || d === "bottom" ? d : "down", key) };
+      },
+    },
+    {
+      name: "browser_back",
+      description: "Go back to the previous page in the built-in browser.",
+      schema: obj(),
+      describe: () => "previous page",
+      run: async () => ({ text: await browser.back(key) }),
+    },
+  ];
+}
+
+/* ---------------------------------------------------- workspace data */
+
+let workspaceQuery: ((sql: string) => Promise<string>) | null = null;
+
+/** The page answers queries: the data lives there, and its sandbox has no file access. */
+export function setWorkspaceQuery(fn: (sql: string) => Promise<string>): void {
+  workspaceQuery = fn;
+}
+
+const dataTool: HostTool = {
+  name: "query_workspace",
+  description:
+    "Run a read-only SQL SELECT over this workspace's data. Tables: agents(id,name,role,model,chief,paused,budget), threads(id,agent,title,parent_id,status,messages,updated), messages(thread_id,agent,author,kind,text,at), handoffs(from_agent,to_agent,status,question), usage(connection,model,agent,input,output,at), tasks(key,title,owner,status,parent,goal,blocker,updated), goals(id,title,status), automations(name,agent,schedule,enabled,next_run,last_run), plus any file the user loaded in the Data tab.",
+  schema: { type: "object", properties: { sql: { type: "string", description: "One SELECT statement" } }, required: ["sql"], additionalProperties: false },
+  describe: (input) => str(input.sql).replace(/\s+/g, " ").slice(0, 80),
+  run: async (input) => {
+    if (!workspaceQuery) return { text: "Workspace data isn't available right now.", isError: true };
+    return { text: await workspaceQuery(str(input.sql)) };
+  },
+};
+
+/* ---------------------------------------------------------- this PC */
+
+function computerTools(): HostTool[] {
+  const obj = (props: Record<string, unknown> = {}, required: string[] = []) => ({ type: "object" as const, properties: props, required, additionalProperties: false });
+  return [
+    {
+      name: "computer_windows",
+      description: "List the open windows on the user's computer, with a handle number for each.",
+      schema: obj(),
+      describe: () => "open windows",
+      run: async () => ({ text: await computer.listWindows() }),
+    },
+    {
+      name: "computer_read",
+      description: "Read a window's controls (buttons, fields, list items, text) as a numbered list, using the handle from computer_windows.",
+      schema: obj({ window: { type: "number", description: "Handle from computer_windows" } }, ["window"]),
+      describe: (input) => "window " + num(input.window),
+      run: async (input) => ({ text: await computer.readWindow(num(input.window)) }),
+    },
+    {
+      name: "computer_focus",
+      description: "Bring a window to the front and make it the one computer_type and computer_key act on. Fails honestly if Windows won't allow it.",
+      schema: obj({ window: { type: "number" } }, ["window"]),
+      describe: (input) => "window " + num(input.window),
+      run: async (input) => ({ text: await computer.focusWindow(num(input.window)) }),
+    },
+    {
+      name: "computer_click",
+      description: "Click a control by its number from the last computer_read. Numbers can shift after each click, so read again before the next click. When the task is entering text, numbers or a sum, prefer one computer_type instead of clicking button by button.",
+      schema: obj({ control: { type: "number" } }, ["control"]),
+      describe: (input) => "control [" + num(input.control) + "]",
+      run: async (input) => ({ text: await computer.clickControl(num(input.control)) }),
+    },
+    {
+      name: "computer_type",
+      description: "Type text into the window you last focused or read (it's brought to the front first; if that fails, nothing is typed and you're told), or into a control by its number from the last computer_read. Usually the fastest way to act: one call can enter a whole value, e.g. \"12*8=\" in Calculator or a full line in a form.",
+      schema: obj({ text: { type: "string" }, control: { type: "number", description: "Optional control number to type into" } }, ["text"]),
+      describe: (input) => '"' + str(input.text).slice(0, 40) + '"' + (input.control ? " into [" + num(input.control) + "]" : ""),
+      preview: (input) => str(input.text).slice(0, 1200),
+      run: async (input) => ({ text: await computer.typeText(str(input.text), input.control ? num(input.control) : undefined) }),
+    },
+    {
+      name: "computer_key",
+      description: "Press a key or shortcut in the window you last focused or read, e.g. enter, tab, esc, ctrl+s, f5.",
+      schema: obj({ keys: { type: "string" } }, ["keys"]),
+      describe: (input) => str(input.keys),
+      run: async (input) => ({ text: await computer.pressKey(str(input.keys)) }),
+    },
+  ];
+}
+
+/* ------------------------------------------------ workspace changes */
+
+let workspaceAction: ((action: string, input: Record<string, unknown>, botId: string) => Promise<{ ok: boolean; text: string }>) | null = null;
+
+/** The page carries out the change, with the same functions its UI uses. */
+export function setWorkspaceAction(fn: (action: string, input: Record<string, unknown>, botId: string) => Promise<{ ok: boolean; text: string }>): void {
+  workspaceAction = fn;
+}
+
+function lines(input: Record<string, unknown>): string {
+  return Object.entries(input)
+    .filter(([, v]) => v !== undefined && v !== null && v !== "")
+    .map(([k, v]) => k.replace(/_/g, " ") + ": " + (Array.isArray(v) ? v.join(", ") : String(v)))
+    .join("\n")
+    .slice(0, 1500);
+}
+
+function workspaceTools(): HostTool[] {
+  const obj = (props: Record<string, unknown>, required: string[]) => ({ type: "object" as const, properties: props, required, additionalProperties: false });
+  const tool = (action: string, description: string, props: Record<string, unknown>, required: string[], describe: (i: Record<string, unknown>) => string): HostTool => ({
+    name: "workspace_" + action,
+    description,
+    schema: obj(props, required),
+    describe,
+    preview: lines,
+    run: async (input, ctx) => {
+      if (!workspaceAction) return { text: "The workspace isn't available right now.", isError: true };
+      const res = await workspaceAction(action, input, ctx.botId);
+      return { text: res.text, isError: !res.ok };
+    },
+  });
+  const s = { type: "string" };
+  return [
+    tool(
+      "create_agent",
+      "Create a new agent on the team. Use when the user asks for a new agent/bot/assistant.",
+      { name: s, role: { type: "string", description: "Short job title" }, instructions: { type: "string", description: "Standing instructions" }, model: { type: "string", description: "Optional model name; default is your own model" } },
+      ["name", "role"],
+      (i) => '"' + str(i.name) + '" · ' + str(i.role),
+    ),
+    tool(
+      "update_agent",
+      "Change an existing agent: rename it, its role, instructions or model, set a monthly budget in US dollars (0 removes it), or pause/resume it.",
+      { agent: { type: "string", description: "Agent name" }, name: s, role: s, instructions: s, model: s, budget: { type: "number" }, paused: { type: "boolean" } },
+      ["agent"],
+      (i) => str(i.agent),
+    ),
+    tool(
+      "create_automation",
+      "Create a scheduled automation (routine) that an agent runs on its own, e.g. a daily reminder. 'when' is plain words: 'every day at 8am', 'weekdays at 9:30', 'every monday at 10', 'every 30 minutes', 'tomorrow at 3pm'.",
+      {
+        name: { type: "string", description: "Short title" },
+        agent: { type: "string", description: "Agent that runs it (default: you)" },
+        instructions: { type: "string", description: "What the agent does each run" },
+        when: s,
+        type: { type: "string", enum: ["task", "goal"] },
+        post_to_main: { type: "boolean", description: "Also post the result in the agent's main thread" },
+        goal: { type: "string", description: "Goal it serves (created if new)" },
+      },
+      ["name", "instructions", "when"],
+      (i) => '"' + str(i.name) + '" · ' + str(i.when),
+    ),
+    tool(
+      "update_automation",
+      "Change an automation by name: switch it on or off, rename it, change its instructions, schedule ('when') or agent, or delete it.",
+      { automation: { type: "string", description: "Automation name" }, enabled: { type: "boolean" }, name: s, instructions: s, when: s, agent: s, delete: { type: "boolean" } },
+      ["automation"],
+      (i) => '"' + str(i.automation) + '"' + (i.delete ? " · delete" : typeof i.enabled === "boolean" ? (i.enabled ? " · on" : " · off") : ""),
+    ),
+    tool(
+      "create_task",
+      "Add a task to the Tasks board with an owner (an agent, or 'user'), an optional reviewer, and start it. The owner works until it's done, blocked or ready for review.",
+      {
+        title: s,
+        owner: { type: "string", description: "Agent name, or 'user'" },
+        done: { type: "string", description: "Definition of done" },
+        reviewer: { type: "string", description: "Agent that reviews it" },
+        you_approve: { type: "boolean", description: "The user approves before it's done" },
+        blocked_by: { type: "array", items: { type: "string" }, description: "Task keys like CLW-3" },
+        parent: { type: "string", description: "Parent task key" },
+        goal: { type: "string", description: "Goal it serves (created if new)" },
+        start: { type: "boolean", description: "Start now (default true)" },
+      },
+      ["title", "owner"],
+      (i) => '"' + str(i.title) + '" → ' + str(i.owner),
+    ),
+    tool(
+      "update_task",
+      "Change a task by key (e.g. CLW-3): reassign it, edit its title or definition of done, comment on it (wakes the owner), or set status todo / in_progress / blocked / in_review / cancelled / reopen.",
+      { task: s, owner: s, title: s, done: s, comment: s, status: { type: "string", enum: ["todo", "in_progress", "blocked", "in_review", "cancelled", "reopen"] } },
+      ["task"],
+      (i) => str(i.task),
+    ),
+  ];
+}
+
+/* -------------------------------------------------------------- memory */
+
+let recallPage: ((botId: string, threadId: string, query: string) => Promise<string>) | null = null;
+
+/** The page searches old threads and tasks: that history lives there. */
+export function setRecall(fn: (botId: string, threadId: string, query: string) => Promise<string>): void {
+  recallPage = fn;
+}
+
+/** Lessons, playbooks and looking up past work; the Chief can also share with the team. */
+function learningTools(botId: string, threadId: string, chief: boolean): HostTool[] {
+  const obj = (props: Record<string, unknown>, required: string[]) => ({ type: "object" as const, properties: props, required, additionalProperties: false });
+  const tools: HostTool[] = [
+    {
+      name: "lesson_save",
+      description:
+        "Save a lesson for next time: something a result, a review or the user's correction taught you to do differently (e.g. 'Use sources from the last 6 months for market research'). One sentence; not facts about the user (memory_save is for those).",
+      schema: obj({ lesson: { type: "string" }, tags: { type: "array", items: { type: "string" }, description: "A few keywords for when it applies" } }, ["lesson"]),
+      describe: (i) => str(i.lesson).slice(0, 60),
+      run: async (i) => ({ text: learning.addLesson(botId, str(i.lesson), Array.isArray(i.tags) ? i.tags.map(String) : [], "its own note") }),
+    },
+    {
+      name: "playbook_save",
+      description:
+        "Save (or update) a playbook: the steps of a multi-step job that worked and will likely come up again, so next time you start from it. Include which tools/sites/files you used and any pitfalls.",
+      schema: obj(
+        {
+          name: { type: "string", description: "Short name, e.g. 'Weekly sales recap'" },
+          when: { type: "string", description: "When to use it, in one sentence" },
+          steps: { type: "string", description: "Numbered markdown steps" },
+        },
+        ["name", "when", "steps"],
+      ),
+      describe: (i) => str(i.name),
+      preview: (i) => str(i.steps).slice(0, 1500),
+      run: async (i) => ({ text: learning.savePlaybook(botId, { name: str(i.name), when: str(i.when), steps: str(i.steps) }, "its own note") }),
+    },
+    {
+      name: "playbook_read",
+      description: "Open one of your playbooks (or the team's) by name and follow it.",
+      schema: obj({ name: { type: "string" } }, ["name"]),
+      describe: (i) => str(i.name),
+      run: async (i) => ({ text: learning.readPlaybook(botId, str(i.name)) }),
+    },
+    {
+      name: "recall_past_work",
+      description:
+        "Search your earlier conversations, finished tasks and routine runs for similar work, to reuse or update an earlier answer instead of redoing it. Returns the best matches with their dates.",
+      schema: obj({ query: { type: "string", description: "Key words for the work you're looking for" } }, ["query"]),
+      describe: (i) => str(i.query).slice(0, 60),
+      run: async (i) => {
+        if (!recallPage) return { text: "Past work can't be searched right now.", isError: true };
+        return { text: await recallPage(botId, threadId, str(i.query).slice(0, 300)) };
+      },
+    },
+  ];
+  if (chief) {
+    tools.push({
+      name: "share_with_team",
+      description: "As Chief of Staff, share one of your lessons or playbooks with every agent on the team.",
+      schema: obj({ kind: { type: "string", enum: ["lesson", "playbook"] }, match: { type: "string", description: "The playbook name, or words from the lesson" } }, ["kind", "match"]),
+      describe: (i) => str(i.kind) + ": " + str(i.match).slice(0, 50),
+      run: async (i) => ({ text: learning.shareByName(botId, str(i.kind) === "playbook" ? "playbook" : "lesson", str(i.match), "the Chief of Staff") }),
+    });
+  }
+  return tools;
+}
+
+function memoryTools(botId: string): HostTool[] {
+  const obj = (props: Record<string, unknown>, required: string[]) => ({ type: "object" as const, properties: props, required, additionalProperties: false });
+  const topic = { type: "string", description: "Optional topic file for detail, e.g. 'projects' or 'people'; leave out for MEMORY.md" };
+  return [
+    {
+      name: "memory_save",
+      description: "Save a lasting fact to your memory (a preference, a person, a project, a decision, how the user likes things done). One short sentence per note.",
+      schema: obj({ note: { type: "string" }, topic }, ["note"]),
+      describe: (i) => str(i.note).slice(0, 60),
+      run: async (i) => ({ text: memory.save(botId, str(i.note), str(i.topic) || undefined) }),
+    },
+    {
+      name: "memory_read",
+      description: "Read one of your topic notes (MEMORY.md is already in your instructions).",
+      schema: obj({ topic: { type: "string" } }, ["topic"]),
+      describe: (i) => str(i.topic),
+      run: async (i) => ({ text: memory.readTopic(botId, str(i.topic)) }),
+    },
+    {
+      name: "memory_forget",
+      description: "Remove notes that are wrong or out of date: every line containing the given words.",
+      schema: obj({ text: { type: "string", description: "A few words from the note" }, topic }, ["text"]),
+      describe: (i) => str(i.text).slice(0, 60),
+      run: async (i) => ({ text: memory.forget(botId, str(i.text), str(i.topic) || undefined) }),
+    },
+    {
+      name: "memory_rewrite",
+      description: "Replace a whole memory file with a tidied version (merge duplicates, drop stale notes, move detail to topics). Use only when tidying; the old version is kept for undo.",
+      schema: obj({ content: { type: "string", description: "The complete new markdown" }, topic }, ["content"]),
+      describe: (i) => (str(i.topic) || "MEMORY.md") + " (" + str(i.content).split("\n").length + " lines)",
+      preview: (i) => str(i.content).slice(0, 1500),
+      run: async (i) => ({ text: memory.rewrite(botId, str(i.content), str(i.topic) || undefined) }),
+    },
+  ];
+}
+
+/** Roughly how many tokens each tool group adds to every message (descriptions + schemas). */
+export function toolSizes(): Record<string, number> {
+  const fakeFiles: FileApi = { list: () => [], read: () => "", write: () => ({ path: "", bytes: 0 }), root: () => null };
+  const groups: Record<string, HostTool[]> = {
+    web: [fetchUrl],
+    files: fileTools(fakeFiles, "x"),
+    browser: browserTools("shared"),
+    data: [dataTool],
+    computer: computerTools(),
+    memory: [...memoryTools("x"), ...learningTools("x", "x", false)],
+    workspace: workspaceTools(),
+  };
+  const out: Record<string, number> = {};
+  for (const [k, list] of Object.entries(groups)) {
+    out[k] = Math.round(list.reduce((n, t) => n + JSON.stringify({ name: t.name, description: t.description, schema: t.schema }).length, 0) / 4);
+  }
+  return out;
+}
+
+export function clearMcpCache(): void {
+  mcpCache.clear();
+}
+
+export async function buildHostTools(
+  req: RunRequest,
+  protocol: "anthropic" | "openai",
+  files: FileApi,
+  signal: AbortSignal,
+): Promise<{ set: ToolSet; tools: HostTool[] }> {
+  const tools: HostTool[] = [];
+  if (req.tools.web && protocol === "openai") tools.push(fetchUrl);
+  if (req.tools.files && files.root(req.botId)) tools.push(...fileTools(files, req.botId));
+  if (req.tools.browser) tools.push(...browserTools(browser.browserKey(req.tools.browserKey)));
+  if (req.tools.data) tools.push(dataTool);
+  if (req.tools.computer && computer.computerSupported()) tools.push(...computerTools());
+  if (req.tools.workspace) tools.push(...workspaceTools());
+  if (req.tools.memory) tools.push(...memoryTools(req.botId), ...learningTools(req.botId, req.threadId, !!req.tools.workspace));
+  // servers described by the page never carry headers or borrow the apps id
+  const servers: McpServer[] = (req.tools.mcpServers ?? [])
+    .filter((s) => s && s.id !== "composio")
+    .map((s) => ({ ...s, extraHeaders: undefined }));
+  try {
+    const apps = await mcpServerFor(Array.isArray(req.tools.apps) ? req.tools.apps : []);
+    if (apps) servers.push(apps);
+  } catch {
+    /* Composio unreachable: the reply goes on without app tools */
+  }
+  for (const server of servers) {
+    try {
+      tools.push(...(await mcpTools(server, signal)));
+    } catch {
+      /* an unreachable server shouldn't stop the reply */
+    }
+  }
+  return { set: { client: tools, serverWeb: req.tools.web && protocol === "anthropic" }, tools };
+}

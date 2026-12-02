@@ -1,0 +1,346 @@
+import type {
+  AuditEvent,
+  DbStatus,
+  Decision,
+  HostEvent,
+  PolicyRule,
+  RemoteChange,
+  RunInfo,
+  RunRequest,
+  RunSnapshot,
+  PluginCandidate,
+} from "./host/protocol";
+import type { AgentPayload, SharePart, ShareSummary } from "./lib/agentSnapshot";
+import type { LocalWriteResult, OpenedShare, ReceivedShare } from "./host/share";
+import type { McpServer, ProviderConnection } from "./types";
+import type { AppsStatus } from "./host/composio";
+
+export {};
+
+export interface NetRequest {
+  url: string;
+  method: string;
+  headers: Record<string, string>;
+  body?: string;
+}
+
+export interface DeviceSelf {
+  id: string;
+  name: string;
+  kind: "desktop" | "cloud";
+  paused: boolean;
+  revoked: boolean;
+}
+
+export interface DeviceRow {
+  id: string;
+  name: string;
+  kind: "desktop" | "cloud";
+  appVersion: string | null;
+  lastSeen: number;
+  online: boolean;
+  paused: boolean;
+  revoked: boolean;
+  /** cloud: { accounts?: string[]; publicUrl?: string; running?: number } */
+  info: { accounts?: string[]; publicUrl?: string; running?: number; platform?: string };
+  self: boolean;
+}
+
+export interface LearnedLesson {
+  id: string;
+  text: string;
+  tags: string[];
+  at: number;
+  source: string;
+  uses: number;
+  shared?: boolean;
+}
+
+export interface LearnedPlaybook {
+  id: string;
+  name: string;
+  when: string;
+  steps: string;
+  at: number;
+  source: string;
+  uses: number;
+  lastUsed?: number;
+  shared?: boolean;
+}
+
+export interface LearnedView {
+  lessons: LearnedLesson[];
+  playbooks: LearnedPlaybook[];
+  team: { lessons: LearnedLesson[]; playbooks: LearnedPlaybook[] };
+}
+
+export interface BotApiStatus {
+  enabled: boolean;
+  running: boolean;
+  port: number;
+  error?: string;
+  bots: string[];
+  hooks: { hookId: string; automationId: string }[];
+}
+
+/** A share this user sent (Share agent). */
+export interface SentShare {
+  id: string;
+  recipient_email: string;
+  agent_name: string;
+  summary: ShareSummary;
+  size_bytes: number;
+  status: "pending" | "accepted" | "declined" | "revoked";
+  created_at: string;
+  responded_at: string | null;
+}
+
+export type { LocalWriteResult, OpenedShare, ReceivedShare };
+
+/** The Clowder account (Google sign-in). The session token never reaches the page. */
+export interface AccountUser {
+  id: string;
+  email: string;
+  name: string;
+  /** data: URL */
+  avatar?: string;
+}
+
+export interface AccountStatus {
+  /** false when this build has no account server: no sign-in required */
+  configured: boolean;
+  user: AccountUser | null;
+  signingIn: boolean;
+  /** the Google sign-in page, while waiting: to paste into a browser if none opened */
+  link?: string;
+  error?: string;
+}
+
+export interface MemoryInfo {
+  path: string;
+  content: string;
+  lines: number;
+  bytes: number;
+  loadLines: number;
+  maxBytes: number;
+  topics: string[];
+  versions: { id: string; file: string; why: string; at: string }[];
+}
+
+export interface AgentBrowserState {
+  key: string;
+  url: string;
+  title: string;
+  loading: boolean;
+  canBack: boolean;
+  canForward: boolean;
+  userControl: boolean;
+}
+
+export interface UpdateState {
+  phase: "idle" | "checking" | "none" | "available" | "downloading" | "ready" | "error";
+  /** this copy's version */
+  current: string;
+  enabled: boolean;
+  /** the portable exe: it updates by swapping its own file and relaunching */
+  portable: boolean;
+  reason?: string;
+  version?: string;
+  notes?: string;
+  date?: string;
+  downloadUrl?: string;
+  percent?: number;
+  transferred?: number;
+  total?: number;
+  bytesPerSecond?: number;
+  error?: string;
+  checkedAt?: number;
+}
+
+export interface NetResponseMeta {
+  status: number;
+  statusText: string;
+  headers: Record<string, string>;
+}
+
+declare global {
+  /** package.json version, injected at build time by vite.config.ts */
+  const __APP_VERSION__: string;
+
+  interface Window {
+    desktop?: {
+      platform: "darwin" | "win32" | "linux" | "browser";
+      /** this copy is a cloud desktop (headless worker) */
+      worker?: boolean;
+      device?: {
+        self: () => Promise<DeviceSelf>;
+        list: () => Promise<DeviceRow[]>;
+        claim: (job: string, ttlSeconds: number) => Promise<boolean>;
+        release: (job: string) => Promise<void>;
+        desktopOnline: () => Promise<boolean>;
+        set: (id: string, patch: { paused?: boolean; revoked?: boolean }) => Promise<DeviceRow[]>;
+        remove: (id: string) => Promise<DeviceRow[]>;
+      };
+      cloud?: {
+        /** write the setup files into a new folder the user picks; the folder, or null if cancelled */
+        saveKit: (files: Record<string, string>) => Promise<string | null>;
+      };
+      minimize: () => Promise<void>;
+      toggleMaximize: () => Promise<boolean>;
+      close: () => Promise<void>;
+      isMaximized: () => Promise<boolean>;
+      onMaximizeChange: (cb: (maximized: boolean) => void) => () => void;
+      /** provider HTTP goes through the main process: no CORS, keys stay there */
+      net?: {
+        start: (id: string, req: NetRequest) => Promise<NetResponseMeta>;
+        abort: (id: string) => Promise<void>;
+        onChunk: (cb: (id: string, chunk: Uint8Array) => void) => () => void;
+        onEnd: (cb: (id: string) => void) => () => void;
+        onError: (cb: (id: string, message: string) => void) => () => void;
+      };
+      vault?: {
+        set: (id: string, key: string, forUrl: string) => Promise<{ encrypted: boolean }>;
+        remove: (id: string) => Promise<void>;
+        list: () => Promise<string[]>;
+        status: () => Promise<{ encrypted: boolean; path: string }>;
+      };
+      pickFolder?: () => Promise<string | null>;
+      power?: { keepAwake: (on: boolean) => Promise<boolean> };
+      browser?: {
+        state: (key?: string) => Promise<AgentBrowserState>;
+        navigate: (url: string, key?: string) => Promise<AgentBrowserState>;
+        go: (action: "back" | "forward" | "reload" | "stop", key?: string) => Promise<AgentBrowserState>;
+        control: (on: boolean, key?: string) => Promise<AgentBrowserState>;
+        bounds: (rect: { x: number; y: number; width: number; height: number } | null, key?: string) => void;
+        onState: (fn: (state: AgentBrowserState) => void) => () => void;
+      };
+      share?: {
+        preview: (payload: AgentPayload, parts: SharePart[]) => Promise<ShareSummary>;
+        send: (payload: AgentPayload, parts: SharePart[], email: string) => Promise<SentShare>;
+        listSent: () => Promise<SentShare[]>;
+        revoke: (id: string) => Promise<void>;
+        listReceived: () => Promise<ReceivedShare[]>;
+        open: (id: string) => Promise<OpenedShare>;
+        respond: (id: string, answer: "accepted" | "declined") => Promise<void>;
+        writeLocal: (id: string, botId: string) => Promise<LocalWriteResult>;
+      };
+      account?: {
+        status: () => Promise<AccountStatus>;
+        signIn: () => Promise<AccountStatus>;
+        cancel: () => Promise<void>;
+        signOut: () => Promise<AccountStatus>;
+        onChange: (fn: (status: AccountStatus) => void) => () => void;
+      };
+      memory?: {
+        info: (botId: string) => Promise<MemoryInfo>;
+        set: (botId: string, content: string) => Promise<MemoryInfo>;
+        undo: (botId: string, versionId: string) => Promise<MemoryInfo>;
+        open: (botId: string) => Promise<void>;
+      };
+      learning?: {
+        view: (botId: string) => Promise<LearnedView>;
+        add: (botId: string, input: { lessons?: { text: string; tags?: string[] }[]; playbook?: { name: string; when: string; steps: string } | null; source?: string }) => Promise<number>;
+        remove: (botId: string, kind: "lesson" | "playbook", id: string) => Promise<LearnedView>;
+        edit: (botId: string, id: string, patch: { name?: string; when?: string; steps?: string }) => Promise<LearnedView>;
+        share: (botId: string, kind: "lesson" | "playbook", id: string, on: boolean) => Promise<LearnedView>;
+      };
+      recall?: {
+        onSearch: (fn: (id: string, botId: string, threadId: string, query: string) => void) => () => void;
+        answer: (id: string, text: string) => void;
+      };
+      voice?: {
+        transcribe: (connection: ProviderConnection, audioBase64: string, mime: string, lang: string) => Promise<string>;
+      };
+      botApi?: {
+        status: () => Promise<BotApiStatus>;
+        enable: (on: boolean, port?: number) => Promise<BotApiStatus>;
+        newKey: (botId: string) => Promise<string>;
+        revokeKey: (botId: string) => Promise<BotApiStatus>;
+        newHook: (automationId: string) => Promise<{ hookId: string; secret: string; url: string }>;
+        removeHooks: (automationId: string) => Promise<BotApiStatus>;
+        onAsk: (fn: (id: string, botId: string, text: string) => void) => () => void;
+        onHook: (fn: (id: string, automationId: string, payload: string) => void) => () => void;
+        answer: (id: string, res: { ok: boolean; text: string }) => void;
+      };
+      notify?: {
+        show: (n: { title: string; body: string; threadId?: string; silent?: boolean }) => Promise<boolean>;
+        onOpen: (fn: (threadId: string) => void) => () => void;
+      };
+      workspace?: {
+        onAction: (fn: (id: string, action: string, input: Record<string, unknown>, botId: string) => void) => () => void;
+        answer: (id: string, res: { ok: boolean; text: string }) => void;
+      };
+      data?: {
+        onQuery: (fn: (id: string, sql: string) => void) => () => void;
+        answer: (id: string, text: string) => void;
+      };
+      updates?: {
+        state: () => Promise<UpdateState>;
+        check: () => Promise<UpdateState>;
+        download: () => Promise<UpdateState>;
+        install: () => Promise<void>;
+        onStatus: (cb: (state: UpdateState) => void) => () => void;
+      };
+      /** sandboxed to the folder picked with pickFolder */
+      files?: {
+        root: (botId?: string) => Promise<string | null>;
+        list: (rel?: string, botId?: string) => Promise<{ path: string; dir: boolean; size: number }[]>;
+        read: (rel: string, botId?: string) => Promise<string>;
+        pickFor: (botId: string) => Promise<string | null>;
+        clearFor: (botId: string) => Promise<void>;
+      };
+      state?: {
+        load: () => Record<string, unknown> | null;
+        save: (snapshot: Record<string, unknown>) => void;
+        flush: (snapshot: Record<string, unknown>) => boolean;
+        onRemote: (cb: (changes: RemoteChange[]) => void) => () => void;
+      };
+      host?: {
+        run: (req: RunRequest) => Promise<RunSnapshot>;
+        attach: () => Promise<RunSnapshot[]>;
+        ack: (runId: string) => Promise<void>;
+        cancel: (runId: string) => Promise<void>;
+        approve: (approvalId: string, ok: boolean) => Promise<boolean>;
+        runs: () => Promise<RunInfo[]>;
+        toolSizes: () => Promise<Record<string, number>>;
+        complete: (req: { botId: string; connection: ProviderConnection; modelId: string; system: string; prompt: string; purpose: string }) => Promise<{ text: string; input: number; output: number }>;
+        onEvent: (cb: (e: HostEvent) => void) => () => void;
+      };
+      apps?: {
+        status: () => Promise<AppsStatus>;
+        refresh: () => Promise<AppsStatus>;
+        setKey: (key: string) => Promise<AppsStatus>;
+        removeKey: () => Promise<AppsStatus>;
+        connect: (appId: string) => Promise<AppsStatus>;
+        cancel: (appId: string) => Promise<void>;
+        disconnect: (appId: string) => Promise<AppsStatus>;
+        onStatus: (cb: (s: AppsStatus) => void) => () => void;
+      };
+      mcp?: {
+        add: (payload: { servers: McpServer[]; env?: Record<string, Record<string, string>>; importKeys?: Record<string, string> }) => Promise<boolean>;
+        test: (server: McpServer) => Promise<string[]>;
+        remove: (serverId: string) => Promise<void>;
+        registry: (query: string) => Promise<PluginCandidate[]>;
+        importScan: () => Promise<PluginCandidate[]>;
+      };
+      permissions?: {
+        list: () => Promise<PolicyRule[]>;
+        set: (agentId: string, tool: string, decision: Decision | null) => Promise<PolicyRule[]>;
+      };
+      audit?: {
+        list: (limit?: number) => Promise<AuditEvent[]>;
+        verify: () => Promise<{ ok: boolean; brokenAt?: number; count: number }>;
+        path: () => Promise<string>;
+      };
+      db?: {
+        status: () => Promise<DbStatus>;
+        configure: (url: string) => Promise<DbStatus>;
+        disconnect: () => Promise<DbStatus>;
+        sync: () => Promise<DbStatus>;
+        confirmDeletes: () => Promise<DbStatus>;
+        onStatus: (cb: (s: DbStatus) => void) => () => void;
+      };
+      openPath?: (path: string) => Promise<void>;
+    };
+  }
+}

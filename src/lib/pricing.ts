@@ -1,0 +1,71 @@
+import type { Price, ProviderConnection, UsageRecord } from "../types";
+
+/**
+ * Anthropic list prices, $ per million tokens (first-party API). Other
+ * providers change prices often, so they are entered in Settings → Spending.
+ */
+const ANTHROPIC: [RegExp, Price][] = [
+  [/claude-(fable|mythos)-5-2/, { input: 8, output: 40 }],
+  [/claude-(fable|mythos)-5(-1)?\b/, { input: 10, output: 50 }],
+  [/claude-opus-5-5/, { input: 4, output: 20 }],
+  [/claude-opus-(5|4-[5-8])/, { input: 5, output: 25 }],
+  [/claude-sonnet-5/, { input: 2, output: 10 }],
+  [/claude-sonnet-4/, { input: 3, output: 15 }],
+  [/claude-haiku-5-5/, { input: 0.1, output: 0.5 }],
+  [/claude-haiku-4/, { input: 1, output: 5 }],
+];
+
+const FREE_KINDS = new Set(["ollama", "lmstudio", "demo"]);
+
+/** The price for a model, or null when nobody has told us. */
+export function priceFor(
+  model: string,
+  connection: Pick<ProviderConnection, "kind"> | undefined,
+  overrides: Record<string, Price>,
+): Price | null {
+  if (overrides[model]) return overrides[model]!;
+  if (connection && FREE_KINDS.has(connection.kind)) return { input: 0, output: 0 };
+  for (const [pattern, price] of ANTHROPIC) if (pattern.test(model)) return price;
+  return null;
+}
+
+export function costOf(
+  usage: Pick<UsageRecord, "input" | "output" | "cacheRead">,
+  price: Price | null,
+): number | null {
+  if (!price) return null;
+  return ((usage.input + (usage.cacheRead ?? 0) * 0.1) * price.input + usage.output * price.output) / 1_000_000;
+}
+
+export function formatUsd(amount: number | null | undefined): string {
+  if (amount === null || amount === undefined) return "—";
+  if (amount === 0) return "$0";
+  if (amount < 0.01) return `$${amount.toFixed(4)}`;
+  if (amount < 10) return `$${amount.toFixed(2)}`;
+  return `$${amount.toFixed(0)}`;
+}
+
+/** Total spend since `since`, per connection; unpriced usage is counted separately. */
+export function spendSince(
+  usage: UsageRecord[],
+  connections: ProviderConnection[],
+  overrides: Record<string, Price>,
+  since: number,
+  filter: (r: UsageRecord) => boolean = () => true,
+): { total: number; unpricedTokens: number } {
+  let total = 0;
+  let unpricedTokens = 0;
+  for (const r of usage) {
+    if (r.at < since || !filter(r)) continue;
+    const connection = connections.find((c) => c.id === r.connectionId);
+    const cost = costOf(r, priceFor(r.model, connection, overrides));
+    if (cost === null) unpricedTokens += r.input + r.output + (r.cacheRead ?? 0);
+    else total += cost;
+  }
+  return { total, unpricedTokens };
+}
+
+export function startOfMonth(): number {
+  const d = new Date();
+  return new Date(d.getFullYear(), d.getMonth(), 1).getTime();
+}

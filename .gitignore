@@ -1,0 +1,17 @@
+node_modules/
+dist/
+release/
+out/
+.ref/
+.ruff_cache/
+*.local
+.DS_Store
+.env
+.env.*
+# built from src/host by scripts/build-host.mjs
+electron/host.cjs
+tsconfig.tsbuildinfo
+# empty files left by mistyped shell commands
+/node
+/npm
+/tombot@*

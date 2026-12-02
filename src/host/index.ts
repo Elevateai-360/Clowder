@@ -1,0 +1,649 @@
+/// <reference types="node" />
+/**
+ * Entry point of the main-process host bundle (built to electron/host.cjs).
+ * main.cjs calls registerHost() once; everything the page may ask of the
+ * agent host, the permission engine, the audit log and the database goes
+ * through the IPC channels registered here.
+ */
+import { randomUUID } from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import type { BrowserWindow as BW, IpcMain } from "electron";
+import { initAudit, record, recentEvents, verifyChain, auditPath } from "./audit";
+import {
+  COMPOSIO_ORIGIN,
+  COMPOSIO_VAULT_ID,
+  CONNECT_ORIGIN,
+  CONNECT_VAULT_ID,
+  testConsumerKey,
+  cancelConnect,
+  connect as connectApp,
+  disconnect as disconnectApp,
+  initComposio,
+  refresh as refreshApps,
+  resetForNewKey,
+  status as appsStatus,
+  testKey,
+} from "./composio";
+import { stopAllAcp } from "./acp";
+import { accountClient, accountStatus, accountUser, cancelSignIn, initAccount, signIn, signOut, stopAccount } from "./account";
+import * as share from "./share";
+import { memoryDir } from "./memory";
+import { load as loadLearned } from "./learning";
+import {
+  approve as approveLocal,
+  forget as forgetLocal,
+  initLocalMcp,
+  listToolsLocal,
+  scanImports,
+  searchRegistry,
+  stopAllLocal,
+} from "./mcpLocal";
+import { clearMcpCache, setRecall, setWorkspaceAction, setWorkspaceQuery, toolSizes } from "./tools";
+import { browserKey, browserState, go as browserGo, initBrowser, navigate as browserNavigate, setBounds as browserBounds, setUserControl } from "./browser";
+import { initComputer, stopComputer } from "./computer";
+import * as memory from "./memory";
+import * as learning from "./learning";
+import { initVoice, transcribe } from "./voice";
+import { apiStatus, applyShared, initBotApi, newHook, newKey, removeHooksFor, revokeKey, setEnabled as setApiEnabled, stopBotApi } from "./botapi";
+import * as devices from "./devices";
+import { Notification } from "electron";
+import type { McpServer } from "../types";
+import { ackRun, activeRuns, attach as attachRuns, cancelAll, cancelRun, complete, initEngine, resolveApproval, setUnattended, startRun } from "./engine";
+import { initPermissions, listRules, setHostAllows, setRule } from "./permissions";
+import type { Decision, HostEvent, RunRequest } from "./protocol";
+import {
+  confirmDeletes,
+  disconnect,
+  flushSnapshot,
+  getStatus,
+  initSync,
+  loadSnapshot,
+  saveSnapshot,
+  stopSync,
+  syncNow,
+  testUrl,
+} from "./sync";
+import type { FileApi } from "./tools";
+import { setSubstitute } from "./transport";
+
+export interface HostDeps {
+  ipcMain: IpcMain;
+  app: { getPath(name: "userData"): string; getVersion(): string; on(event: string, fn: (...args: unknown[]) => void): void };
+  BrowserWindow: { getAllWindows(): BW[] };
+  /** a vault secret, only if `url` is on the origin it is bound to; never sent to the page */
+  secretFor: (id: string, url: string) => string;
+  hasSecret: (id: string) => boolean;
+  /** store a secret bound to `forUrl`'s origin (used for the Composio key) */
+  setSecret: (id: string, value: string, forUrl: string) => void;
+  removeSecret: (id: string) => void;
+  openExternal: (url: string) => void;
+  /** open a folder this app made in the system file manager */
+  openPath: (target: string) => void;
+  encrypt: (text: string) => { enc: boolean; data: string };
+  decrypt: (entry: { enc: boolean; data: string }) => string;
+  files: FileApi;
+  log: (line: string) => void;
+  /** a cloud desktop: headless, keys and database from the environment, nobody to approve things */
+  worker?: boolean;
+}
+
+const DECISIONS = new Set(["allow", "ask", "deny"]);
+
+export interface HostApi {
+  /** the address a pre-0.4 key was saved for, from the saved connection or MCP server */
+  legacyAddress: (id: string) => string | null;
+  /** cloud desktop: the key for a vault id from the environment, with the origin it may go to */
+  workerKey: (id: string) => { key: string; origin: string } | null;
+  audit: (summary: string) => void;
+}
+
+export function registerHost(deps: HostDeps): HostApi {
+  const { ipcMain, app } = deps;
+  const dir = app.getPath("userData");
+  const worker = deps.worker === true;
+  const local = loadDevice(dir);
+  const envId = process.env.CLOWDER_DEVICE_ID ?? "";
+  const device = worker
+    ? { id: /^[\w-]{4,64}$/.test(envId) ? envId : local.id, name: (process.env.CLOWDER_DEVICE_NAME ?? "").trim().slice(0, 60) || "Cloud desktop" }
+    : local;
+
+  initAudit(dir, device.id);
+  initPermissions(dir);
+  setSubstitute((value, url) => value.replace(/vault:([A-Za-z0-9_-]+)/g, (_m, id: string) => deps.secretFor(id, url)));
+
+  /* -------------------------------------------- database connection secret */
+
+  // Kept apart from the API-key vault on purpose: vault entries can be
+  // substituted into request headers, and this one must never leave the
+  // process except to open the database connection itself.
+  const dbFile = path.join(dir, "database.json");
+  const readUrl = (): string => {
+    // a cloud desktop's database comes from the host's secret settings, never a file
+    if (worker) return (process.env.CLOWDER_DATABASE_URL ?? "").trim();
+    try {
+      return deps.decrypt(JSON.parse(fs.readFileSync(dbFile, "utf8")) as { enc: boolean; data: string });
+    } catch {
+      return "";
+    }
+  };
+  const writeUrl = (url: string | null) => {
+    if (url === null) {
+      fs.rmSync(dbFile, { force: true });
+      return;
+    }
+    fs.writeFileSync(dbFile, JSON.stringify(deps.encrypt(url)), { encoding: "utf8", mode: 0o600 });
+  };
+
+  const broadcast = (channel: string, ...args: unknown[]) => {
+    for (const win of deps.BrowserWindow.getAllWindows()) {
+      if (!win.isDestroyed()) win.webContents.send(channel, ...args);
+    }
+  };
+
+  /* ------------------------------------------------------------- account */
+
+  // One Google sign-in per user. A cloud desktop runs headless and has no one
+  // to sign in, so it reports "not required".
+  if (!worker) {
+    initAccount({ dir, encrypt: deps.encrypt, decrypt: deps.decrypt, openExternal: deps.openExternal, log: deps.log, onChange: (s) => broadcast("account:changed", s) });
+  }
+  ipcMain.handle("account:status", () => (worker ? { configured: false, user: null, signingIn: false } : accountStatus()));
+  ipcMain.handle("account:sign-in", () => signIn());
+  ipcMain.handle("account:cancel", () => cancelSignIn());
+  ipcMain.handle("account:sign-out", () => signOut());
+
+  /* --------------------------------------------------------- share agent */
+
+  const shareDeps: share.ShareDeps = {
+    client: accountClient,
+    me: accountUser,
+    memoryDir,
+    loadLearned,
+    readFile: (rel, botId) => deps.files.read(rel, botId),
+    writeFile: (rel, content, botId) => {
+      deps.files.write(rel, content, botId);
+    },
+    rootFor: (botId) => deps.files.root(botId),
+    appVersion: app.getVersion(),
+  };
+  ipcMain.handle("share:preview", (_event, payload: share.SharePayload, parts: unknown) => share.preview(shareDeps, payload, parts));
+  ipcMain.handle("share:send", (_event, payload: share.SharePayload, parts: unknown, email: unknown) => share.send(shareDeps, payload, parts, email));
+  ipcMain.handle("share:list-sent", () => share.listSent(shareDeps));
+  ipcMain.handle("share:revoke", (_event, id: unknown) => share.revoke(shareDeps, id));
+  ipcMain.handle("share:list-received", () => share.listReceived(shareDeps));
+  ipcMain.handle("share:open", (_event, id: unknown) => share.open(shareDeps, id));
+  ipcMain.handle("share:respond", (_event, id: unknown, answer: unknown) => share.respond(shareDeps, id, answer));
+  ipcMain.handle("share:write-local", (_event, id: unknown, botId: unknown) => share.writeLocal(shareDeps, id, botId));
+
+  initSync({
+    dir,
+    device: { ...device, kind: worker ? "cloud" : "desktop" },
+    appVersion: app.getVersion(),
+    getUrl: readUrl,
+    // a cloud desktop's first sync runs before it has a local copy: match keys from the pulled entry
+    hasSecret: (id, hint) => (worker ? !!workerKey(id, hint) : deps.hasSecret(id)),
+    emitStatus: (s) => broadcast("db:status", s),
+    emitRemote: (changes) => broadcast("state:remote", changes),
+    log: deps.log,
+  });
+
+  /* ----------------------------------------------------------- devices */
+
+  const snapshotLists = () =>
+    (loadSnapshot() as {
+      connections?: { id: string; kind?: string; baseUrl?: string; name?: string }[];
+      mcpServers?: { id: string; url?: string }[];
+    } | null) ?? {};
+  const envKey = (name: string) => (process.env["CLOWDER_KEY_" + name.toUpperCase().replace(/[^A-Z0-9]/g, "_")] ?? "").trim();
+  // same rule as the desktop vault: https, or plain http only to this machine
+  const httpsOrigin = (raw?: string) => {
+    try {
+      const u = new URL(String(raw));
+      const local = u.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(u.hostname);
+      return u.protocol === "https:" || local ? u.origin : null;
+    } catch {
+      return null;
+    }
+  };
+  const workerKey = (id: string, hint?: { kind?: string; baseUrl?: string; url?: string }): { key: string; origin: string } | null => {
+    if (!worker) return null;
+    const { connections = [], mcpServers = [] } = snapshotLists();
+    const conn = connections.find((c) => c.id === id) ?? (hint?.baseUrl ? { id, kind: hint.kind, baseUrl: hint.baseUrl } : undefined);
+    if (conn) {
+      const key = envKey(id) || envKey(conn.kind ?? "");
+      const origin = httpsOrigin(conn.baseUrl);
+      return key && origin ? { key, origin } : null;
+    }
+    const mcp = mcpServers.find((m) => m.id === id) ?? (hint?.url ? { id, url: hint.url } : undefined);
+    if (mcp) {
+      const key = envKey(id);
+      const origin = httpsOrigin(mcp.url);
+      return key && origin ? { key, origin } : null;
+    }
+    if (id === COMPOSIO_VAULT_ID) {
+      const key = envKey("composio");
+      const origin = httpsOrigin(COMPOSIO_ORIGIN);
+      return key && origin ? { key, origin } : null;
+    }
+    return null;
+  };
+
+  setUnattended(worker);
+  // what a cloud desktop may do without asking comes from its host, like its keys
+  if (worker) setHostAllows((process.env.CLOWDER_ALLOW ?? "").split(","));
+  devices.initDevices({
+    dir,
+    self: { id: device.id, name: device.name, kind: worker ? "cloud" : "desktop" },
+    appVersion: app.getVersion(),
+    info: () =>
+      worker
+        ? {
+            accounts: snapshotLists()
+              .connections?.filter((c) => c.kind !== "demo" && workerKey(c.id))
+              .map((c) => c.name ?? c.kind ?? c.id),
+            publicUrl: (process.env.CLOWDER_PUBLIC_URL ?? "").trim().replace(/\/+$/, "") || undefined,
+            running: activeRuns().length,
+          }
+        : { platform: process.platform, running: activeRuns().length },
+    onKv: (id, doc) => {
+      if (id === "botapi") applyShared(doc);
+    },
+    log: deps.log,
+  });
+  ipcMain.handle("device:self", () => devices.self());
+  ipcMain.handle("device:list", () => devices.listDevices());
+  ipcMain.handle("device:claim", (_event, job: string, ttl: number) => devices.claim(String(job ?? ""), Number(ttl) || 600));
+  ipcMain.handle("device:release", (_event, job: string) => devices.release(String(job ?? "")));
+  ipcMain.handle("device:desktop-online", () => devices.desktopOnline());
+  ipcMain.handle("device:set", (_event, id: string, patch: { paused?: boolean; revoked?: boolean }) =>
+    devices.setDevice(String(id ?? ""), { paused: typeof patch?.paused === "boolean" ? patch.paused : undefined, revoked: typeof patch?.revoked === "boolean" ? patch.revoked : undefined }),
+  );
+  ipcMain.handle("device:remove", (_event, id: string) => devices.removeDevice(String(id ?? "")));
+
+  /* -------------------------------------------------------------- apps */
+
+  initComposio({
+    dir,
+    getKey: () => (deps.hasSecret(COMPOSIO_VAULT_ID) ? deps.secretFor(COMPOSIO_VAULT_ID, COMPOSIO_ORIGIN) : ""),
+    getConsumerKey: () => (deps.hasSecret(CONNECT_VAULT_ID) ? deps.secretFor(CONNECT_VAULT_ID, CONNECT_ORIGIN) : ""),
+    openExternal: deps.openExternal,
+    emit: (s) => broadcast("apps:status", s),
+    audit: (summary) => record({ kind: "policy", decidedBy: "user", tool: "mcp.composio", summary }),
+    log: deps.log,
+  });
+
+  /* --------------------------------------------------------- mcp plugins */
+
+  initLocalMcp({ dir, encrypt: deps.encrypt, decrypt: deps.decrypt, log: deps.log });
+  ipcMain.handle(
+    "mcp:add",
+    (_event, payload: { servers: McpServer[]; env?: Record<string, Record<string, string>>; importKeys?: Record<string, string> }) =>
+      approveLocal(Array.isArray(payload?.servers) ? payload.servers.slice(0, 50) : [], payload?.env ?? {}, payload?.importKeys ?? {}),
+  );
+  ipcMain.handle("mcp:test", async (_event, server: McpServer) => {
+    clearMcpCache();
+    const tools = await listToolsLocal(server);
+    return tools.map((t) => t.name);
+  });
+  ipcMain.handle("mcp:remove", (_event, serverId: string) => {
+    clearMcpCache();
+    forgetLocal(String(serverId));
+  });
+  ipcMain.handle("mcp:registry", (_event, query: string) => searchRegistry(String(query ?? "")));
+  ipcMain.handle("mcp:import-scan", () => scanImports());
+
+  ipcMain.handle("apps:status", () => appsStatus());
+  ipcMain.handle("apps:refresh", () => refreshApps());
+  ipcMain.handle("apps:set-key", async (_event, key: string) => {
+    if (typeof key !== "string" || !key.trim() || key.length > 500) throw new Error("That isn't a Composio API key.");
+    const clean = key.trim();
+    // ck_… keys belong to Composio Connect (hosted MCP); others are project keys
+    const consumer = clean.startsWith("ck_");
+    if (consumer) await testConsumerKey(clean);
+    else await testKey(clean);
+    resetForNewKey();
+    deps.removeSecret(consumer ? COMPOSIO_VAULT_ID : CONNECT_VAULT_ID);
+    deps.setSecret(consumer ? CONNECT_VAULT_ID : COMPOSIO_VAULT_ID, clean, consumer ? CONNECT_ORIGIN : COMPOSIO_ORIGIN);
+    record({ kind: "policy", decidedBy: "user", tool: "mcp.composio", summary: consumer ? "Composio Connect key saved" : "Composio API key saved" });
+    return refreshApps();
+  });
+  ipcMain.handle("apps:remove-key", async () => {
+    deps.removeSecret(COMPOSIO_VAULT_ID);
+    deps.removeSecret(CONNECT_VAULT_ID);
+    resetForNewKey();
+    record({ kind: "policy", decidedBy: "user", tool: "mcp.composio", summary: "Composio API key removed" });
+    return refreshApps();
+  });
+  ipcMain.handle("apps:connect", (_event, appId: string) => connectApp(String(appId)));
+  ipcMain.handle("apps:cancel", (_event, appId: string) => cancelConnect(String(appId)));
+  ipcMain.handle("apps:disconnect", (_event, appId: string) => disconnectApp(String(appId)));
+
+  /* ------------------------------------------------- browser and data */
+
+  const mainWindow = () => deps.BrowserWindow.getAllWindows().find((w) => !w.isDestroyed());
+  initBrowser({ window: mainWindow, emit: (s) => broadcast("browser:state", s), log: deps.log });
+  initComputer(dir);
+  ipcMain.handle("browser:state", (_event, key: string) => browserState(browserKey(key)));
+  ipcMain.handle("browser:navigate", (_event, url: string, key: string) => browserNavigate(String(url ?? "").slice(0, 2000), browserKey(key)));
+  ipcMain.handle("browser:go", (_event, action: string, key: string) =>
+    browserGo(action === "back" || action === "forward" || action === "reload" || action === "stop" ? action : "reload", browserKey(key)),
+  );
+  ipcMain.handle("browser:control", (_event, on: boolean, key: string) => setUserControl(on === true, browserKey(key)));
+  ipcMain.on("browser:bounds", (_event, rect: { x: number; y: number; width: number; height: number } | null, key: string) => {
+    const ok = rect && [rect.x, rect.y, rect.width, rect.height].every((n) => typeof n === "number" && Number.isFinite(n));
+    browserBounds(ok ? rect : null, browserKey(key));
+  });
+  ipcMain.handle("host:tool-sizes", () => toolSizes());
+
+  // query_workspace runs in the page: the data lives there, and the page's
+  // sandbox can't touch files or the network the way a main-process SQL engine could
+  const queries = new Map<string, (text: string) => void>();
+  ipcMain.on("data:answer", (_event, id: string, text: string) => {
+    const done = queries.get(String(id));
+    if (!done) return;
+    queries.delete(String(id));
+    done(typeof text === "string" ? text.slice(0, 60_000) : "No answer.");
+  });
+  setWorkspaceQuery(
+    (sql) =>
+      new Promise((resolve) => {
+        const win = mainWindow();
+        if (!win) return resolve("The app window isn't open, so workspace data can't be read.");
+        const id = randomUUID();
+        const timer = setTimeout(() => {
+          queries.delete(id);
+          resolve("The query took too long.");
+        }, 15_000);
+        queries.set(id, (text) => {
+          clearTimeout(timer);
+          resolve(text);
+        });
+        win.webContents.send("data:query", id, sql);
+      }),
+  );
+
+  // the Chief's workspace changes (create agent, automation, task…) happen in
+  // the page with the same functions its UI uses; main only relays them
+  const actions = new Map<string, (res: { ok: boolean; text: string }) => void>();
+  ipcMain.on("workspace:answer", (_event, id: string, res: { ok?: boolean; text?: string }) => {
+    const done = actions.get(String(id));
+    if (!done) return;
+    actions.delete(String(id));
+    done({ ok: res?.ok === true, text: typeof res?.text === "string" ? res.text.slice(0, 4000) : "No answer." });
+  });
+  setWorkspaceAction(
+    (action, input, botId) =>
+      new Promise((resolve) => {
+        const win = mainWindow();
+        if (!win) return resolve({ ok: false, text: "The app window isn't open." });
+        const id = randomUUID();
+        const timer = setTimeout(() => {
+          actions.delete(id);
+          resolve({ ok: false, text: "The app didn't answer in time." });
+        }, 15_000);
+        actions.set(id, (res) => {
+          clearTimeout(timer);
+          resolve(res);
+        });
+        win.webContents.send("workspace:act", id, action, input, botId);
+      }),
+  );
+
+  /* ---------------------------------------------------------- memory */
+
+  memory.initMemory(dir);
+  const botIdArg = (v: unknown) => {
+    const id = String(v ?? "");
+    if (!/^[\w-]{1,80}$/.test(id)) throw new Error("bad agent id");
+    return id;
+  };
+  ipcMain.handle("memory:info", (_event, botId: string) => memory.info(botIdArg(botId)));
+  ipcMain.handle("memory:set", (_event, botId: string, content: string) => memory.setCore(botIdArg(botId), String(content ?? "").slice(0, 100_000)));
+  ipcMain.handle("memory:undo", (_event, botId: string, versionId: string) => memory.undo(botIdArg(botId), String(versionId ?? "")));
+  // what agents learned: lessons and playbooks, plus the team's shared ones
+  const kindArg = (v: unknown) => (v === "playbook" ? "playbook" : "lesson") as "lesson" | "playbook";
+  ipcMain.handle("learning:view", (_event, botId: string) => learning.view(botIdArg(botId)));
+  ipcMain.handle("learning:add", (_event, botId: string, input: { lessons?: { text?: string; tags?: string[] }[]; playbook?: { name?: string; when?: string; steps?: string } | null; source?: string }) => {
+    const id = botIdArg(botId);
+    const source = String(input?.source ?? "finished work").slice(0, 80);
+    let saved = 0;
+    for (const l of (Array.isArray(input?.lessons) ? input.lessons : []).slice(0, 3)) {
+      try {
+        learning.addLesson(id, String(l?.text ?? ""), Array.isArray(l?.tags) ? l.tags.map(String) : [], source);
+        saved++;
+      } catch {
+        /* too short: skip */
+      }
+    }
+    if (input?.playbook) {
+      try {
+        learning.savePlaybook(id, { name: String(input.playbook.name ?? ""), when: String(input.playbook.when ?? ""), steps: String(input.playbook.steps ?? "") }, source);
+        saved++;
+      } catch {
+        /* incomplete: skip */
+      }
+    }
+    return saved;
+  });
+  ipcMain.handle("learning:remove", (_event, botId: string, kind: string, id: string) => {
+    const owner = String(botId) === learning.TEAM ? learning.TEAM : botIdArg(botId);
+    return learning.remove(owner, kindArg(kind), String(id ?? ""));
+  });
+  ipcMain.handle("learning:edit", (_event, botId: string, id: string, patch: { name?: string; when?: string; steps?: string }) =>
+    learning.editPlaybook(botIdArg(botId), String(id ?? ""), { name: patch?.name, when: patch?.when, steps: patch?.steps }),
+  );
+  ipcMain.handle("learning:share", (_event, botId: string, kind: string, id: string, on: boolean) => learning.share(botIdArg(botId), kindArg(kind), String(id ?? ""), on === true));
+
+  // recall_past_work: the page searches its threads, tasks and routine runs
+  const recalls = new Map<string, (text: string) => void>();
+  ipcMain.on("recall:answer", (_event, id: string, text: string) => {
+    const done = recalls.get(String(id));
+    if (!done) return;
+    recalls.delete(String(id));
+    done(typeof text === "string" ? text.slice(0, 30_000) : "Nothing found.");
+  });
+  setRecall(
+    (botId, threadId, query) =>
+      new Promise((resolve) => {
+        const win = mainWindow();
+        if (!win) return resolve("The app window isn't open, so past work can't be searched.");
+        const id = randomUUID();
+        const timer = setTimeout(() => {
+          recalls.delete(id);
+          resolve("The search took too long.");
+        }, 10_000);
+        recalls.set(id, (text) => {
+          clearTimeout(timer);
+          resolve(text);
+        });
+        win.webContents.send("recall:search", id, botId, threadId, query);
+      }),
+  );
+
+  ipcMain.handle("memory:open", (_event, botId: string) => {
+    deps.openPath(memory.ensureDir(botIdArg(botId)));
+  });
+
+  /* ------------------------------------------------------------ voice */
+
+  initVoice({ secret: (value, url) => value.replace(/vault:([A-Za-z0-9_-]+)/g, (_m, id: string) => deps.secretFor(id, url)) });
+  ipcMain.handle("voice:transcribe", (_event, connection, audio: string, mime: string, lang: string) =>
+    transcribe(connection, String(audio ?? ""), String(mime ?? ""), String(lang ?? "")),
+  );
+
+  /* --------------------------------------------- bot api and webhooks */
+
+  // the page answers: an agent replies to an API message, an automation runs for a hook
+  const pageCalls = new Map<string, (res: { ok: boolean; text: string }) => void>();
+  ipcMain.on("botapi:answer", (_event, id: string, res: { ok?: boolean; text?: string }) => {
+    const done = pageCalls.get(String(id));
+    if (!done) return;
+    pageCalls.delete(String(id));
+    done({ ok: res?.ok === true, text: typeof res?.text === "string" ? res.text.slice(0, 100_000) : "" });
+  });
+  const askPage = (channel: string, args: unknown[], timeoutMs: number) =>
+    new Promise<{ ok: boolean; text: string }>((resolve) => {
+      const win = mainWindow();
+      if (!win) return resolve({ ok: false, text: "Clowder's window isn't open." });
+      const id = randomUUID();
+      const timer = setTimeout(() => {
+        pageCalls.delete(id);
+        resolve({ ok: false, text: "Timed out." });
+      }, timeoutMs);
+      pageCalls.set(id, (r) => {
+        clearTimeout(timer);
+        resolve(r);
+      });
+      win.webContents.send(channel, id, ...args);
+    });
+  initBotApi({
+    dir,
+    ask: async (botId, text) => {
+      const r = await askPage("botapi:ask", [botId, text], 180_000);
+      if (!r.ok) throw new Error(r.text || "The agent couldn't answer.");
+      return r.text;
+    },
+    hook: async (automationId, payload) => (await askPage("botapi:hook", [automationId, payload], 15_000)).ok,
+    audit: (summary) => record({ kind: "policy", decidedBy: "system", summary }),
+    log: deps.log,
+    publicPort: worker ? Number(process.env.PORT) || 8080 : undefined,
+    onShare: (shared) => devices.putKv("botapi", shared),
+  });
+  ipcMain.handle("botapi:status", () => apiStatus());
+  ipcMain.handle("botapi:enable", (_event, on: boolean, port?: number) => setApiEnabled(on === true, port === undefined || port === null ? undefined : Number(port)));
+  ipcMain.handle("botapi:new-key", (_event, botId: string) => newKey(String(botId)));
+  ipcMain.handle("botapi:revoke-key", (_event, botId: string) => revokeKey(String(botId)));
+  ipcMain.handle("botapi:new-hook", (_event, automationId: string) => newHook(String(automationId)));
+  ipcMain.handle("botapi:remove-hooks", (_event, automationId: string) => removeHooksFor(String(automationId)));
+
+  /* --------------------------------------------------- notifications */
+
+  // a system notification; clicking it brings the app back on that thread
+  ipcMain.handle("notify:show", (_event, n: { title?: string; body?: string; threadId?: string; silent?: boolean }) => {
+    if (!Notification.isSupported()) return false;
+    const note = new Notification({
+      title: String(n?.title ?? "Clowder").slice(0, 120),
+      body: String(n?.body ?? "").slice(0, 300),
+      silent: n?.silent !== false,
+    });
+    note.on("click", () => {
+      const win = mainWindow();
+      if (!win) return;
+      if (win.isMinimized()) win.restore();
+      win.show();
+      win.focus();
+      if (n?.threadId) win.webContents.send("notify:open", String(n.threadId));
+    });
+    note.show();
+    return true;
+  });
+
+  /* ------------------------------------------------------------- state */
+
+  ipcMain.on("state:load", (event) => {
+    event.returnValue = loadSnapshot();
+  });
+  ipcMain.on("state:save", (_event, snapshot: unknown) => {
+    if (snapshot && typeof snapshot === "object") saveSnapshot(snapshot as Record<string, unknown>);
+  });
+  ipcMain.on("state:flush", (event, snapshot: unknown) => {
+    if (snapshot && typeof snapshot === "object") saveSnapshot(snapshot as Record<string, unknown>);
+    flushSnapshot();
+    event.returnValue = true;
+  });
+
+  /* -------------------------------------------------------------- runs */
+
+  // Runs outlive the page: a reload reattaches (host:attach) instead of
+  // cancelling, and events go to every window so whichever one is open
+  // keeps the reply current.
+  initEngine(dir, (e: HostEvent) => broadcast("host:event", e));
+
+  ipcMain.handle("host:run", (_event, req: RunRequest) => startRun(req, deps.files));
+  ipcMain.handle("host:attach", () => attachRuns());
+  ipcMain.handle("host:ack", (_event, runId: string) => ackRun(String(runId)));
+  ipcMain.handle("host:cancel", (_event, runId: string) => cancelRun(String(runId)));
+  ipcMain.handle("host:approve", (_event, approvalId: string, ok: boolean) => resolveApproval(String(approvalId), ok === true));
+  ipcMain.handle("host:runs", () => activeRuns());
+  ipcMain.handle("host:complete", (_event, req) => complete(req));
+
+  /* -------------------------------------------------------- permissions */
+
+  ipcMain.handle("perm:list", () => listRules());
+  ipcMain.handle("perm:set", (_event, agentId: string, tool: string, decision: Decision | null) => {
+    if (decision !== null && !DECISIONS.has(decision)) throw new Error("invalid decision");
+    return setRule(String(agentId).slice(0, 80), String(tool).slice(0, 120), decision);
+  });
+
+  /* -------------------------------------------------------------- audit */
+
+  ipcMain.handle("audit:list", (_event, limit?: number) => recentEvents(Math.min(Math.max(Number(limit) || 200, 1), 500)));
+  ipcMain.handle("audit:verify", () => verifyChain());
+  ipcMain.handle("audit:path", () => auditPath());
+
+  /* ----------------------------------------------------------- database */
+
+  ipcMain.handle("db:status", () => getStatus());
+  ipcMain.handle("db:configure", async (_event, url: string) => {
+    if (typeof url !== "string" || url.length > 2000) throw new Error("That isn't a connection string.");
+    const result = await testUrl(url.trim());
+    writeUrl(url.trim());
+    record({ kind: "db", decidedBy: "user", outcome: "ok", summary: `Database connected: ${result.label} (TLS ${result.tls}, schema v${result.version})` });
+    return syncNow();
+  });
+  ipcMain.handle("db:disconnect", async () => {
+    writeUrl(null);
+    await disconnect();
+    record({ kind: "db", decidedBy: "user", outcome: "ok", summary: "Database disconnected; local copy kept" });
+    return getStatus();
+  });
+  ipcMain.handle("db:sync", () => syncNow());
+  ipcMain.handle("db:confirm-deletes", () => confirmDeletes());
+
+  app.on("before-quit", () => {
+    // end runs as "interrupted" rather than leaving them "unknown"
+    cancelAll();
+    stopAccount();
+    stopAllAcp();
+    stopAllLocal();
+    stopComputer();
+    stopBotApi();
+    devices.stopDevices();
+    void stopSync();
+  });
+
+  return {
+    workerKey,
+    legacyAddress: (id) => {
+      const snap = loadSnapshot() as {
+        connections?: { id: string; baseUrl?: string }[];
+        mcpServers?: { id: string; url?: string }[];
+      } | null;
+      const connection = snap?.connections?.find((c) => c.id === id);
+      if (connection?.baseUrl) return connection.baseUrl;
+      return snap?.mcpServers?.find((m) => m.id === id)?.url ?? null;
+    },
+    audit: (summary) => {
+      record({ kind: "policy", decidedBy: "system", summary });
+    },
+  };
+}
+
+function loadDevice(dir: string): { id: string; name: string } {
+  const file = path.join(dir, "device.json");
+  try {
+    const saved = JSON.parse(fs.readFileSync(file, "utf8")) as { id?: string; name?: string };
+    if (saved.id) return { id: saved.id, name: saved.name ?? os.hostname() };
+  } catch {
+    /* first run */
+  }
+  const device = { id: randomUUID(), name: os.hostname() };
+  try {
+    fs.writeFileSync(file, JSON.stringify(device), "utf8");
+  } catch {
+    /* read-only profile: a fresh id each run is still correct, just noisier */
+  }
+  return device;
+}

@@ -1,0 +1,92 @@
+# Builds the Linux version of Clowder (AppImage for any distribution, .deb for
+# Ubuntu and Debian). Started by scripts/release-linux.mjs for each release; it
+# downloads the result and attaches it to the public release.
+name: Linux build
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to build (must match package.json)"
+        required: true
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install
+        run: npm ci --no-audit --no-fund
+
+      - name: Version matches
+        run: test "$(node -p "require('./package.json').version")" = "${{ inputs.version }}"
+
+      - name: Typecheck and build
+        run: |
+          npx tsc -p tsconfig.json --noEmit
+          npx vite build
+          node scripts/build-host.mjs
+
+      - name: Package
+        run: npx electron-builder --linux AppImage deb --x64 --publish never -c.directories.output=out
+
+      - name: Smoke test the .deb (install it, start it, check its window loads)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ./out/Clowder-*.deb
+          export TOMBOT_USER_DATA="$RUNNER_TEMP/smoke-deb"
+          mkdir -p "$TOMBOT_USER_DATA"
+          xvfb-run -a /opt/Clowder/clowder > "$RUNNER_TEMP/deb.out" 2>&1 &
+          for i in $(seq 1 45); do
+            grep -q "loadFile: done" "$TOMBOT_USER_DATA/startup.log" 2>/dev/null && break
+            sleep 2
+          done
+          # check the log as it was while the app ran: stopping it shuts the
+          # window down, which logs render-process-gone on its own
+          sleep 3
+          cp "$TOMBOT_USER_DATA/startup.log" "$RUNNER_TEMP/deb-startup.log" || true
+          pkill -f /opt/Clowder/clowder || true
+          echo "--- startup.log"; cat "$RUNNER_TEMP/deb-startup.log" || true
+          echo "--- output"; tail -40 "$RUNNER_TEMP/deb.out" || true
+          grep -q "loadFile: done" "$RUNNER_TEMP/deb-startup.log"
+          ! grep -q "render-process-gone" "$RUNNER_TEMP/deb-startup.log"
+
+      - name: Smoke test the AppImage (start it, check its window loads)
+        id: appimage
+        continue-on-error: true
+        run: |
+          echo "userns restriction: $(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || echo n/a)"
+          IMG=$(ls out/Clowder-*.AppImage | head -1)
+          chmod +x "$IMG"
+          export TOMBOT_USER_DATA="$RUNNER_TEMP/smoke-appimage"
+          export APPIMAGE_EXTRACT_AND_RUN=1
+          mkdir -p "$TOMBOT_USER_DATA"
+          xvfb-run -a "$IMG" > "$RUNNER_TEMP/appimage.out" 2>&1 &
+          for i in $(seq 1 45); do
+            grep -q "loadFile: done" "$TOMBOT_USER_DATA/startup.log" 2>/dev/null && break
+            sleep 2
+          done
+          pkill -f "Clowder-.*AppImage" || true; pkill -f "squashfs-root" || true
+          echo "--- startup.log"; cat "$TOMBOT_USER_DATA/startup.log" || true
+          echo "--- output"; tail -40 "$RUNNER_TEMP/appimage.out" || true
+          grep -q "loadFile: done" "$TOMBOT_USER_DATA/startup.log"
+
+      - name: AppImage result
+        run: echo "AppImage smoke test ${{ steps.appimage.outcome }}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: clowder-linux-${{ inputs.version }}
+          path: |
+            out/*.AppImage
+            out/*.deb
+            out/latest-linux.yml
+          if-no-files-found: error
+          retention-days: 7

@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" width="512" height="512" role="img" aria-label="Dark cat icon, idle state" style="display:block;overflow:visible">
+<title>Idle — animated dark cat icon</title>
+<style>
+.ci-idle-aura{transform-origin:64px 65px}
+.ci-idle-head{transform-origin:64px 65px}
+.ci-idle-eyes{transform-origin:64px 65px}
+
+.ci-idle-aura{animation:ci-idle-aura 4.2s ease-in-out infinite}
+@keyframes ci-idle-aura{0%,100%{opacity:.44;transform:scale(1)}50%{opacity:.74;transform:scale(1.075)}}
+.ci-idle-head{animation:ci-idle-float 4.2s ease-in-out infinite}
+@keyframes ci-idle-float{0%,100%{transform:translateY(-1.6px)}50%{transform:translateY(1.8px)}}
+.ci-idle-eyes{animation:ci-idle-blink 5s linear infinite}
+@keyframes ci-idle-blink{0%,89%,100%{transform:scaleY(1)}90.5%,92.5%{transform:scaleY(.1)}93.5%{transform:scaleY(1)}95%,97%{transform:scaleY(.08)}98.5%{transform:scaleY(1)}}
+@media (prefers-reduced-motion: reduce){
+  .ci-idle-aura,.ci-idle-head,.ci-idle-eyes,.ci-idle-ring,.ci-idle-ping,.ci-idle-badge,.ci-idle-spark,
+  .ci-idle-orb,.ci-idle-eq rect,.ci-idle-zz,.ci-idle-arc1,.ci-idle-arc2,.ci-idle-dash,.ci-idle-rim,.ci-idle-hue{
+    animation:none !important}
+}</style>
+<defs>
+  <radialGradient id="ci-idle-body" cx="34%" cy="26%" r="82%">
+    <stop offset="0" stop-color="#222530"/><stop offset=".52" stop-color="#0d0e14"/><stop offset="1" stop-color="#050508"/>
+  </radialGradient>
+  <linearGradient id="ci-idle-glow" x1="0" y1="0" x2="1" y2="1">
+    <stop offset="0" stop-color="#38bdf8"/><stop offset=".5" stop-color="#6366f1"/><stop offset="1" stop-color="#a855f7"/>
+  </linearGradient>
+  <linearGradient id="ci-idle-sheen" x1=".18" y1="0" x2=".62" y2="1">
+    <stop offset="0" stop-color="#ffffff" stop-opacity=".13"/>
+    <stop offset=".42" stop-color="#ffffff" stop-opacity=".03"/>
+    <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+  </linearGradient>
+  <filter id="ci-idle-auraBlur" x="-60%" y="-60%" width="220%" height="220%">
+    <feGaussianBlur stdDeviation="6.5"/>
+  </filter>
+  <filter id="ci-idle-neon" x="-70%" y="-70%" width="240%" height="240%">
+    <feGaussianBlur stdDeviation="2" result="b"/>
+    <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+  </filter>
+  <filter id="ci-idle-shadow" x="-40%" y="-40%" width="180%" height="190%">
+    <feDropShadow dx="0" dy="3.6" stdDeviation="3.2" flood-color="#000000" flood-opacity=".62"/>
+  </filter>
+</defs>
+
+<g class="ci-idle-aura" filter="url(#ci-idle-auraBlur)" opacity=".46">
+  <path d="M54 46 C62 40,69 30,74 27 C77 25,80 27,81 31 C84 40,92 45,94 52 C96 63,81 84,69 90 C59 95,45 83,38 73 C31 63,25 57,24 53 C23 49,26 47,32 47 C40 47,48 48,54 46 Z" fill="url(#ci-idle-glow)" transform="translate(64 65) scale(1.13) translate(-64 -65)"/>
+</g>
+
+
+<g class="ci-idle-head">
+  <g filter="url(#ci-idle-shadow)"><path d="M54 46 C62 40,69 30,74 27 C77 25,80 27,81 31 C84 40,92 45,94 52 C96 63,81 84,69 90 C59 95,45 83,38 73 C31 63,25 57,24 53 C23 49,26 47,32 47 C40 47,48 48,54 46 Z" fill="url(#ci-idle-body)"/></g>
+  <path d="M54 46 C62 40,69 30,74 27 C77 25,80 27,81 31 C84 40,92 45,94 52 C96 63,81 84,69 90 C59 95,45 83,38 73 C31 63,25 57,24 53 C23 49,26 47,32 47 C40 47,48 48,54 46 Z" fill="url(#ci-idle-sheen)"/>
+  <path d="M54 46 C62 40,69 30,74 27 C77 25,80 27,81 31 C84 40,92 45,94 52 C96 63,81 84,69 90 C59 95,45 83,38 73 C31 63,25 57,24 53 C23 49,26 47,32 47 C40 47,48 48,54 46 Z" fill="none" stroke="url(#ci-idle-glow)" stroke-width="3.4" stroke-linejoin="round" opacity=".3" filter="url(#ci-idle-neon)"/>
+  <path d="M54 46 C62 40,69 30,74 27 C77 25,80 27,81 31 C84 40,92 45,94 52 C96 63,81 84,69 90 C59 95,45 83,38 73 C31 63,25 57,24 53 C23 49,26 47,32 47 C40 47,48 48,54 46 Z" fill="none" stroke="url(#ci-idle-glow)" stroke-width="1.7" stroke-linejoin="round" opacity=".95" filter="url(#ci-idle-neon)"/>
+  <g transform="rotate(-20 64 65)"><g class="ci-idle-eyes">
+        <circle cx="53" cy="65" r="5.1" fill="#38bdf8" opacity=".32" filter="url(#ci-idle-neon)"/>
+        <circle cx="75" cy="65" r="5.1" fill="#38bdf8" opacity=".32" filter="url(#ci-idle-neon)"/>
+        <circle cx="53" cy="65" r="3.6" fill="#f2fbff" filter="url(#ci-idle-neon)"/>
+        <circle cx="75" cy="65" r="3.6" fill="#f2fbff" filter="url(#ci-idle-neon)"/>
+        <circle cx="52" cy="63.9" r="1.05" fill="#fff"/>
+        <circle cx="74" cy="63.9" r="1.05" fill="#fff"/></g></g>
+</g>
+
+</svg>

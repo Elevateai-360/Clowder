@@ -1,0 +1,508 @@
+/** The cat-icon expression a bot wears while it works. */
+export type AvatarState =
+  | "idle"
+  | "working"
+  | "thinking"
+  | "review"
+  | "complete"
+  | "error"
+  | "queued";
+
+/** Where an agent's computer work happens (Screen tab → "Where it works"). */
+export type Workplace = "auto" | "cloud" | "private" | "pc" | "browser" | "off";
+
+/** How hard the model thinks. Maps to Claude's `output_config.effort`. */
+export type ThinkingLevel = "auto" | "low" | "medium" | "high" | "xhigh" | "max";
+
+export interface Bot {
+  id: string;
+  name: string;
+  /** avatar gradient stops, also used to tint the cat icon */
+  from: string;
+  to: string;
+  /** one-line sidebar preview */
+  subtitle: string;
+  unread?: boolean;
+  pinned?: boolean;
+  hidden?: boolean;
+  /** the Chief of Staff routes work to the other agents */
+  chief?: boolean;
+  /** "connectionId::modelId" — see lib/providers.ts */
+  modelId: string;
+  thinking: ThinkingLevel;
+  /** short job title shown to teammates, e.g. "Research analyst" */
+  role: string;
+  /** standing instructions; becomes part of the system prompt */
+  instructions: string;
+  /** ids of skills this agent can use */
+  skills: string[];
+  workplace: Workplace;
+  computerLabel: string;
+  /** tool groups switched off for this agent: "web", "files", or an MCP server id */
+  disabledTools?: string[];
+  /**
+   * What answers for this agent. Absent: the model in modelId. "acp": an
+   * external CLI agent (Claude Code, Codex, Gemini CLI, OpenCode, Hermes…)
+   * started with `command`, speaking the Agent Client Protocol.
+   */
+  engine?: { kind: "acp"; preset: string; command: string };
+  /** monthly spend cap in US dollars for this agent; warns at 80%, stops at 100% */
+  budget?: number;
+  /** a paused agent starts no new replies, routines or tasks until resumed */
+  paused?: boolean;
+  /** keeps notes between conversations in MEMORY.md (default on) */
+  memory?: boolean;
+  /** a nightly pass files new facts and tidies the notes (default on) */
+  memoryUpkeep?: boolean;
+  /** when the last upkeep ran */
+  lastUpkeep?: number;
+  /** model refs tried in order when this agent's model is at its limit or down */
+  backupModels?: string[];
+  /** the thread results go to ("main thread") */
+  mainThreadId?: string;
+  /** another AI checks each finished answer against the request before it counts */
+  checkBeforeDone?: boolean;
+  /** "/name" shortcuts typed in its chat; {input} is whatever follows the name */
+  commands?: SlashCommand[];
+  /** its own browser session (separate logins) instead of the shared one */
+  ownBrowser?: boolean;
+  /** its own working folder (shown here; the desktop app keeps the real choice) */
+  workingFolder?: string;
+  /** system voice name for read-aloud and call mode ("" = default) */
+  voice?: string;
+  /** read each new reply aloud */
+  speakReplies?: boolean;
+  /** learns lessons and playbooks from finished work (default on, needs memory) */
+  learning?: boolean;
+}
+
+/** Something you asked an agent for again and again: make it an automation, a /command or a playbook? */
+export interface RepeatSuggestion {
+  id: string;
+  botId: string;
+  /** the most recent way you asked */
+  sample: string;
+  /** identifies the group so it isn't suggested twice */
+  key: string;
+  count: number;
+  days: number;
+  /** where it was last asked (for "Save as playbook") */
+  threadId: string;
+  at: number;
+  dismissed?: boolean;
+}
+
+/** A change to an agent's profile, kept so it can be undone. */
+export interface ProfileChange {
+  at: number;
+  summary: string;
+  /** the fields as they were before the change */
+  before: Partial<Bot>;
+}
+
+export interface SlashCommand {
+  name: string;
+  description?: string;
+  prompt: string;
+}
+
+/** One tool call shown on a reply, running or finished. */
+export interface ToolActivity {
+  id: string;
+  name: string;
+  /** short human summary, e.g. the URL or file path */
+  detail?: string;
+  status: "running" | "done" | "error" | "denied";
+  /** set for write_file so the Files tab can list what changed */
+  path?: string;
+  /** the start of what the tool answered (up to 600 characters), for tracing a wrong step */
+  result?: string;
+}
+
+export type MessageBody =
+  | { kind: "text"; text: string }
+  | { kind: "tools"; tools: string[] }
+  | {
+      kind: "question";
+      title: string;
+      prompt: string;
+      hint?: string;
+      options: { key: string; label: string }[];
+    }
+  | {
+      /** one agent asking another; the answer lands back on this card */
+      kind: "handoff";
+      fromBotId: string;
+      toBotId: string;
+      question: string;
+      /** the thread on the teammate's side where the exchange happened */
+      targetThreadId: string;
+      status: "asking" | "answered" | "failed";
+      answer?: string;
+      /** asks made in the same turn share a batch; their replies come back together */
+      batchId?: string;
+      /** delegation depth the replies are handled at */
+      depth?: number;
+    }
+  | {
+      kind: "error";
+      text: string;
+      detail?: string;
+      /** set when the agent refused because it's paused: the card offers to resume it */
+      pausedBotId?: string;
+    }
+  | {
+      /** an agent wants to do something that needs the user's OK */
+      kind: "approval";
+      botId: string;
+      action: string;
+      summary: string;
+      preview?: string;
+      status: "pending" | "approved" | "denied";
+    }
+  | { kind: "suggestions"; items: { id: string; label: string; icon: string }[] };
+
+export interface Message {
+  id: string;
+  author: "bot" | "user" | "system";
+  /** set when the author is an agent other than the thread owner */
+  botId?: string;
+  body: MessageBody;
+  /** ms since epoch; drives grouping and the time separator */
+  at: number;
+  /** true while tokens are still arriving */
+  streaming?: boolean;
+  /** "connectionId::modelId" that wrote this reply */
+  model?: string;
+  /** tools the agent used while writing this reply */
+  tools?: ToolActivity[];
+  /** estimated cost of this reply in US dollars */
+  cost?: number;
+  /** the host run that wrote this reply; set to done once its outcome is applied */
+  runId?: string;
+  runDone?: boolean;
+  /** check before done: passed, fixed after a check, or still flagged */
+  checked?: "passed" | "fixed" | "flagged";
+  checkNote?: string;
+  /** short replies the user might send next, shown under the latest answer */
+  suggestions?: string[];
+}
+
+/** A message waiting for the agent to finish its current reply. */
+export interface QueuedItem {
+  id: string;
+  text: string;
+  at: number;
+  /** user: typed by you; notice: teammates' replies or a @tell, delivered as that teammate */
+  kind: "user" | "notice";
+  fromBotId?: string;
+  /** delegation depth the turn runs at (0 = may delegate) */
+  depth: number;
+}
+
+export interface Thread {
+  id: string;
+  botId: string;
+  /** set for sub-threads */
+  parentId?: string;
+  /** the message in the parent this sub-thread was branched from */
+  branchFromMessageId?: string;
+  /** set when another agent (or "user" via @mention) opened this thread */
+  origin?: { botId: string; threadId: string };
+  title: string;
+  messages: Message[];
+  at: number;
+  status: "active" | "finished";
+  collapsed?: boolean;
+  /** messages waiting their turn, in order */
+  queue?: QueuedItem[];
+  /** Stop pauses the queue until you resume it */
+  queuePaused?: boolean;
+  /** set while this thread still owes an answer to the hand-off card that opened it */
+  originCardId?: string;
+  /** answers with no tools and no delegation (the Bot API thread) */
+  toolsOff?: boolean;
+  /** started on the cloud desktop */
+  cloud?: boolean;
+}
+
+/* ------------------------------------------------------------ providers */
+
+export type ProviderKind =
+  | "anthropic"
+  | "openai"
+  | "gemini"
+  | "openrouter"
+  | "groq"
+  | "mistral"
+  | "deepseek"
+  | "xai"
+  | "together"
+  | "ollama"
+  | "lmstudio"
+  | "custom"
+  | "demo";
+
+export interface ModelEntry {
+  id: string;
+  label: string;
+}
+
+/** A provider the user connected with an API key (or a local server). */
+export interface ProviderConnection {
+  id: string;
+  kind: ProviderKind;
+  name: string;
+  baseUrl: string;
+  models: ModelEntry[];
+  enabled: boolean;
+  /** a key is stored in the vault under this connection's id */
+  hasKey: boolean;
+  /** e.g. "sk-ant-…9f2c" — never the key itself */
+  keyPreview?: string;
+  createdAt: number;
+  lastTest?: { ok: boolean; at: number; message: string };
+}
+
+export interface UsageRecord {
+  connectionId: string;
+  model: string;
+  botId: string;
+  at: number;
+  /** uncached input tokens (incl. cache writes) */
+  input: number;
+  output: number;
+  /** input tokens served from the prompt cache, billed at ~10% */
+  cacheRead?: number;
+}
+
+/* ------------------------------------------------------------ the rest */
+
+export type ScheduleKind = "once" | "interval" | "hourly" | "daily" | "weekdays" | "weekly";
+
+export interface Schedule {
+  kind: ScheduleKind;
+  /** "HH:MM", local time; ignored for hourly */
+  time: string;
+  /** 0 = Sunday; weekly only */
+  day?: number;
+  /** ms since epoch: nothing runs before this; "once" runs exactly then */
+  start?: number;
+  /** interval only: minutes between runs */
+  everyMinutes?: number;
+}
+
+/** Where a routine or task runs: whichever device is awake (default), only a desktop, or only the cloud desktop. */
+export type RunOn = "any" | "pc" | "cloud";
+
+export interface Automation {
+  id: string;
+  name: string;
+  /** the agent that runs it */
+  botId: string;
+  /** what the agent is asked each time */
+  prompt: string;
+  schedule: Schedule;
+  enabled: boolean;
+  nextRun: number;
+  lastRun?: number;
+  lastThreadId?: string;
+  /** task: one reply per run; goal: keeps going until the agent says it's done */
+  type?: "task" | "goal";
+  /** where the result lands besides the run's own log thread */
+  postTo?: "run" | "main";
+  /** a run is stopped after this much work (minutes); default 180 */
+  maxMinutes?: number;
+  /** text files sent along with the instructions each run */
+  attachments?: { name: string; text: string }[];
+  /** how the last run went, for the status line */
+  lastOutcome?: { ok: boolean; summary: string; limited?: string };
+  /** the goal this routine serves */
+  goalId?: string;
+  /** what starts a run: its schedule (default), or another app calling its webhook */
+  trigger?: "schedule" | "webhook";
+  /** when its agent last learned from a run of it */
+  lastLearned?: number;
+  /** which device runs it */
+  runOn?: RunOn;
+}
+
+/* ---------------------------------------------------------------- tasks */
+
+export type TaskStatus = "todo" | "in_progress" | "blocked" | "in_review" | "done" | "cancelled";
+
+/** One piece of owned work: an agent (or you) is accountable for getting it to done. */
+export interface Task {
+  /** which device works on it */
+  runOn?: RunOn;
+  id: string;
+  /** short reference shown everywhere, e.g. "CLW-12" */
+  key: string;
+  title: string;
+  /** what "done" means; the owner is held to it and the reviewer checks it */
+  description: string;
+  /** a bot id, or "user" */
+  ownerId: string;
+  status: TaskStatus;
+  parentId?: string;
+  /** tasks that must be done before this one can start */
+  blockedBy: string[];
+  goalId?: string;
+  /** an agent that checks the work before it counts as done */
+  reviewerId?: string;
+  /** you approve before it counts as done */
+  approver?: boolean;
+  /** who the review is waiting on while in_review */
+  reviewStage?: "agent" | "you";
+  reviewRounds?: number;
+  /** what the owner says is in the way, when blocked */
+  blocker?: string;
+  /** the owner's working thread, and the reviewer's */
+  threadId?: string;
+  reviewThreadId?: string;
+  createdAt: number;
+  updatedAt: number;
+  createdBy: string;
+  activity: TaskEvent[];
+}
+
+export interface TaskEvent {
+  at: number;
+  /** a bot id, "user" or "system" */
+  by: string;
+  text: string;
+  /** comments wake the owner; status lines don't */
+  kind?: "comment" | "status";
+}
+
+export interface Goal {
+  id: string;
+  title: string;
+  description?: string;
+  createdAt: number;
+  status: "active" | "done";
+}
+
+export interface AppIntegration {
+  id: string;
+  name: string;
+  category: string;
+  description: string;
+  connected: boolean;
+  glyph: string;
+  tint: string;
+  suggested?: boolean;
+}
+
+export interface McpServer {
+  id: string;
+  name: string;
+  url: string;
+  enabled: boolean;
+  /** a bearer token is stored in the vault under this server's id */
+  hasToken?: boolean;
+  /** tool names from the last successful check */
+  tools?: string[];
+  lastTest?: { ok: boolean; at: number; message: string };
+  /** main process only: headers attached to every request (e.g. Composio's key) */
+  extraHeaders?: Record<string, string>;
+  /** "http" (default): a remote Streamable HTTP endpoint at url. "stdio": a local program. */
+  transport?: "http" | "stdio";
+  /** stdio: the program and its arguments; it runs only after a native confirmation */
+  command?: string;
+  args?: string[];
+  /** stdio: environment variable names whose values are stored encrypted in the main process */
+  envNames?: string[];
+  /** where it came from, for the list */
+  source?: "custom" | "catalog" | "registry" | "import";
+}
+
+export interface Skill {
+  id: string;
+  name: string;
+  emoji: string;
+  description: string;
+  /** injected into the system prompt of every agent the skill is given to */
+  instructions: string;
+}
+
+export interface NotifyPrefs {
+  /** a system notification when an agent finishes or needs you, while you're elsewhere */
+  desktop: boolean;
+  /** a short sound with it */
+  sounds: boolean;
+  /** also when a routine finishes a scheduled run */
+  routines: boolean;
+}
+
+/** One entry in the notifications feed. */
+export interface Notice {
+  id: string;
+  at: number;
+  title: string;
+  body: string;
+  threadId?: string;
+  kind: "reply" | "needs-you" | "routine" | "error";
+  read?: boolean;
+}
+
+export interface Features {
+  /** every agent sees a digest of its teammates' recent work */
+  sharedContext: boolean;
+  /** agents may ask each other with @ask(Name): … */
+  delegation: boolean;
+  /** sub-threads inherit their parent thread as context */
+  subThreadContext: boolean;
+  /** the Browser tab may load pages */
+  browser: boolean;
+  /** agents may search and read the web */
+  webTools: boolean;
+  /** agents may list, read and write files in the working folder */
+  fileTools: boolean;
+  /** writing a file waits for the user's OK */
+  confirmWrites: boolean;
+}
+
+export type Theme = "dark" | "light" | "system";
+
+export interface Price {
+  /** US dollars per million tokens */
+  input: number;
+  output: number;
+}
+
+export interface Prefs {
+  /** the welcome flow has been finished or skipped */
+  onboarded?: boolean;
+  accent: string;
+  reduceMotion: boolean;
+  advanced: boolean;
+  displayName: string;
+  sidebarColor: string | null;
+  sidebarImage: string | null;
+  showChief: boolean;
+  features: Features;
+  /** token budgets per connection, used by the usage meters */
+  budgets: Record<string, { fiveHour?: number; weekly?: number }>;
+  workingFolder: string | null;
+  defaultModel: string;
+  /** shares already added on this computer (Share agent), so one is never added twice */
+  importedShares?: string[];
+  theme: Theme;
+  /** price overrides per model id, $/MTok */
+  prices: Record<string, Price>;
+  /** monthly spend cap per connection in US dollars; requests stop once reached */
+  spendLimits: Record<string, number>;
+  /** stop the computer sleeping while automations are on (desktop only) */
+  keepAwake?: boolean;
+  /** facts about the user every agent reads */
+  aboutMe?: string;
+  /** rules every agent follows; an agent's own instructions win */
+  rulesForAll?: string;
+  notify?: NotifyPrefs;
+  /** a message sent while an agent works: queue it (default) or steer the running turn */
+  whileBusy?: "queue" | "steer";
+  /** suggest what you might say next after each reply */
+  suggestReplies?: boolean;
+  automationView?: "list" | "calendar";
+}

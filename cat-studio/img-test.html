@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Exported SVGs inside &lt;img&gt;</title>
+    <style>
+      body {
+        margin: 0;
+        padding: 24px;
+        background: #08090d;
+        color: #e8ecf6;
+        font-family: "Geist Variable", system-ui, sans-serif;
+      }
+      p {
+        margin: 0 0 18px;
+        max-width: 70ch;
+        color: #8b93aa;
+        font-size: 12.5px;
+      }
+      .row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 18px;
+      }
+      figure {
+        margin: 0;
+        text-align: center;
+      }
+      img {
+        display: block;
+        width: 96px;
+        height: 96px;
+        background: #06070a;
+        border: 1px solid #1b1f2c;
+        border-radius: 14px;
+      }
+      figcaption {
+        margin-top: 6px;
+        font-size: 10.5px;
+        color: #7f87a0;
+      }
+    </style>
+  </head>
+  <body>
+    <p>
+      Every icon below is an <code>&lt;img src="svg/cat-state-*.svg"&gt;</code> — no inline
+      markup, no page CSS. If they move, the exported files are self-contained.
+    </p>
+    <div class="row" id="row"></div>
+    <script>
+      const ids = [
+        "idle", "working", "review", "complete", "error", "thinking",
+        "streaming", "sleeping", "syncing", "queued", "paused", "offline",
+      ];
+      const row = document.getElementById("row");
+      for (const id of ids) {
+        const fig = document.createElement("figure");
+        const img = document.createElement("img");
+        img.src = `svg/cat-state-${id}.svg`;
+        img.alt = id;
+        img.width = 96;
+        img.height = 96;
+        const cap = document.createElement("figcaption");
+        cap.textContent = id;
+        fig.append(img, cap);
+        row.append(fig);
+      }
+      window.__imgState = () => [...document.querySelectorAll("img")].map((i) => i.naturalWidth);
+    </script>
+  </body>
+</html>

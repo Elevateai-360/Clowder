@@ -1,0 +1,146 @@
+{
+  "name": "tombot",
+  "productName": "Clowder",
+  "private": true,
+  "version": "0.15.0",
+  "description": "Clowder — a desktop team of AI agents",
+  "author": "Clowder",
+  "type": "module",
+  "main": "electron/main.cjs",
+  "scripts": {
+    "dev": "vite --port 5211 --strictPort",
+    "build": "tsc -b && vite build && node scripts/build-host.mjs",
+    "build:host": "node scripts/build-host.mjs",
+    "preview": "vite preview --port 5212 --strictPort",
+    "desktop": "node scripts/build-host.mjs && node scripts/desktop.mjs",
+    "desktop:capture": "node scripts/build-host.mjs && node scripts/desktop.mjs --capture=.ref/shots/desktop-app.png",
+    "package:win": "npm run build && electron-builder --win zip --publish never",
+    "package:win:installer": "npm run build && electron-builder --win nsis --publish never",
+    "package:win:portable": "npm run build && electron-builder --win portable --publish never",
+    "release": "node scripts/release.mjs",
+    "release:dry": "node scripts/release.mjs --dry",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "release:mac": "node scripts/release-mac.mjs",
+    "release:linux": "node scripts/release-linux.mjs"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.13.0",
+    "@fontsource-variable/geist": "^5.2.5",
+    "@fontsource-variable/geist-mono": "^5.2.5",
+    "@supabase/supabase-js": "2.119.0",
+    "alasql": "^4.23.3",
+    "electron-updater": "^6.8.11",
+    "lucide-react": "^0.539.0",
+    "pg": "^8.23.1",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.1.11",
+    "@types/pg": "^8.23.1",
+    "@types/react": "^19.1.8",
+    "@types/react-dom": "^19.1.6",
+    "@vitejs/plugin-react": "^4.7.0",
+    "electron": "^38.8.6",
+    "electron-builder": "^26.0.12",
+    "tailwindcss": "^4.1.11",
+    "typescript": "^5.9.2",
+    "vite": "^7.0.5"
+  },
+  "build": {
+    "appId": "com.tombot.app",
+    "productName": "Clowder",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "electron/**/*",
+      "package.json"
+    ],
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "Barry-Anil",
+        "repo": "tombot",
+        "releaseType": "draft"
+      }
+    ],
+    "win": {
+      "target": [
+        "nsis",
+        "portable"
+      ],
+      "artifactName": "Clowder-${version}-${arch}.${ext}",
+      "icon": "build/icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "artifactName": "Clowder-Setup-${version}.${ext}",
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico",
+      "shortcutName": "Clowder"
+    },
+    "portable": {
+      "unpackDirName": false
+    },
+    "mac": {
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        }
+      ],
+      "category": "public.app-category.productivity",
+      "icon": "build/icon.png",
+      "hardenedRuntime": false,
+      "gatekeeperAssess": false,
+      "artifactName": "Clowder-${version}-${arch}.${ext}",
+      "entitlements": "build/entitlements.mac.plist",
+      "entitlementsInherit": "build/entitlements.mac.plist",
+      "extendInfo": {
+        "NSMicrophoneUsageDescription": "Clowder uses the microphone for voice notes and call mode."
+      }
+    },
+    "dmg": {
+      "artifactName": "Clowder-${version}-${arch}.${ext}",
+      "title": "Clowder ${version}"
+    },
+    "linux": {
+      "target": [
+        {
+          "target": "AppImage",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "deb",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "category": "Office",
+      "icon": "build/icon.png",
+      "executableName": "clowder",
+      "synopsis": "A desktop team of AI agents",
+      "description": "Clowder: a desktop team of AI agents that chat, run automations and work on tasks for you.",
+      "maintainer": "Barry-Anil <Barry-Anil@users.noreply.github.com>",
+      "artifactName": "Clowder-${version}-${arch}.${ext}"
+    },
+    "deb": {
+      "packageName": "clowder",
+      "artifactName": "Clowder-${version}-${arch}.${ext}"
+    },
+    "appImage": {
+      "artifactName": "Clowder-${version}-${arch}.${ext}"
+    }
+  },
+  "homepage": "https://github.com/Barry-Anil/tombot"
+}

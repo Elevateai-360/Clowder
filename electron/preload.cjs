@@ -1,0 +1,282 @@
+const { contextBridge, ipcRenderer } = require("electron");
+
+// Sandboxed preloads expose a reduced `process`; never let a missing field take
+// the whole bridge down, or the window would lose its own caption buttons.
+let platform = null;
+try {
+  const argv = Array.isArray(process && process.argv) ? process.argv : [];
+  const arg = argv.find(
+    (a) =>
+      typeof a === "string" &&
+      a.startsWith("--tombot-platform="),
+  );
+  platform = arg ? arg.split("=")[1] : (process?.platform ?? null);
+} catch {
+  platform = null;
+}
+
+let worker = false;
+try {
+  worker = (Array.isArray(process && process.argv) ? process.argv : []).includes("--clowder-worker=1");
+} catch {
+  worker = false;
+}
+
+try {
+  contextBridge.exposeInMainWorld("desktop", {
+    platform,
+    // a cloud desktop: the same app running headless
+    worker,
+    device: {
+      self: () => ipcRenderer.invoke("device:self"),
+      list: () => ipcRenderer.invoke("device:list"),
+      claim: (job, ttl) => ipcRenderer.invoke("device:claim", job, ttl),
+      release: (job) => ipcRenderer.invoke("device:release", job),
+      desktopOnline: () => ipcRenderer.invoke("device:desktop-online"),
+      set: (id, patch) => ipcRenderer.invoke("device:set", id, patch),
+      remove: (id) => ipcRenderer.invoke("device:remove", id),
+    },
+    cloud: {
+      saveKit: (files) => ipcRenderer.invoke("cloud:save-kit", files),
+    },
+    minimize: () => ipcRenderer.invoke("window:minimize"),
+    toggleMaximize: () => ipcRenderer.invoke("window:toggle-maximize"),
+    close: () => ipcRenderer.invoke("window:close"),
+    isMaximized: () => ipcRenderer.invoke("window:is-maximized"),
+    onMaximizeChange: (cb) => {
+      const handler = (_event, value) => cb(value);
+      ipcRenderer.on("window:maximized", handler);
+      return () => ipcRenderer.removeListener("window:maximized", handler);
+    },
+    net: {
+      start: (id, req) => ipcRenderer.invoke("net:start", id, req),
+      abort: (id) => ipcRenderer.invoke("net:abort", id),
+      onChunk: (cb) => {
+        const handler = (_event, id, chunk) => cb(id, chunk);
+        ipcRenderer.on("net:chunk", handler);
+        return () => ipcRenderer.removeListener("net:chunk", handler);
+      },
+      onEnd: (cb) => {
+        const handler = (_event, id) => cb(id);
+        ipcRenderer.on("net:end", handler);
+        return () => ipcRenderer.removeListener("net:end", handler);
+      },
+      onError: (cb) => {
+        const handler = (_event, id, message) => cb(id, message);
+        ipcRenderer.on("net:error", handler);
+        return () => ipcRenderer.removeListener("net:error", handler);
+      },
+    },
+    // write-only from the page's point of view: keys can be stored and
+    // removed, never read back
+    vault: {
+      set: (id, key, forUrl) => ipcRenderer.invoke("vault:set", id, key, forUrl),
+      remove: (id) => ipcRenderer.invoke("vault:remove", id),
+      list: () => ipcRenderer.invoke("vault:list"),
+      status: () => ipcRenderer.invoke("vault:status"),
+    },
+    pickFolder: () => ipcRenderer.invoke("dialog:pick-folder"),
+    // the agents' built-in browser: a real page main draws over the Browser tab
+    browser: {
+      state: (key) => ipcRenderer.invoke("browser:state", key),
+      navigate: (url, key) => ipcRenderer.invoke("browser:navigate", url, key),
+      go: (action, key) => ipcRenderer.invoke("browser:go", action, key),
+      control: (on, key) => ipcRenderer.invoke("browser:control", on === true, key),
+      bounds: (rect, key) => ipcRenderer.send("browser:bounds", rect, key),
+      onState: (fn) => {
+        const listener = (_event, state) => fn(state);
+        ipcRenderer.on("browser:state", listener);
+        return () => ipcRenderer.removeListener("browser:state", listener);
+      },
+    },
+    // each agent's MEMORY.md and its versions
+    memory: {
+      info: (botId) => ipcRenderer.invoke("memory:info", botId),
+      set: (botId, content) => ipcRenderer.invoke("memory:set", botId, content),
+      undo: (botId, versionId) => ipcRenderer.invoke("memory:undo", botId, versionId),
+      open: (botId) => ipcRenderer.invoke("memory:open", botId),
+    },
+    learning: {
+      view: (botId) => ipcRenderer.invoke("learning:view", botId),
+      add: (botId, input) => ipcRenderer.invoke("learning:add", botId, input),
+      remove: (botId, kind, id) => ipcRenderer.invoke("learning:remove", botId, kind, id),
+      edit: (botId, id, patch) => ipcRenderer.invoke("learning:edit", botId, id, patch),
+      share: (botId, kind, id, on) => ipcRenderer.invoke("learning:share", botId, kind, id, on === true),
+    },
+    recall: {
+      onSearch: (fn) => {
+        const listener = (_event, id, botId, threadId, query) => fn(String(id), String(botId), String(threadId), String(query));
+        ipcRenderer.on("recall:search", listener);
+        return () => ipcRenderer.removeListener("recall:search", listener);
+      },
+      answer: (id, text) => ipcRenderer.send("recall:answer", id, String(text ?? "")),
+    },
+    voice: {
+      transcribe: (connection, audio, mime, lang) => ipcRenderer.invoke("voice:transcribe", connection, audio, mime, lang),
+    },
+    // the local Bot API / webhook server, and the page's side of its requests
+    botApi: {
+      status: () => ipcRenderer.invoke("botapi:status"),
+      enable: (on, port) => ipcRenderer.invoke("botapi:enable", on === true, port),
+      newKey: (botId) => ipcRenderer.invoke("botapi:new-key", botId),
+      revokeKey: (botId) => ipcRenderer.invoke("botapi:revoke-key", botId),
+      newHook: (automationId) => ipcRenderer.invoke("botapi:new-hook", automationId),
+      removeHooks: (automationId) => ipcRenderer.invoke("botapi:remove-hooks", automationId),
+      onAsk: (fn) => {
+        const listener = (_event, id, botId, text) => fn(String(id), String(botId), String(text));
+        ipcRenderer.on("botapi:ask", listener);
+        return () => ipcRenderer.removeListener("botapi:ask", listener);
+      },
+      onHook: (fn) => {
+        const listener = (_event, id, automationId, payload) => fn(String(id), String(automationId), String(payload));
+        ipcRenderer.on("botapi:hook", listener);
+        return () => ipcRenderer.removeListener("botapi:hook", listener);
+      },
+      answer: (id, res) => ipcRenderer.send("botapi:answer", id, { ok: !!(res && res.ok), text: String((res && res.text) || "") }),
+    },
+    notify: {
+      show: (n) => ipcRenderer.invoke("notify:show", n),
+      onOpen: (fn) => {
+        const listener = (_event, threadId) => fn(String(threadId));
+        ipcRenderer.on("notify:open", listener);
+        return () => ipcRenderer.removeListener("notify:open", listener);
+      },
+    },
+    // the Chief's approved changes to agents, automations and tasks, carried out by this page
+    workspace: {
+      onAction: (fn) => {
+        const listener = (_event, id, action, input, botId) => fn(String(id), String(action), input && typeof input === "object" ? input : {}, String(botId));
+        ipcRenderer.on("workspace:act", listener);
+        return () => ipcRenderer.removeListener("workspace:act", listener);
+      },
+      answer: (id, res) => ipcRenderer.send("workspace:answer", id, { ok: !!(res && res.ok), text: String((res && res.text) || "") }),
+    },
+    // agents' read-only queries over workspace data, answered by this page
+    data: {
+      onQuery: (fn) => {
+        const listener = (_event, id, sql) => fn(String(id), String(sql));
+        ipcRenderer.on("data:query", listener);
+        return () => ipcRenderer.removeListener("data:query", listener);
+      },
+      answer: (id, text) => ipcRenderer.send("data:answer", id, String(text)),
+    },
+    power: {
+      keepAwake: (on) => ipcRenderer.invoke("power:keep-awake", on === true),
+    },
+    updates: {
+      state: () => ipcRenderer.invoke("updates:state"),
+      check: () => ipcRenderer.invoke("updates:check"),
+      download: () => ipcRenderer.invoke("updates:download"),
+      install: () => ipcRenderer.invoke("updates:install"),
+      onStatus: (cb) => {
+        const handler = (_event, state) => cb(state);
+        ipcRenderer.on("updates:status", handler);
+        return () => ipcRenderer.removeListener("updates:status", handler);
+      },
+    },
+    files: {
+      root: (botId) => ipcRenderer.invoke("fs:root", botId),
+      list: (rel, botId) => ipcRenderer.invoke("fs:list", rel, botId),
+      read: (rel, botId) => ipcRenderer.invoke("fs:read", rel, botId),
+      pickFor: (botId) => ipcRenderer.invoke("dialog:pick-folder-for", botId),
+      clearFor: (botId) => ipcRenderer.invoke("folder:clear-for", botId),
+    },
+    // local-first state: the main process keeps the cache and syncs it
+    state: {
+      load: () => ipcRenderer.sendSync("state:load"),
+      save: (snapshot) => ipcRenderer.send("state:save", snapshot),
+      flush: (snapshot) => ipcRenderer.sendSync("state:flush", snapshot),
+      onRemote: (cb) => {
+        const handler = (_event, changes) => cb(changes);
+        ipcRenderer.on("state:remote", handler);
+        return () => ipcRenderer.removeListener("state:remote", handler);
+      },
+    },
+    // the agent host: model calls and tools run in the main process
+    host: {
+      run: (req) => ipcRenderer.invoke("host:run", req),
+      attach: () => ipcRenderer.invoke("host:attach"),
+      ack: (runId) => ipcRenderer.invoke("host:ack", runId),
+      cancel: (runId) => ipcRenderer.invoke("host:cancel", runId),
+      approve: (approvalId, ok) => ipcRenderer.invoke("host:approve", approvalId, ok),
+      runs: () => ipcRenderer.invoke("host:runs"),
+      complete: (req) => ipcRenderer.invoke("host:complete", req),
+      toolSizes: () => ipcRenderer.invoke("host:tool-sizes"),
+      onEvent: (cb) => {
+        const handler = (_event, e) => cb(e);
+        ipcRenderer.on("host:event", handler);
+        return () => ipcRenderer.removeListener("host:event", handler);
+      },
+    },
+    // the Clowder account (Google sign-in); the session token stays in the main process
+    account: {
+      status: () => ipcRenderer.invoke("account:status"),
+      signIn: () => ipcRenderer.invoke("account:sign-in"),
+      cancel: () => ipcRenderer.invoke("account:cancel"),
+      signOut: () => ipcRenderer.invoke("account:sign-out"),
+      onChange: (cb) => {
+        const handler = (_event, s) => cb(s);
+        ipcRenderer.on("account:changed", handler);
+        return () => ipcRenderer.removeListener("account:changed", handler);
+      },
+    },
+    // Share agent: packing, upload and the share list run in the main process
+    share: {
+      preview: (payload, parts) => ipcRenderer.invoke("share:preview", payload, parts),
+      send: (payload, parts, email) => ipcRenderer.invoke("share:send", payload, parts, email),
+      listSent: () => ipcRenderer.invoke("share:list-sent"),
+      revoke: (id) => ipcRenderer.invoke("share:revoke", id),
+      listReceived: () => ipcRenderer.invoke("share:list-received"),
+      open: (id) => ipcRenderer.invoke("share:open", id),
+      respond: (id, answer) => ipcRenderer.invoke("share:respond", id, answer),
+      writeLocal: (id, botId) => ipcRenderer.invoke("share:write-local", id, botId),
+    },
+    // app connections through Composio; the key never comes back to the page
+    apps: {
+      status: () => ipcRenderer.invoke("apps:status"),
+      refresh: () => ipcRenderer.invoke("apps:refresh"),
+      setKey: (key) => ipcRenderer.invoke("apps:set-key", key),
+      removeKey: () => ipcRenderer.invoke("apps:remove-key"),
+      connect: (appId) => ipcRenderer.invoke("apps:connect", appId),
+      cancel: (appId) => ipcRenderer.invoke("apps:cancel", appId),
+      disconnect: (appId) => ipcRenderer.invoke("apps:disconnect", appId),
+      onStatus: (cb) => {
+        const handler = (_event, s) => cb(s);
+        ipcRenderer.on("apps:status", handler);
+        return () => ipcRenderer.removeListener("apps:status", handler);
+      },
+    },
+    // MCP plugins that run locally; commands are confirmed natively, secrets stay in main
+    mcp: {
+      add: (payload) => ipcRenderer.invoke("mcp:add", payload),
+      test: (server) => ipcRenderer.invoke("mcp:test", server),
+      remove: (serverId) => ipcRenderer.invoke("mcp:remove", serverId),
+      registry: (query) => ipcRenderer.invoke("mcp:registry", query),
+      importScan: () => ipcRenderer.invoke("mcp:import-scan"),
+    },
+    permissions: {
+      list: () => ipcRenderer.invoke("perm:list"),
+      set: (agentId, tool, decision) => ipcRenderer.invoke("perm:set", agentId, tool, decision),
+    },
+    audit: {
+      list: (limit) => ipcRenderer.invoke("audit:list", limit),
+      verify: () => ipcRenderer.invoke("audit:verify"),
+      path: () => ipcRenderer.invoke("audit:path"),
+    },
+    db: {
+      status: () => ipcRenderer.invoke("db:status"),
+      configure: (url) => ipcRenderer.invoke("db:configure", url),
+      disconnect: () => ipcRenderer.invoke("db:disconnect"),
+      sync: () => ipcRenderer.invoke("db:sync"),
+      confirmDeletes: () => ipcRenderer.invoke("db:confirm-deletes"),
+      onStatus: (cb) => {
+        const handler = (_event, s) => cb(s);
+        ipcRenderer.on("db:status", handler);
+        return () => ipcRenderer.removeListener("db:status", handler);
+      },
+    },
+    openPath: (target) => ipcRenderer.invoke("shell:open-path", target),
+  });
+} catch (error) {
+  console.error("desktop bridge unavailable", error);
+}
