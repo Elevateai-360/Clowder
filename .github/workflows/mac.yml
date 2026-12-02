@@ -21,7 +21,8 @@ on:
 
 jobs:
   mac:
-    runs-on: macos-latest
+    # a pinned Apple Silicon image: the macos-latest pool was too busy to start (0.16.0)
+    runs-on: macos-15
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
