@@ -223,6 +223,23 @@ function Section({ id }: { id: string }) {
 
 /* ---------------------------------------------------------------- sections */
 
+/**
+ * A sidebar picture from any image file: scaled down to what the 300 × 220 strip
+ * can show (crisp on high-DPI screens) and saved as a small JPEG, so big photos
+ * work and the setting stays light enough to sync.
+ */
+async function sidebarPicture(file: File): Promise<string> {
+  if (!file.type.startsWith("image/") || file.size > 40_000_000) throw new Error("not a usable image");
+  const bitmap = await createImageBitmap(file);
+  const scale = Math.min(1, 900 / bitmap.width, 660 / bitmap.height);
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+  canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+  canvas.getContext("2d")!.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  bitmap.close();
+  return canvas.toDataURL("image/jpeg", 0.85);
+}
+
 function Overview() {
   const prefs = useApp((s) => s.prefs);
   const connections = useApp((s) => s.connections);
@@ -285,14 +302,15 @@ function Overview() {
               hidden
               onChange={(e) => {
                 const file = e.target.files?.[0];
+                // let the same file be picked again later (the input only reports a change)
+                e.target.value = "";
                 if (!file) return;
-                if (file.size > 1_500_000) {
-                  toast("Pick an image under 1.5 MB");
-                  return;
-                }
-                const reader = new FileReader();
-                reader.onload = () => setPrefs({ sidebarImage: String(reader.result) });
-                reader.readAsDataURL(file);
+                void sidebarPicture(file)
+                  .then((url) => {
+                    setPrefs({ sidebarImage: url });
+                    toast("Sidebar picture set");
+                  })
+                  .catch(() => toast("That file couldn't be used as a picture. Try a PNG or JPG."));
               }}
             />
           </div>

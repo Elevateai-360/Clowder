@@ -71,7 +71,8 @@ async function ssh(user: string, host: string, script: string, timeoutSec: numbe
     "-o", "BatchMode=yes",
     "-o", "ConnectTimeout=15",
     "-o", "StrictHostKeyChecking=yes",
-    "-o", `UserKnownHostsFile=${knownHosts}`,
+    // quoted, with forward slashes: ssh splits an option's value at spaces ("C:\Users\ANIL B\…")
+    "-o", `UserKnownHostsFile="${knownHosts.replace(/\\/g, "/")}"`,
     "-o", "LogLevel=ERROR",
     "-l", user,
     peer.dnsName,

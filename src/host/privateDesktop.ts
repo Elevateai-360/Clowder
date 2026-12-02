@@ -385,8 +385,32 @@ export async function click(x: number, y: number, button: "left" | "right" | "mi
   return `${what} at ${Math.round(x)}, ${Math.round(y)}.`;
 }
 
+/**
+ * Type text, line by line. Ubuntu's xdotool sends a newline as "Linefeed", which
+ * editors like Mousepad ignore, so lines ran together: each line is typed on its
+ * own and a real Return goes between them. Lines travel as arguments (no shell),
+ * in batches that stay well under Windows' command-line limit.
+ */
+const TYPE_LINES = 'first="$1"; shift; for l in "$@"; do [ "$first" = 1 ] || xdotool key Return; first=0; [ -z "$l" ] || xdotool type --delay 8 -- "$l"; done';
+
 export async function typeText(t: string): Promise<string> {
-  await onScreen(["xdotool", "type", "--delay", "8", "--file", "-"], t, 30_000 + t.length * 20);
+  const lines = t.replace(/\r\n?/g, "\n").split("\n");
+  let batch: string[] = [];
+  let size = 0;
+  let first = true;
+  const flush = async () => {
+    if (!batch.length) return;
+    await onScreen(["bash", "-c", TYPE_LINES, "type-lines", first ? "1" : "0", ...batch], undefined, 30_000 + size * 20);
+    first = false;
+    batch = [];
+    size = 0;
+  };
+  for (const line of lines) {
+    if (size + line.length > 6000) await flush();
+    batch.push(line);
+    size += line.length + 1;
+  }
+  await flush();
   return `Typed ${t.length} character${t.length === 1 ? "" : "s"}.`;
 }
 
