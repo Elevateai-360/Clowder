@@ -14,6 +14,9 @@ AI providers you connect, and agents you explicitly share with a teammate.
 
 ---
 
+**New to the code?** Start with the [developer docs](docs/README.md): architecture,
+flow diagrams, a code map and where each feature lives.
+
 ## Contents
 
 - [Features](#features)
