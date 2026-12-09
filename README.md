@@ -376,3 +376,7 @@ Import & export can back it up and restore it.
   sent to. Make sure you're signed in with that account, then click away from the
   Clowder window and back to check again.
 - **Something else.** Check `startup.log` in the data folder.
+
+## License
+
+Clowder is open source under the [MIT License](LICENSE).

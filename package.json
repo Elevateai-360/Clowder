@@ -5,6 +5,7 @@
   "version": "0.19.0",
   "description": "Clowder — a desktop team of AI agents",
   "author": "Clowder",
+  "license": "MIT",
   "type": "module",
   "main": "electron/main.cjs",
   "scripts": {
