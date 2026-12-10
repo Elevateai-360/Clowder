@@ -15,7 +15,8 @@ const ANTHROPIC: [RegExp, Price][] = [
   [/claude-haiku-4/, { input: 1, output: 5 }],
 ];
 
-const FREE_KINDS = new Set(["ollama", "lmstudio", "demo"]);
+// local models, the demo, and the user's ChatGPT plan (paid by their subscription, not per token)
+const FREE_KINDS = new Set(["ollama", "lmstudio", "demo", "chatgpt"]);
 
 /** The price for a model, or null when nobody has told us. */
 export function priceFor(

@@ -19,7 +19,8 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { streamChat, ProviderError } from "../lib/llm";
-import { protocolFor } from "../lib/providers";
+import { protocolFor, usesResponses } from "../lib/providers";
+import { ensureFresh } from "./chatgpt";
 import type { ToolOutcome } from "../lib/tools";
 import type { ToolActivity } from "../types";
 import { runAcp } from "./acp";
@@ -333,6 +334,7 @@ export interface CompleteRequest {
 export async function complete(req: CompleteRequest): Promise<{ text: string; input: number; output: number }> {
   if (!req || typeof req.prompt !== "string" || !req.connection || typeof req.modelId !== "string") throw new Error("invalid request");
   if (protocolFor(req.connection.kind) === "demo") throw new Error("The demo provider runs in the page.");
+  if (usesResponses(req.connection.kind)) await ensureFresh();
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 90_000);
   const started = Date.now();
@@ -416,6 +418,8 @@ export async function startRun(incoming: RunRequest, files: FileApi): Promise<Ru
           set: { client: [], serverWeb: false },
           tools: [] as HostTool[],
         }));
+        // a ChatGPT plan's access token lasts an hour: renew it first if it's nearly out
+        if (usesResponses(req.connection.kind)) await ensureFresh();
         const guarded = tools.map((t) => guard(t, run));
         // a server-side tool can't pause for a question mid-request, so only an
         // explicit "allow" turns Claude's own web search on

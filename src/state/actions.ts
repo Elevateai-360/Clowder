@@ -1279,6 +1279,18 @@ export async function runRoutine(automationId: string, opts: { manual?: boolean;
   if (!routine || runningRoutines.has(routine.id)) return;
   const bot = botById(s, routine.botId) ?? s.bots.find((b) => b.chief) ?? s.bots[0];
   if (!bot) return;
+  // a ChatGPT plan is only used while nobody's watching if the user said so (OpenAI's terms)
+  const plan = resolveModel(bot.modelId, s.connections).connection;
+  if (!opts.manual && plan.kind === "chatgpt" && !plan.background) {
+    const summary = "Needs your OK to use your ChatGPT plan while you're away";
+    setState((st) => ({
+      automations: st.automations.map((a) =>
+        a.id === routine.id ? { ...a, lastRun: Date.now(), nextRun: nextRunAfter(a.schedule, Date.now()), lastOutcome: { ok: false, summary } } : a,
+      ),
+    }));
+    notify("routine", "⏱ " + routine.name, `${summary}. Turn it on in AI providers → ChatGPT plan, or press Run now.`);
+    return;
+  }
   runningRoutines.add(routine.id);
   const now = Date.now();
   const threadId = newThread(bot.id, { title: `⏱ ${routine.name}`, open: false });
@@ -1648,6 +1660,8 @@ export function updateConnection(id: string, patch: Partial<ProviderConnection>)
 
 export async function removeConnection(id: string): Promise<void> {
   await removeKey(id).catch(() => undefined);
+  // removing the ChatGPT plan also ends the sign-in at OpenAI
+  if (getState().connections.find((c) => c.id === id)?.kind === "chatgpt") await window.desktop?.chatgpt?.signOut().catch(() => undefined);
   setState((s) => ({
     connections: s.connections.filter((c) => c.id !== id),
     bots: s.bots.map((b) => (splitModelRef(b.modelId).connectionId === id ? { ...b, modelId: DEMO_MODEL } : b)),

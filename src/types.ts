@@ -251,6 +251,8 @@ export type ProviderKind =
   | "ollama"
   | "lmstudio"
   | "custom"
+  /** the user's own ChatGPT plan, through Sign in with ChatGPT (no API key) */
+  | "chatgpt"
   | "demo";
 
 export interface ModelEntry {
@@ -272,6 +274,8 @@ export interface ProviderConnection {
   keyPreview?: string;
   createdAt: number;
   lastTest?: { ok: boolean; at: number; message: string };
+  /** ChatGPT plan only: the user agreed that automations may use the plan while they aren't watching */
+  background?: boolean;
 }
 
 export interface UsageRecord {

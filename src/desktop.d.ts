@@ -15,7 +15,8 @@ import type { LocalWriteResult, OpenedShare, ReceivedShare } from "./host/share"
 import type { OrgoComputer, OrgoSize, OrgoStatus } from "./host/orgo";
 import type { PrivateStatus } from "./host/privateDesktop";
 import type { TailnetPeer, TailscaleStatus } from "./host/tailscale";
-import type { McpServer, ProviderConnection } from "./types";
+import type { McpServer, ModelEntry, ProviderConnection } from "./types";
+import type { ChatGPTStatus } from "./host/chatgpt";
 import type { AppsStatus } from "./host/composio";
 
 export {};
@@ -283,6 +284,14 @@ declare global {
         cancel: () => Promise<void>;
         signOut: () => Promise<AccountStatus>;
         onChange: (fn: (status: AccountStatus) => void) => () => void;
+      };
+      chatgpt?: {
+        status: () => Promise<ChatGPTStatus>;
+        signIn: () => Promise<ChatGPTStatus>;
+        cancel: () => Promise<void>;
+        signOut: () => Promise<ChatGPTStatus & { revoked: boolean }>;
+        models: () => Promise<ModelEntry[]>;
+        onChange: (fn: (status: ChatGPTStatus) => void) => () => void;
       };
       memory?: {
         info: (botId: string) => Promise<MemoryInfo>;

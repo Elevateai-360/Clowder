@@ -1,5 +1,10 @@
 import type { ModelEntry, ProviderConnection, ProviderKind } from "../types";
 
+/** Sign in with ChatGPT: plan usage goes through the Responses API at this address. */
+export const CHATGPT_BASE_URL = "https://api.openai.com/v1";
+/** The vault id of the ChatGPT plan's access token (one ChatGPT account per app). */
+export const CHATGPT_VAULT_ID = "chatgpt";
+
 export interface ProviderPreset {
   kind: ProviderKind;
   name: string;
@@ -13,11 +18,26 @@ export interface ProviderPreset {
   glyph: string;
   /** "anthropic" talks the Messages API; everything else is OpenAI-compatible */
   protocol: "anthropic" | "openai";
+  /** connected by signing in to the user's own plan instead of pasting a key */
+  signIn?: boolean;
   /** a starting list; "Fetch models" replaces it with the provider's live list */
   suggested: ModelEntry[];
 }
 
 export const PRESETS: ProviderPreset[] = [
+  {
+    kind: "chatgpt",
+    name: "ChatGPT plan",
+    blurb: "Use the ChatGPT plan you already pay for. No API key.",
+    baseUrl: CHATGPT_BASE_URL,
+    needsKey: false,
+    keyPlaceholder: "not needed",
+    color: "#10a37f",
+    glyph: "◎",
+    protocol: "openai",
+    signIn: true,
+    suggested: [],
+  },
   {
     kind: "anthropic",
     name: "Anthropic",
@@ -193,6 +213,11 @@ export function presetFor(kind: ProviderKind): ProviderPreset | undefined {
   return PRESETS.find((p) => p.kind === kind);
 }
 
+/** ChatGPT plans only answer on the Responses API, not Chat Completions. */
+export function usesResponses(kind: ProviderKind): boolean {
+  return kind === "chatgpt";
+}
+
 export function protocolFor(kind: ProviderKind): "anthropic" | "openai" | "demo" {
   if (kind === "demo") return "demo";
   return presetFor(kind)?.protocol ?? "openai";
@@ -244,6 +269,7 @@ export function prettyModelName(id: string): string {
 
 /** A short label on each provider card, so the choice is easier. */
 export const PROVIDER_TAGS: Partial<Record<ProviderKind, { label: string; tone: "best" | "free" | "cheap" | "local" | "many" }>> = {
+  chatgpt: { label: "No key", tone: "free" },
   anthropic: { label: "Best results", tone: "best" },
   gemini: { label: "Free tier", tone: "free" },
   groq: { label: "Free tier", tone: "free" },
@@ -277,6 +303,12 @@ export const START_HERE: { kind: ProviderKind; title: string; why: string; cavea
 
 /** How to get going with a provider, in three plain steps. */
 export function setupSteps(preset: { name: string; needsKey: boolean; kind: ProviderKind }): string[] {
+  if (preset.kind === "chatgpt")
+    return [
+      "Press Sign in with ChatGPT. Your browser opens on OpenAI's sign-in page.",
+      "Sign in with the account that has your ChatGPT plan and allow Clowder.",
+      "Come back here. Agents now run on your plan and its usage limits; nothing extra is charged.",
+    ];
   if (preset.kind === "ollama")
     return ["Install Ollama from ollama.com and open it.", "Download a model: in a terminal run  ollama pull llama3.2", "Keep Ollama running, then press Test & connect."];
   if (preset.kind === "lmstudio") return ["Install LM Studio and download a model in it.", "Start its local server (Developer tab).", "Press Test & connect."];

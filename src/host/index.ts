@@ -31,6 +31,9 @@ import {
 } from "./composio";
 import { stopAllAcp } from "./acp";
 import { accountClient, accountStatus, accountUser, cancelSignIn, initAccount, signIn, signOut, stopAccount } from "./account";
+import { cancelChatGPT, chatgptStatus, ensureFresh as ensureChatGPTFresh, initChatGPT, signInChatGPT, signOutChatGPT, stopChatGPT } from "./chatgpt";
+import { listModels } from "../lib/llm";
+import { CHATGPT_BASE_URL, CHATGPT_VAULT_ID } from "../lib/providers";
 import * as share from "./share";
 import * as orgo from "./orgo";
 import * as privateDesktop from "./privateDesktop";
@@ -167,6 +170,37 @@ export function registerHost(deps: HostDeps): HostApi {
   ipcMain.handle("device:update-all", () => {
     devices.putKv("update-all", { at: Date.now(), from: device.name });
     return true;
+  });
+
+  /* ------------------------------------------- Sign in with ChatGPT (plan) */
+
+  // the user's own ChatGPT plan, no API key. Tokens stay on this computer, so a
+  // cloud desktop (headless, keys from the environment) can't use one.
+  if (!worker) {
+    initChatGPT({
+      dir,
+      encrypt: deps.encrypt,
+      decrypt: deps.decrypt,
+      setSecret: deps.setSecret,
+      removeSecret: deps.removeSecret,
+      openExternal: deps.openExternal,
+      log: deps.log,
+      onChange: (s) => broadcast("chatgpt:changed", s),
+    });
+  }
+  const noPlanHere = "A ChatGPT plan can only be used in the desktop app on your own computer.";
+  ipcMain.handle("chatgpt:status", () => (worker ? { connected: false, signingIn: false, error: noPlanHere } : chatgptStatus()));
+  ipcMain.handle("chatgpt:sign-in", () => {
+    if (worker) throw new Error(noPlanHere);
+    return signInChatGPT();
+  });
+  ipcMain.handle("chatgpt:cancel", () => cancelChatGPT());
+  ipcMain.handle("chatgpt:sign-out", () => signOutChatGPT());
+  // the plan's models, with a fresh token (the page can't renew it itself)
+  ipcMain.handle("chatgpt:models", async () => {
+    if (worker) throw new Error(noPlanHere);
+    await ensureChatGPTFresh();
+    return listModels({ id: CHATGPT_VAULT_ID, kind: "chatgpt", name: "ChatGPT plan", baseUrl: CHATGPT_BASE_URL, models: [], enabled: true, hasKey: true, createdAt: 0 });
   });
 
   /* ------------------------------------------------- cloud computers (Orgo) */
@@ -744,6 +778,7 @@ export function registerHost(deps: HostDeps): HostApi {
     // end runs as "interrupted" rather than leaving them "unknown"
     cancelAll();
     stopAccount();
+    stopChatGPT();
     stopAllAcp();
     stopAllLocal();
     stopComputer();

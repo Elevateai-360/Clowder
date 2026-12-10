@@ -229,6 +229,19 @@ try {
         return () => ipcRenderer.removeListener("account:changed", handler);
       },
     },
+    // Sign in with ChatGPT: agents run on the user's ChatGPT plan; tokens stay in the main process
+    chatgpt: {
+      status: () => ipcRenderer.invoke("chatgpt:status"),
+      signIn: () => ipcRenderer.invoke("chatgpt:sign-in"),
+      cancel: () => ipcRenderer.invoke("chatgpt:cancel"),
+      signOut: () => ipcRenderer.invoke("chatgpt:sign-out"),
+      models: () => ipcRenderer.invoke("chatgpt:models"),
+      onChange: (cb) => {
+        const handler = (_event, s) => cb(s);
+        ipcRenderer.on("chatgpt:changed", handler);
+        return () => ipcRenderer.removeListener("chatgpt:changed", handler);
+      },
+    },
     // this computer as the always-on home for the agents
     alwaysOn: {
       get: () => ipcRenderer.invoke("alwaysOn:get"),

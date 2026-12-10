@@ -13,6 +13,7 @@ you need to change it.
 | **Message queue and steering** | Composer while an agent is busy | `components/Composer.tsx`, `state/actions.ts` (`enqueue`, `dispatchNext`, `stopThread`) |
 | **Team view** | Profile menu → Team map, sidebar | `components/TeamMap.tsx` |
 | **AI providers and models** | Model menu → Manage AI accounts | `components/ProvidersWindow.tsx`, `ModelPicker.tsx`, `lib/providers.ts`, `lib/llm.ts` |
+| **ChatGPT plan (Sign in with ChatGPT)** | Manage AI accounts → ChatGPT plan | `host/chatgpt.ts` (sign-in, tokens), `lib/llm.ts` (`streamResponses`), `components/ProvidersWindow.tsx` (`ChatGPTConnect`, `ChatGPTAccount`), `state/actions.ts` (`runRoutine` consent check) |
 | **Backup models** | Agent editor | `state/actions.ts` (`runAgent`), `components/AgentExtras.tsx` |
 | **Thinking level** | Agent editor | `lib/llm.ts`, `types.ts` (`ThinkingLevel`) |
 | **External CLI agents** | Agent editor → runs on | `host/acp.ts`, `host/protocol.ts` (`ACP_PRESETS`) |

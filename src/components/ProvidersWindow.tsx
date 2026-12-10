@@ -17,7 +17,8 @@ import {
   X,
 } from "lucide-react";
 import { testConnection } from "../lib/llm";
-import { DEMO_MODEL, PRESETS, PROVIDER_TAGS, START_HERE, modelRef, prettyModelName, presetFor, setupSteps, splitModelRef, type ProviderPreset } from "../lib/providers";
+import { CHATGPT_BASE_URL, DEMO_MODEL, PRESETS, PROVIDER_TAGS, START_HERE, modelRef, prettyModelName, presetFor, setupSteps, splitModelRef, type ProviderPreset } from "../lib/providers";
+import type { ChatGPTStatus } from "../host/chatgpt";
 import { previewKey, removeKey, storeKey, vaultStatus } from "../lib/vault";
 import { addConnection, removeConnection, setPrefs, toast, uid, updateConnection } from "../state/actions";
 import { getState, setState, setUi, useApp } from "../state/store";
@@ -51,7 +52,7 @@ export function ProvidersWindow({ onClose }: { onClose: () => void }) {
   return (
     <Sheet
       title="AI providers"
-      subtitle="Connect Claude or any other model provider with your own API key. Every agent can then use its models."
+      subtitle="Sign in with your ChatGPT plan, or connect Claude or any other provider with your own API key. Every agent can then use its models."
       onClose={onClose}
       width="max-w-[980px]"
     >
@@ -114,7 +115,10 @@ export function ProvidersWindow({ onClose }: { onClose: () => void }) {
 
         <div className="min-w-0 flex-1">
           {view.kind === "catalog" && <Catalog onPick={(preset) => setView({ kind: "configure", preset })} />}
-          {view.kind === "configure" && (
+          {view.kind === "configure" && view.preset.signIn && (
+            <ChatGPTConnect onBack={() => setView({ kind: "catalog" })} onDone={(id) => setView({ kind: "detail", id })} />
+          )}
+          {view.kind === "configure" && !view.preset.signIn && (
             <Configure
               preset={view.preset}
               onBack={() => setView({ kind: "catalog" })}
@@ -206,7 +210,7 @@ function Catalog({ onPick }: { onPick: (preset: ProviderPreset) => void }) {
                 )}
               </span>
               <span className="mt-0.5 block text-[11.5px] leading-4 text-ink-secondary">{preset.blurb}</span>
-              <span className="mt-1.5 block text-[10.5px] text-ink-tertiary">{preset.needsKey ? "API key" : "No key · local"}</span>
+              <span className="mt-1.5 block text-[10.5px] text-ink-tertiary">{preset.signIn ? "Sign in · no key" : preset.needsKey ? "API key" : "No key · local"}</span>
             </span>
           </button>
         ))}
@@ -405,7 +409,7 @@ function Detail({ connection, onRemoved }: { connection: ProviderConnection; onR
 
   const retest = async () => {
     setBusy("test");
-    const result = await testConnection(connection);
+    const result = connection.kind === "chatgpt" ? await testPlan() : await testConnection(connection);
     updateConnection(connection.id, {
       lastTest: { ok: result.ok, at: Date.now(), message: result.message },
       ...(result.ok && result.models?.length ? { models: result.models } : {}),
@@ -454,6 +458,9 @@ function Detail({ connection, onRemoved }: { connection: ProviderConnection; onR
       )}
 
       <div className="mt-4 grid gap-3 lg:grid-cols-2">
+        {connection.kind === "chatgpt" ? (
+          <ChatGPTAccount connection={connection} busy={busy === "test"} onRetest={() => void retest()} />
+        ) : (
         <Card title="Connection">
           <Field label="Base URL" hint={connection.hasKey ? "The key only goes to this address. Pointing it at another site means entering the key again." : undefined}>
             <input
@@ -493,6 +500,7 @@ function Detail({ connection, onRemoved }: { connection: ProviderConnection; onR
             {busy === "test" ? "Testing…" : "Test & refresh models"}
           </button>
         </Card>
+        )}
 
         <Card title="Used by">
           {users.length === 0 ? (
@@ -582,6 +590,261 @@ function Detail({ connection, onRemoved }: { connection: ProviderConnection; onR
         )}
       </div>
     </div>
+  );
+}
+
+/* ------------------------------------------------------------ ChatGPT plan */
+
+const MANAGE_USAGE = "https://chatgpt.com/settings/usage";
+
+/** The plan's models through the main process, which renews the sign-in first. */
+async function testPlan(): Promise<{ ok: boolean; message: string; models?: ModelEntry[] }> {
+  const api = window.desktop?.chatgpt;
+  if (!api) return { ok: false, message: "A ChatGPT plan works in the desktop app only." };
+  try {
+    const models = await api.models();
+    return { ok: true, message: `Using your ChatGPT plan · ${models.length} model${models.length === 1 ? "" : "s"}`, models };
+  } catch (error) {
+    return { ok: false, message: error instanceof Error ? error.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, "") : String(error) };
+  }
+}
+
+function useChatGPTStatus(): ChatGPTStatus | null {
+  const [status, setStatus] = useState<ChatGPTStatus | null>(null);
+  useEffect(() => {
+    const api = window.desktop?.chatgpt;
+    if (!api) return;
+    void api.status().then(setStatus).catch(() => undefined);
+    return api.onChange(setStatus);
+  }, []);
+  return status;
+}
+
+function ChatGPTConnect({ onBack, onDone }: { onBack: () => void; onDone: (id: string) => void }) {
+  const api = window.desktop?.chatgpt;
+  const preset = presetFor("chatgpt")!;
+  const existing = useApp((s) => s.connections.find((c) => c.kind === "chatgpt"));
+  const status = useChatGPTStatus();
+  const [background, setBackground] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState<string | null>(null);
+  const [welcome, setWelcome] = useState<string | null>(null);
+
+  // one ChatGPT account per app: a second "add" shows the one already there
+  useEffect(() => {
+    if (existing && !welcome) onDone(existing.id);
+  }, [existing, welcome, onDone]);
+
+  const finish = async () => {
+    const result = await testPlan();
+    if (!result.ok) {
+      setFailure(result.message);
+      return;
+    }
+    const id = uid("conn");
+    const models = result.models ?? [];
+    // the welcome first, so the "already connected" redirect doesn't skip it
+    setWelcome(id);
+    addConnection({ id, kind: "chatgpt", name: preset.name, baseUrl: CHATGPT_BASE_URL, models, enabled: true, hasKey: true, createdAt: Date.now(), lastTest: { ok: true, at: Date.now(), message: result.message }, background });
+    offerSwitch(id, models);
+  };
+
+  const signIn = async () => {
+    if (!api) return;
+    setBusy(true);
+    setFailure(null);
+    try {
+      const after = await api.signIn();
+      if (after.connected) await finish();
+      else if (after.planDenied) setFailure("You signed in, but Clowder wasn't allowed to use your ChatGPT plan. Try again and allow it, or pick another provider.");
+      else if (after.error) setFailure(after.error);
+    } catch (error) {
+      setFailure(error instanceof Error ? error.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, "") : String(error));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (welcome) {
+    return (
+      <div className="grid min-h-[420px] animate-rise-in place-items-center p-6">
+        <div className="max-w-[420px] animate-pop-in rounded-[14px] bg-card p-5 text-center ring-1 ring-white/[0.06]">
+          <span className="mx-auto grid size-11 place-items-center rounded-[12px] bg-white/[0.05] text-[20px] font-semibold" style={{ color: preset.color }}>
+            {preset.glyph}
+          </span>
+          <h3 className="mt-3 text-[16px] font-medium text-ink">You're using your ChatGPT plan</h3>
+          <p className="mt-1.5 text-[12.5px] leading-5 text-ink-secondary">
+            Agents on these models now run on your ChatGPT plan and share its usage limits with your other apps. Clowder doesn't charge anything for it.
+          </p>
+          <div className="mt-4 flex items-center justify-center gap-2">
+            <a href={MANAGE_USAGE} target="_blank" rel="noreferrer" className="flex h-9 items-center gap-1.5 rounded-[9px] px-3 text-[12.5px] text-ink-secondary hover:bg-white/[0.06] hover:text-ink">
+              Manage usage <ExternalLink size={11} />
+            </a>
+            <button type="button" onClick={() => onDone(welcome)} className="h-9 rounded-[9px] bg-accent px-4 text-[13px] font-medium text-accent-ink transition hover:brightness-110">
+              Got it
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="animate-rise-in p-4">
+      <button type="button" onClick={() => { if (status?.signingIn) void api?.cancel(); onBack(); }} className="mb-3 flex items-center gap-1 text-[12px] text-ink-tertiary hover:text-ink">
+        <ArrowLeft size={13} /> All providers
+      </button>
+      <div className="flex items-center gap-3">
+        <span className="grid size-11 place-items-center rounded-[12px] bg-white/[0.05] text-[20px] font-semibold" style={{ color: preset.color }}>
+          {preset.glyph}
+        </span>
+        <div>
+          <h3 className="text-[16px] font-medium text-ink">Use your ChatGPT plan</h3>
+          <p className="text-[12.5px] text-ink-secondary">{preset.blurb}</p>
+        </div>
+      </div>
+
+      <ol className="mt-4 max-w-[520px] space-y-1.5 rounded-[12px] bg-white/[0.025] p-3 ring-1 ring-white/[0.06]">
+        {setupSteps(preset).map((step, i) => (
+          <li key={step} className="flex gap-2 text-[12px] leading-5 text-ink-secondary">
+            <span className="grid size-5 shrink-0 place-items-center rounded-full bg-white/[0.08] text-[10.5px] text-ink">{i + 1}</span>
+            {step}
+          </li>
+        ))}
+      </ol>
+
+      {!api ? (
+        <p className="mt-5 max-w-[520px] text-[12.5px] text-ink-secondary">A ChatGPT plan works in the Clowder desktop app only, so your sign-in stays on your own computer.</p>
+      ) : (
+        <div className="mt-5 max-w-[520px] space-y-3.5">
+          <BackgroundSwitch checked={background} onChange={setBackground} />
+
+          {failure && (
+            <div className="animate-pop-in rounded-[10px] bg-[#ff6b62]/[0.08] p-3 ring-1 ring-[#ff6b62]/25">
+              <p className="text-[12.5px] font-medium text-[#ffb1ab]">Couldn't use your ChatGPT plan</p>
+              <p className="mt-0.5 break-words text-[12px] text-ink-secondary">{failure}</p>
+            </div>
+          )}
+
+          {status?.signingIn ? (
+            <div className="animate-pop-in space-y-2 rounded-[10px] bg-white/[0.03] p-3 ring-1 ring-white/[0.06]">
+              <p className="flex items-center gap-2 text-[12.5px] text-ink">
+                <Loader2 size={14} className="animate-spin" /> Waiting for you to sign in in your browser…
+              </p>
+              <div className="flex gap-2">
+                {status.link && (
+                  <button type="button" onClick={() => void navigator.clipboard.writeText(status.link!).then(() => toast("Sign-in link copied"))} className="h-8 rounded-[8px] bg-white/[0.06] px-3 text-[12px] text-ink hover:bg-white/[0.1]">
+                    Copy the sign-in link
+                  </button>
+                )}
+                <button type="button" onClick={() => void api.cancel()} className="h-8 rounded-[8px] px-3 text-[12px] text-ink-secondary hover:bg-white/[0.06]">
+                  Cancel
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="flex items-center gap-2 pt-1">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void signIn()}
+                className="flex h-9 items-center gap-2 rounded-[9px] bg-accent px-4 text-[13px] font-medium text-accent-ink transition hover:brightness-110 disabled:bg-white/[0.07] disabled:text-ink-tertiary"
+              >
+                {busy ? <Loader2 size={14} className="animate-spin" /> : <ExternalLink size={14} />}
+                {busy ? "Checking your plan…" : "Sign in with ChatGPT"}
+              </button>
+              <span className="text-[11.5px] text-ink-tertiary">Your sign-in is kept encrypted on this computer and only sent to OpenAI.</span>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function BackgroundSwitch({ checked, onChange }: { checked: boolean; onChange: (v: boolean) => void }) {
+  return (
+    <div className="flex items-start justify-between gap-4 rounded-[10px] bg-white/[0.025] p-3 ring-1 ring-white/[0.06]">
+      <span>
+        <span className="block text-[12.5px] text-ink">Let automations use my plan while I'm away</span>
+        <span className="mt-0.5 block text-[11.5px] leading-4 text-ink-tertiary">
+          Off: scheduled automations and webhooks on this plan wait for you; Run now still works. Chats always work.
+        </span>
+      </span>
+      <Switch label="Let automations use my ChatGPT plan while I'm away" checked={checked} onChange={onChange} />
+    </div>
+  );
+}
+
+function ChatGPTAccount({ connection, busy, onRetest }: { connection: ProviderConnection; busy: boolean; onRetest: () => void }) {
+  const api = window.desktop?.chatgpt;
+  const status = useChatGPTStatus();
+  const [working, setWorking] = useState(false);
+
+  const signIn = async () => {
+    if (!api) return;
+    setWorking(true);
+    try {
+      const after = await api.signIn();
+      if (after.connected) onRetest();
+      else if (after.error || after.planDenied) toast(after.error ?? "Clowder wasn't allowed to use your ChatGPT plan");
+    } finally {
+      setWorking(false);
+    }
+  };
+
+  const signOut = async () => {
+    if (!api) return;
+    setWorking(true);
+    try {
+      const after = await api.signOut();
+      updateConnection(connection.id, { lastTest: { ok: false, at: Date.now(), message: "Signed out of ChatGPT" } });
+      toast(after.revoked ? "Signed out of ChatGPT" : "Signed out here. OpenAI didn't confirm it; you can also remove Clowder in ChatGPT's settings.");
+    } finally {
+      setWorking(false);
+    }
+  };
+
+  return (
+    <Card title="ChatGPT account">
+      {status?.connected ? (
+        <>
+          <p className="text-[12.5px] text-ink">
+            Using your ChatGPT plan{status.email ? <span className="text-ink-tertiary"> · {status.email}</span> : null}
+          </p>
+          <a href={MANAGE_USAGE} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-[12px] text-accent hover:underline">
+            Manage usage <ExternalLink size={10} />
+          </a>
+        </>
+      ) : (
+        <p className="text-[12.5px] text-ink-secondary">
+          {status?.signingIn ? "Waiting for you to sign in in your browser…" : status?.planDenied ? "Signed in, but Clowder isn't allowed to use your plan." : status?.error ?? "Not signed in. Agents on these models can't answer until you sign in."}
+        </p>
+      )}
+      <BackgroundSwitch checked={!!connection.background} onChange={(v) => updateConnection(connection.id, { background: v })} />
+      <div className="flex flex-wrap gap-2">
+        {status?.connected ? (
+          <>
+            <button type="button" onClick={onRetest} disabled={busy} className="flex h-8 items-center gap-2 rounded-[8px] bg-white/[0.06] px-3 text-[12.5px] text-ink transition hover:bg-white/[0.1] disabled:opacity-50">
+              <RefreshCw size={13} className={busy ? "animate-spin" : ""} />
+              {busy ? "Checking…" : "Refresh models"}
+            </button>
+            <button type="button" onClick={() => void signOut()} disabled={working} className="h-8 rounded-[8px] px-3 text-[12.5px] text-ink-secondary transition hover:bg-white/[0.06] hover:text-ink disabled:opacity-50">
+              Sign out
+            </button>
+          </>
+        ) : (
+          <button
+            type="button"
+            onClick={() => (status?.signingIn ? void api?.cancel() : void signIn())}
+            disabled={!api || (working && !status?.signingIn)}
+            className="flex h-8 items-center gap-2 rounded-[8px] bg-accent px-3 text-[12.5px] font-medium text-accent-ink transition hover:brightness-110 disabled:opacity-50"
+          >
+            {status?.signingIn ? "Cancel" : "Sign in with ChatGPT"}
+          </button>
+        )}
+      </div>
+    </Card>
   );
 }
 

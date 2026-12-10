@@ -1,6 +1,6 @@
 import Anthropic from "@anthropic-ai/sdk";
 import type { ModelEntry, ProviderConnection, ThinkingLevel, ToolActivity } from "../types";
-import { prettyModelName, protocolFor } from "./providers";
+import { CHATGPT_VAULT_ID, prettyModelName, protocolFor, usesResponses } from "./providers";
 import { validateInput, type ClientTool, type ToolContext, type ToolSet } from "./tools";
 import { proxyFetch } from "./transport";
 import { placeholder } from "./vault";
@@ -470,6 +470,225 @@ async function streamOpenAI(args: StreamArgs): Promise<StreamResult> {
   return { text, input, output, cacheRead: 0, servedBy };
 }
 
+/* --------------------------------------------- Responses API (ChatGPT plan) */
+
+const MANAGE_USAGE = "https://chatgpt.com/settings/usage";
+
+/** OpenAI's plan error codes, in words people can act on. */
+function planError(status: number, code: string | undefined, detail: string): ProviderError {
+  switch (code) {
+    case "subscription_sharing_usage_limit_exceeded":
+      return new ProviderError(`You've reached your ChatGPT plan's usage limit. See when it resets at ${MANAGE_USAGE}, or switch this agent to another provider.`, detail);
+    case "subscription_sharing_user_not_eligible":
+      return new ProviderError("This ChatGPT account's plan can't be used in other apps. Use another provider for this agent.", detail);
+    case "subscription_sharing_invalid_user":
+      return new ProviderError("Your ChatGPT sign-in is no longer valid. Sign in again in AI providers → ChatGPT plan.", detail);
+    case "subscription_sharing_usage_unavailable":
+    case "subscription_sharing_user_unavailable":
+      return new ProviderError("ChatGPT plan usage is busy right now. Try again in a moment.", detail);
+  }
+  if (status === 401) return new ProviderError("OpenAI didn't accept the ChatGPT sign-in. Sign in again in AI providers → ChatGPT plan.", detail);
+  if (status === 403) return new ProviderError("OpenAI didn't allow this request on your ChatGPT plan (it can depend on your region or plan).", detail);
+  if (status === 503) return new ProviderError("ChatGPT plan usage is unavailable right now. Try again shortly.", detail);
+  return new ProviderError(statusMessage(status, "ChatGPT"), detail);
+}
+
+type ResponsesItem = Record<string, unknown>;
+
+async function streamResponses(args: StreamArgs): Promise<StreamResult> {
+  const { connection } = args;
+  const clientTools = args.tools?.client ?? [];
+  const tools = clientTools.map((t) => ({ type: "function", name: t.name, description: t.description, parameters: t.schema }));
+  // optional parts OpenAI may refuse on a plan (it names them in error.param); dropped on the first refusal
+  const optional: Record<string, unknown> = {
+    ...(args.thinking !== "auto" ? { reasoning: { effort: args.thinking } } : {}),
+    include: ["reasoning.encrypted_content"],
+  };
+  // no system-role items on a plan: the system prompt goes in `instructions`
+  const input: ResponsesItem[] = args.turns.map((t) => ({ type: "message", role: t.role, content: t.content }));
+
+  let text = "";
+  let input_tokens = 0;
+  let output_tokens = 0;
+  let cacheRead = 0;
+  let servedBy: string | undefined;
+  let finished = false;
+
+  for (let step = 0; step < MAX_STEPS; step++) {
+    let res: Response;
+    try {
+      res = await proxyFetch(`${base(connection)}/responses`, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${placeholder(CHATGPT_VAULT_ID)}` },
+        body: JSON.stringify({
+          model: args.modelId,
+          instructions: args.system,
+          input,
+          store: false,
+          stream: true,
+          ...(tools.length ? { tools } : {}),
+          ...optional,
+        }),
+        signal: args.signal,
+      });
+    } catch (error) {
+      if (args.signal.aborted) throw error;
+      throw new ProviderError("Couldn't reach OpenAI.", error instanceof Error ? error.message : String(error));
+    }
+
+    if (!res.ok) {
+      const raw = await res.text().catch(() => "");
+      let err: { code?: string; param?: string; message?: string } = {};
+      try {
+        const json = JSON.parse(raw) as { error?: typeof err; detail?: string };
+        err = json.error ?? { message: json.detail };
+      } catch {
+        /* not JSON */
+      }
+      // a field the plan doesn't support: drop it and ask again (once per field)
+      const field = err.param?.split(".")[0];
+      if (res.status === 400 && field && field in optional) {
+        delete optional[field];
+        step--;
+        continue;
+      }
+      throw planError(res.status, err.code, err.message ?? raw.slice(0, 400));
+    }
+    if (!res.body) throw new ProviderError("OpenAI sent an empty response.");
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    let stepText = "";
+    let completed = false;
+    const outputs: ResponsesItem[] = [];
+
+    const handle = (line: string) => {
+      const trimmed = line.trim();
+      if (!trimmed.startsWith("data:")) return;
+      const data = trimmed.slice(5).trim();
+      if (!data || data === "[DONE]") return;
+      let ev: {
+        type?: string;
+        delta?: string;
+        item?: ResponsesItem;
+        response?: { model?: string; usage?: { input_tokens?: number; output_tokens?: number; input_tokens_details?: { cached_tokens?: number } }; error?: { code?: string; message?: string }; incomplete_details?: { reason?: string } };
+        code?: string;
+        message?: string;
+      };
+      try {
+        ev = JSON.parse(data);
+      } catch {
+        return;
+      }
+      if (ev.type === "response.output_text.delta" && ev.delta) {
+        if (!stepText && text && !text.endsWith("\n")) {
+          text += "\n\n";
+          args.onText("\n\n");
+        }
+        stepText += ev.delta;
+        text += ev.delta;
+        args.onText(ev.delta);
+      } else if (ev.type === "response.output_item.done" && ev.item) {
+        outputs.push(ev.item);
+      } else if (ev.type === "response.completed") {
+        completed = true;
+        if (ev.response?.model) servedBy = ev.response.model;
+        const usage = ev.response?.usage;
+        const cached = usage?.input_tokens_details?.cached_tokens ?? 0;
+        input_tokens += (usage?.input_tokens ?? 0) - cached;
+        cacheRead += cached;
+        output_tokens += usage?.output_tokens ?? 0;
+      } else if (ev.type === "response.failed") {
+        const e = ev.response?.error;
+        throw planError(0, e?.code, e?.message ?? "The reply failed.");
+      } else if (ev.type === "response.incomplete") {
+        throw new ProviderError("ChatGPT stopped before finishing the reply.", ev.response?.incomplete_details?.reason);
+      } else if (ev.type === "error") {
+        throw planError(0, ev.code, ev.message ?? "The reply failed.");
+      }
+    };
+
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split(/\r?\n/);
+      buffer = lines.pop() ?? "";
+      for (const line of lines) handle(line);
+    }
+    if (buffer) handle(buffer);
+    // only a completed response counts; a dropped stream is a failure
+    if (!completed) throw new ProviderError("The connection to ChatGPT dropped mid-reply. Try again.");
+
+    // the whole turn goes back next time (store:false keeps nothing on OpenAI's side);
+    // reasoning only when it came with its encrypted content
+    for (const item of outputs) {
+      if (item.type === "reasoning" && !item.encrypted_content) continue;
+      input.push(item);
+    }
+    const calls = outputs.filter((o) => o.type === "function_call") as { call_id: string; name: string; arguments?: string }[];
+    if (!calls.length) {
+      finished = true;
+      break;
+    }
+
+    const results = await Promise.all(
+      calls.map(async (call) => {
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(call.arguments || "{}");
+        } catch {
+          return { id: call.call_id, text: "Invalid JSON arguments — send them again.", isError: true };
+        }
+        const result = await runClientTool(clientTools, call.call_id, call.name, parsed, args);
+        return { id: call.call_id, ...result };
+      }),
+    );
+    for (const r of results) input.push({ type: "function_call_output", call_id: r.id, output: r.text });
+    // tool outputs carry text only, so screenshots follow in one user message
+    const pictures = results.filter((r) => r.image);
+    if (pictures.length) {
+      input.push({
+        type: "message",
+        role: "user",
+        content: [
+          { type: "input_text", text: pictures.length === 1 ? "The screenshot from that tool call:" : "The screenshots from those tool calls, in order:" },
+          ...pictures.map((r) => ({ type: "input_image", image_url: `data:${r.image!.mediaType};base64,${r.image!.data}` })),
+        ],
+      });
+      pruneImages(input as unknown as { content: unknown }[]);
+    }
+  }
+  if (!finished) text += stepLimitNote(args, text);
+  return { text, input: input_tokens, output: output_tokens, cacheRead, servedBy };
+}
+
+/** The models this ChatGPT account may use (GET /v1/models, `models[].slug`). */
+async function listPlanModels(connection: ProviderConnection): Promise<ModelEntry[]> {
+  let res: Response;
+  try {
+    res = await proxyFetch(`${base(connection)}/models`, { method: "GET", headers: { authorization: `Bearer ${placeholder(CHATGPT_VAULT_ID)}` } });
+  } catch (error) {
+    throw new ProviderError("Couldn't reach OpenAI.", error instanceof Error ? error.message : String(error));
+  }
+  if (!res.ok) {
+    const raw = await res.text().catch(() => "");
+    let code: string | undefined;
+    try {
+      code = (JSON.parse(raw) as { error?: { code?: string } }).error?.code;
+    } catch {
+      /* not JSON */
+    }
+    throw planError(res.status, code, raw.slice(0, 400));
+  }
+  const json = (await res.json()) as { models?: { slug?: string; display_name?: string; visibility?: string }[]; data?: { id: string }[] };
+  const rows = json.models
+    ? json.models.filter((m) => m.slug && (!m.visibility || m.visibility === "list")).map((m) => ({ id: m.slug!, label: m.display_name || prettyModelName(m.slug!) }))
+    : (json.data ?? []).map((m) => ({ id: m.id, label: prettyModelName(m.id) }));
+  return rows;
+}
+
 /* -------------------------------------------------------------------- demo */
 
 async function streamDemo(args: StreamArgs): Promise<StreamResult> {
@@ -494,12 +713,14 @@ export function streamChat(args: StreamArgs): Promise<StreamResult> {
   const protocol = protocolFor(args.connection.kind);
   if (protocol === "demo") return streamDemo(args);
   if (protocol === "anthropic") return streamAnthropic(args);
+  if (usesResponses(args.connection.kind)) return streamResponses(args);
   return streamOpenAI(args);
 }
 
 export async function listModels(connection: ProviderConnection): Promise<ModelEntry[]> {
   const protocol = protocolFor(connection.kind);
   if (protocol === "demo") return connection.models;
+  if (usesResponses(connection.kind)) return listPlanModels(connection);
 
   if (protocol === "anthropic") {
     const client = anthropicClient(connection);
@@ -563,7 +784,7 @@ const IMAGE_GONE = "[An earlier screenshot was removed to save space. Take a new
 
 /**
  * Replace all but the newest KEEP_IMAGES pictures (Anthropic image blocks inside
- * tool results, OpenAI image_url parts) with a short note, in place.
+ * tool results, OpenAI image_url parts, Responses input_image parts) with a short note, in place.
  */
 export function pruneImages(messages: { content: unknown }[]): void {
   const spots: { parent: unknown[]; index: number }[] = [];
@@ -571,7 +792,7 @@ export function pruneImages(messages: { content: unknown }[]): void {
     list.forEach((part, index) => {
       if (!part || typeof part !== "object") return;
       const p = part as { type?: string; content?: unknown };
-      if (p.type === "image" || p.type === "image_url") spots.push({ parent: list, index });
+      if (p.type === "image" || p.type === "image_url" || p.type === "input_image") spots.push({ parent: list, index });
       else if (Array.isArray(p.content)) visit(p.content);
     });
   };
