@@ -112,6 +112,9 @@ if (!dry) {
     // the Linux version: AppImage and .deb, built on GitHub's Linux machines
     const linux = spawnSync("node", ["scripts/release-linux.mjs"], { stdio: "inherit", shell: true });
     if (linux.status !== 0) console.error("\nThe Linux build didn't finish. Run npm run release:linux to try again.");
+    // the source, without private notes, to the public repo
+    const pub = spawnSync("node", ["scripts/publish-public.mjs"], { stdio: "inherit", shell: true });
+    if (pub.status !== 0) console.error("\nThe public repo wasn't updated. Run npm run publish:public to try again.");
   }
 }
 

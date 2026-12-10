@@ -22,7 +22,8 @@
     "release:dry": "node scripts/release.mjs --dry",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "release:mac": "node scripts/release-mac.mjs",
-    "release:linux": "node scripts/release-linux.mjs"
+    "release:linux": "node scripts/release-linux.mjs",
+    "publish:public": "node scripts/publish-public.mjs"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.13.0",
