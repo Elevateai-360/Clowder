@@ -9,7 +9,7 @@ import { startCloudLoop } from "./state/cloud";
 import { WorkerScreen } from "./components/CloudDesktop";
 import { Welcome } from "./components/Welcome";
 import { answerWorkspaceQueries } from "./lib/workspaceData";
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { useMediaQuery } from "./hooks";
 import { AgentEditor } from "./components/AgentEditor";
 import { AppsPanel } from "./components/AppsPanel";
@@ -31,6 +31,9 @@ import { TeamMap } from "./components/TeamMap";
 import { ShareAgent } from "./components/ShareAgent";
 import { startShareWatch } from "./state/sharing";
 import { UpdateModal } from "./components/UpdateModal";
+
+// Excalidraw is large: load the canvas window only when one is opened
+const CanvasWindow = lazy(() => import("./components/CanvasWindow"));
 import { WindowFrameBar } from "./components/WindowFrameBar";
 import {
   closeSheet,
@@ -335,6 +338,12 @@ export default function App() {
       {ui.profileOpen && <ProfileMenu />}
 
       <UpdateModal />
+
+      {ui.canvas && (
+        <Suspense fallback={null}>
+          <CanvasWindow key={ui.canvas.key} botId={ui.canvas.botId} path={ui.canvas.path} mermaid={ui.canvas.mermaid} />
+        </Suspense>
+      )}
 
       {menu && bots.some((b) => b.id === menu.botId) && (
         <ContextMenu anchor={menu} bot={bots.find((b) => b.id === menu.botId)!} onClose={() => setMenu(null)} onAction={onAction} />

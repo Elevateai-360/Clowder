@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Check, Code2, Copy, Maximize2, Network, X } from "lucide-react";
+import { Check, Code2, Copy, Maximize2, Network, PenLine, X } from "lucide-react";
+import { canvasAvailable, openCanvas } from "../state/canvas";
+import { useActiveThread } from "../state/selectors";
 
 /*
  * Mermaid diagrams in chat replies and opened .md files.
@@ -103,6 +105,7 @@ function errorText(e: unknown): string {
 /** A ```mermaid block: the drawn diagram, with the code a click away. */
 export function MermaidBlock({ text }: { text: string }) {
   const theme = useThemeKey();
+  const botId = useActiveThread()?.botId;
   const [svg, setSvg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [showCode, setShowCode] = useState(false);
@@ -145,6 +148,11 @@ export function MermaidBlock({ text }: { text: string }) {
             <button type="button" onClick={() => setExpanded(true)} className="md-diagram-btn" aria-label="Open the diagram larger">
               <Maximize2 size={11} /> Expand
             </button>
+            {botId && canvasAvailable() && (
+              <button type="button" onClick={() => openCanvas({ botId, mermaid: text })} className="md-diagram-btn" title="Turn it into a canvas you can rearrange by hand, saved in the working folder">
+                <PenLine size={11} /> Edit on canvas
+              </button>
+            )}
           </>
         )}
         <button

@@ -699,15 +699,39 @@ function readFile(rel, botId) {
   const { target } = insideRoot(rel, { botId });
   const stat = fs.statSync(target);
   if (stat.isDirectory()) throw new Error("That's a folder — list it instead.");
-  if (stat.size > 512 * 1024) throw new Error("File is larger than 512 KB.");
+  // canvases can hold pasted images; their tools summarise instead of returning the text
+  const limit = CANVAS_FILE.test(target) ? CANVAS_MAX : 512 * 1024;
+  if (stat.size > limit) throw new Error(`File is larger than ${limit / 1024 / 1024 >= 1 ? `${limit / 1024 / 1024} MB` : "512 KB"}.`);
   const buf = fs.readFileSync(target);
   if (buf.includes(0)) throw new Error("That looks like a binary file.");
   return buf.toString("utf8");
 }
 
+const CANVAS_FILE = /\.excalidraw$/i;
+const CANVAS_MAX = 10 * 1024 * 1024;
+
+/** The canvas window saving the user's own edits: .excalidraw files only, and only real Excalidraw scenes. */
+function writeCanvas(rel, content, botId) {
+  if (typeof rel !== "string" || !CANVAS_FILE.test(rel)) throw new Error("Only .excalidraw files can be saved from the canvas.");
+  if (typeof content !== "string") throw new Error("content must be text");
+  if (content.length > CANVAS_MAX) throw new Error("The canvas is larger than 10 MB.");
+  let scene;
+  try {
+    scene = JSON.parse(content);
+  } catch {
+    throw new Error("That isn't a valid canvas.");
+  }
+  if (!scene || scene.type !== "excalidraw" || !Array.isArray(scene.elements)) throw new Error("That isn't an Excalidraw canvas.");
+  const { root, target } = insideRoot(rel, { forWrite: true, botId });
+  fs.writeFileSync(target, content, "utf8");
+  log(`fs:write-canvas ${path.relative(root, target)} (${content.length} chars)`);
+  return { path: path.relative(root, target).split(path.sep).join("/"), bytes: Buffer.byteLength(content) };
+}
+
 function writeFile(rel, content, botId) {
   if (typeof content !== "string") throw new Error("content must be text");
-  if (content.length > 2 * 1024 * 1024) throw new Error("Content is larger than 2 MB.");
+  const max = CANVAS_FILE.test(String(rel)) ? CANVAS_MAX : 2 * 1024 * 1024;
+  if (content.length > max) throw new Error(`Content is larger than ${max / 1024 / 1024} MB.`);
   const { root, target } = insideRoot(rel, { forWrite: true, botId });
   fs.writeFileSync(target, content, "utf8");
   log(`fs:write ${path.relative(root, target)} (${content.length} chars)`);
@@ -715,9 +739,12 @@ function writeFile(rel, content, botId) {
 }
 
 // The page may list and read the working folder (the Files tab). Writing is
-// only possible through the agent host below, behind the permission engine.
+// only possible through the agent host below, behind the permission engine,
+// with one exception: the user's own edits in the canvas window, and only to
+// an .excalidraw file inside the working folder.
 ipcMain.handle("fs:list", (_event, rel, botId) => listFiles(rel, botId));
 ipcMain.handle("fs:read", (_event, rel, botId) => readFile(rel, botId));
+ipcMain.handle("fs:write-canvas", (_event, rel, content, botId) => writeCanvas(rel, content, botId));
 
 ipcMain.handle("shell:open-path", (_event, target) => {
   if (typeof target === "string" && target) return shell.openPath(target).then(() => undefined);

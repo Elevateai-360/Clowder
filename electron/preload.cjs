@@ -184,6 +184,7 @@ try {
       root: (botId) => ipcRenderer.invoke("fs:root", botId),
       list: (rel, botId) => ipcRenderer.invoke("fs:list", rel, botId),
       read: (rel, botId) => ipcRenderer.invoke("fs:read", rel, botId),
+      writeCanvas: (rel, content, botId) => ipcRenderer.invoke("fs:write-canvas", rel, content, botId),
       pickFor: (botId) => ipcRenderer.invoke("dialog:pick-folder-for", botId),
       clearFor: (botId) => ipcRenderer.invoke("folder:clear-for", botId),
     },

@@ -261,8 +261,10 @@ export function toolKeyFor(name: string, mcpServerId?: string): string {
     case "list_files":
       return "files.list";
     case "read_file":
+    case "canvas_read":
       return "files.read";
     case "write_file":
+    case "canvas_edit":
       return "files.write";
     case "fetch_url":
       return "web.fetch";

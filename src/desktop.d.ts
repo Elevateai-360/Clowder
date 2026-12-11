@@ -350,6 +350,8 @@ declare global {
         root: (botId?: string) => Promise<string | null>;
         list: (rel?: string, botId?: string) => Promise<{ path: string; dir: boolean; size: number }[]>;
         read: (rel: string, botId?: string) => Promise<string>;
+        /** the canvas window saving the user's own edits (.excalidraw files only) */
+        writeCanvas?: (rel: string, content: string, botId?: string) => Promise<{ path: string; bytes: number }>;
         pickFor: (botId: string) => Promise<string | null>;
         clearFor: (botId: string) => Promise<void>;
       };

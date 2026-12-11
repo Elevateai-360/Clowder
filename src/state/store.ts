@@ -63,6 +63,18 @@ export interface UiState {
   providerPreset?: ProviderKind | null;
   /** opens the automation editor prefilled (from a repeated request) */
   automationDraft?: { botId: string; name: string; prompt: string; /** plain words to read the schedule from */ text?: string } | null;
+  /** the canvas window: an .excalidraw file in the agent's working folder, or a Mermaid diagram to turn into one */
+  canvas?: CanvasTarget | null;
+}
+
+export interface CanvasTarget {
+  botId: string;
+  /** an existing canvas file, relative to the working folder */
+  path?: string;
+  /** Mermaid source to start a new canvas from */
+  mermaid?: string;
+  /** a fresh window each time one is opened */
+  key: number;
 }
 
 export interface AppState {

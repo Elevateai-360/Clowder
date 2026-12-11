@@ -448,6 +448,8 @@ const TOOL_LABELS: Record<string, string> = {
   list_files: "Listed files",
   read_file: "Read",
   write_file: "Wrote",
+  canvas_read: "Read a canvas",
+  canvas_edit: "Edited a canvas",
 };
 
 /** One quiet line ("Read 2 pages · Used Clock") that expands into the detail. */

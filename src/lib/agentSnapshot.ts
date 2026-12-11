@@ -199,7 +199,7 @@ export function buildAgentPayload(state: Pick<AppState, "bots" | "threads" | "sk
     for (const t of own)
       for (const m of t.messages)
         for (const tool of m.tools ?? [])
-          if (tool.name === "write_file" && tool.status === "done" && tool.path && isSafeRelative(tool.path) && !seen.has(tool.path)) {
+          if ((tool.name === "write_file" || tool.name === "canvas_edit") && tool.status === "done" && tool.path && isSafeRelative(tool.path) && !seen.has(tool.path)) {
             seen.add(tool.path);
             filePaths.push(tool.path);
           }

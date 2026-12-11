@@ -1,7 +1,8 @@
 import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { extname, join, relative } from "node:path";
 
 const pkg = JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf8")) as { version: string };
 
@@ -39,6 +40,50 @@ function contentSecurityPolicy(): Plugin {
   };
 }
 
+/**
+ * Excalidraw's fonts, served from the app itself: by default it downloads them
+ * from a CDN, which the CSP (and offline use) rules out. The page sets
+ * window.EXCALIDRAW_ASSET_PATH to "./excalidraw-assets/". Xiaolai (13 MB, CJK)
+ * is left out; those characters fall back to a system font.
+ */
+const EXCALIDRAW_FONTS = "node_modules/@excalidraw/excalidraw/dist/prod/fonts";
+const SKIP_FONTS = new Set(["Xiaolai"]);
+const FONT_TYPES: Record<string, string> = { ".woff2": "font/woff2", ".woff": "font/woff", ".ttf": "font/ttf" };
+
+function fontFiles(dir: string): string[] {
+  return readdirSync(dir).flatMap((name) => {
+    const full = join(dir, name);
+    if (statSync(full).isDirectory()) return SKIP_FONTS.has(name) ? [] : fontFiles(full);
+    return FONT_TYPES[extname(name)] ? [full] : [];
+  });
+}
+
+function excalidrawAssets(): Plugin {
+  const root = new URL(`./${EXCALIDRAW_FONTS}/`, import.meta.url);
+  return {
+    name: "clowder-excalidraw-assets",
+    configureServer(server) {
+      server.middlewares.use("/excalidraw-assets/fonts/", (req, res, next) => {
+        const rel = decodeURIComponent((req.url ?? "").split("?")[0]!).replace(/^\/+/, "");
+        if (!rel || rel.includes("..") || SKIP_FONTS.has(rel.split("/")[0]!) || !FONT_TYPES[extname(rel)]) return next();
+        try {
+          res.setHeader("Content-Type", FONT_TYPES[extname(rel)]!);
+          res.end(readFileSync(new URL(rel, root)));
+        } catch {
+          next();
+        }
+      });
+    },
+    generateBundle() {
+      const dir = EXCALIDRAW_FONTS;
+      for (const file of fontFiles(dir)) {
+        const rel = relative(dir, file).split("\\").join("/");
+        this.emitFile({ type: "asset", fileName: `excalidraw-assets/fonts/${rel}`, source: readFileSync(file) });
+      }
+    },
+  };
+}
+
 export default defineConfig({
   // the app shows its own version (Settings → Updates, the update modal)
   define: {
@@ -50,7 +95,7 @@ export default defineConfig({
   },
   // relative asset paths so the built bundle also loads from file:// in Electron
   base: "./",
-  plugins: [react(), tailwindcss(), contentSecurityPolicy()],
+  plugins: [react(), tailwindcss(), contentSecurityPolicy(), excalidrawAssets()],
   build: {
     // Electron 38 runs a current Chromium, so no syntax lowering is needed.
     // With no transpile and no esbuild minify, Vite skips esbuild's chunk pass,

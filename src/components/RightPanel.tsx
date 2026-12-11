@@ -40,6 +40,7 @@ import { PrivateDesktopHint, PrivateScreen } from "./PrivateDesktop";
 import { RemoteComputerPicker, RemotePreview } from "./RemoteComputers";
 import { Markdown } from "./Markdown";
 import { MermaidBlock } from "./Mermaid";
+import { isCanvasFile, openCanvas } from "../state/canvas";
 
 const TABS: { id: RightTab; label: string; icon: typeof Monitor }[] = [
   { id: "screen", label: "Screen", icon: Monitor },
@@ -588,7 +589,7 @@ function FilesTab({ bot }: { bot: Bot }) {
     const out: { name: string; note: string; at: number }[] = [];
     for (const m of thread?.messages ?? []) {
       for (const t of m.tools ?? []) {
-        if (t.name === "write_file" && t.path && t.status === "done") out.push({ name: t.path, note: "written", at: m.at });
+        if ((t.name === "write_file" || t.name === "canvas_edit") && t.path && t.status === "done") out.push({ name: t.path, note: "written", at: m.at });
       }
       if (m.body.kind !== "text") continue;
       const re = /`([^`\n]+\.[\w]+)`:\n```[\w]*\n([\s\S]*?)\n```/g;
@@ -618,7 +619,12 @@ function FilesTab({ bot }: { bot: Bot }) {
   const [opened, setOpened] = useState<string | null>(null);
   useEffect(() => setOpened(null), [folder, bot.id]);
   const canOpen = !!(folder && desktop && window.desktop?.files?.read);
-  const open = (path: string) => canOpen && setOpened(path);
+  const open = (path: string) => {
+    if (!canOpen) return;
+    // canvases open in the canvas window, to edit by hand
+    if (isCanvasFile(path)) openCanvas({ botId: bot.id, path });
+    else setOpened(path);
+  };
 
   return (
     <div className="space-y-3 px-4 pb-6">
@@ -910,7 +916,7 @@ function LiveBrowser({ bot }: { bot: Bot }) {
 
 /* ------------------------------------------------ what the agent did */
 
-const ACTION_TOOLS = /^(browser_|computer_|query_workspace|write_file|read_file|list_files)/;
+const ACTION_TOOLS = /^(browser_|computer_|query_workspace|write_file|read_file|list_files|canvas_)/;
 
 function RecentActions({ bot }: { bot: Bot }) {
   const threads = useApp((st) => st.threads);

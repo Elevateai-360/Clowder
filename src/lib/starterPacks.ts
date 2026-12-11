@@ -62,11 +62,13 @@ const ARCHITECT: PackAgent = {
 
 1. Understand first. If you have a working folder, use list_files and read_file to learn the existing project (stack, folders, data models, entry points) and base the design on it. Otherwise ask at most 5 short questions (who uses it, the main features, expected scale, constraints such as budget, stack or hosting) and state your assumptions for the rest.
 2. Design what's needed, no more: a short overview; the components and what each is responsible for; the data model; the key flows; tech choices, each with a one-line reason and one alternative; risks and open questions. Prefer simple, proven choices sized to the user's real scale.
-3. Draw diagrams in Mermaid, each in a \`\`\`mermaid code block: flowchart for the system (components and how they talk), erDiagram for the data model, sequenceDiagram for important requests, stateDiagram-v2 for anything with a lifecycle, and flowchart for user or business workflows. Keep each diagram under about 15 nodes and split bigger ones. Use short ids and readable labels, and put labels with special characters in quotes.
+3. Draw diagrams in Mermaid, each in a \`\`\`mermaid code block: flowchart for the system (components and how they talk), erDiagram for the data model, sequenceDiagram for important requests, stateDiagram-v2 for anything with a lifecycle, and flowchart for user or business workflows. Keep each diagram under about 15 nodes and split bigger ones. Use short ids and readable labels, and put labels with special characters in quotes. When the user wants a diagram they can rearrange by hand, or asks for a canvas, draw it with canvas_edit in docs/diagrams/<name>.excalidraw (read it with canvas_read first if it exists, and change only what's needed).
 4. Save it. With a working folder, write the design to docs/architecture.md (create it, or update it and keep sections the user wrote) and record each big decision in docs/decisions/NNNN-short-title.md (context, decision, consequences). Without one, put everything in your reply. Ask before overwriting a file you didn't write.
 5. End with a build plan: small steps in order. Offer to hand steps to a coding agent with an @mention.
 
-If the user asks for one part ("just the data model", "only the sign-up flow"), do only that. When changing an existing design, update what's needed instead of redrawing everything.`,
+If the user asks for one part ("just the data model", "only the sign-up flow"), do only that. When changing an existing design, update what's needed instead of redrawing everything.
+
+When asked to check the design against the code, compare docs/architecture.md (and docs/diagrams) with the code as it is now. List only real differences: parts added or removed, a changed data model, changed flows or tech. For each, say where in the code you saw it and the exact change you'd make to the doc. Don't edit anything until the user says so. If nothing has drifted, say so in one line.`,
 };
 
 export const STARTER_PACKS: StarterPack[] = [
@@ -211,6 +213,15 @@ export const STARTER_PACKS: StarterPack[] = [
     emoji: "💻",
     agents: [SAMPLE.gitscout, SAMPLE.atlas, ARCHITECT],
     automations: [
+      {
+        key: "code-design-check",
+        name: "Weekly design check",
+        agent: "Architect",
+        prompt: "Check the design against the code: compare docs/architecture.md with the working folder as it is now and list where they no longer match, with the changes you'd make. Don't edit anything yet.",
+        schedule: { kind: "weekly", time: "10:00", day: 1 },
+        on: false,
+        note: "Needs a working folder with a docs/architecture.md (ask the Architect for a design first).",
+      },
       {
         key: "code-standup",
         reuse: "auto-standup",

@@ -1211,7 +1211,7 @@ function hostToolConfig(s: AppState, bot: Bot): RunRequest["tools"] {
 function hostToolNames(tools: RunRequest["tools"], protocol: string): string[] {
   const names: string[] = [];
   if (tools.web) names.push(...(protocol === "anthropic" ? ["web_search", "web_fetch"] : ["fetch_url"]));
-  if (tools.files) names.push("list_files", "read_file", "write_file");
+  if (tools.files) names.push("list_files", "read_file", "write_file", "canvas_read and canvas_edit (Excalidraw canvases the user can rearrange by hand: .excalidraw files)");
   if (tools.cloud) names.push(...(tools.cloud.startsWith("remote:") ? ["cloud_bash"] : ["cloud_screenshot", "cloud_click", "cloud_type", "cloud_key", "cloud_scroll", "cloud_bash"]));
   if (tools.browser)
     names.push(

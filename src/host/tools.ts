@@ -18,6 +18,7 @@ import * as privateDesktop from "./privateDesktop";
 import * as remoteComputer from "./remoteComputer";
 import * as memory from "./memory";
 import * as learning from "./learning";
+import { applyCanvasOps, CANVAS_COLORS, emptyScene, isCanvasPath, parseScene, summarizeScene, type CanvasOp } from "./canvas";
 
 export interface FileApi {
   list(rel: string, botId?: string): { path: string; dir: boolean; size: number }[];
@@ -128,6 +129,96 @@ function fileTools(files: FileApi, botId: string): HostTool[] {
       run: async (input) => {
         const done = api.write(str(input.path), str(input.content));
         return { text: `Wrote ${done.path} (${done.bytes} bytes).`, path: done.path };
+      },
+    },
+    ...canvasTools(api),
+  ];
+}
+
+/* ---- Excalidraw canvases (.excalidraw files the user can also edit by hand in the canvas window) */
+
+const CANVAS_OP_SCHEMA = {
+  type: "object",
+  properties: {
+    op: { type: "string", enum: ["add", "connect", "update", "delete"] },
+    id: { type: "string", description: "Your own short id for the shape or arrow, e.g. 'api', 'db', 'api-db'. Reuse it to update, connect or delete." },
+    label: { type: "string", description: "Text inside the shape or on the arrow" },
+    shape: { type: "string", enum: ["box", "ellipse", "diamond", "text"], description: "add only; default box" },
+    x: { type: "number", description: "Optional; leave x and y out to place it automatically" },
+    y: { type: "number" },
+    width: { type: "number" },
+    height: { type: "number" },
+    color: { type: "string", enum: CANVAS_COLORS },
+    from: { type: "string", description: "connect: id of the start shape" },
+    to: { type: "string", description: "connect: id of the end shape" },
+    style: { type: "string", enum: ["solid", "dashed"], description: "connect/update arrows" },
+  },
+  required: ["op", "id"],
+  additionalProperties: false,
+};
+
+function describeOps(ops: CanvasOp[]): string {
+  return ops
+    .map((o) => {
+      const label = o.label ? ` "${o.label}"` : "";
+      if (o.op === "connect") return `connect ${o.id}: ${o.from} -> ${o.to}${label}`;
+      return `${o.op} ${o.id}${o.shape && o.op === "add" ? ` (${o.shape})` : ""}${label}`;
+    })
+    .join("\n");
+}
+
+function canvasTools(api: { read: (rel: string) => string; write: (rel: string, content: string) => { path: string; bytes: number } }): HostTool[] {
+  const load = (path: string) => {
+    if (!isCanvasPath(path)) throw new Error("Canvas files end in .excalidraw, e.g. docs/diagrams/system.excalidraw.");
+    try {
+      return { scene: parseScene(api.read(path)), exists: true };
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      if (/ENOENT|no such file/i.test(msg)) return { scene: emptyScene(), exists: false };
+      throw e;
+    }
+  };
+  return [
+    {
+      name: "canvas_read",
+      description:
+        "Read an Excalidraw canvas (.excalidraw file in the working folder) as a short list of its shapes and arrows with their ids, labels and positions. Read a canvas before editing it.",
+      schema: {
+        type: "object",
+        properties: { path: { type: "string", description: "Canvas file relative to the working folder, ending in .excalidraw" } },
+        required: ["path"],
+        additionalProperties: false,
+      },
+      describe: (input) => str(input.path),
+      run: async (input) => {
+        const { scene, exists } = load(str(input.path));
+        return { text: exists ? summarizeScene(scene) : "(no such canvas yet: canvas_edit creates it)" };
+      },
+    },
+    {
+      name: "canvas_edit",
+      description:
+        "Create or change an Excalidraw canvas the user can rearrange by hand in Clowder's canvas window. Give a list of operations, applied in order (all or nothing): add a shape, connect two shapes with an arrow, update a shape or arrow, or delete one (arrows to it go too). Pick your own short ids so later operations in the same call can use them. Leave out x and y to place shapes automatically. The user may be asked to approve it.",
+      schema: {
+        type: "object",
+        properties: {
+          path: { type: "string", description: "Canvas file relative to the working folder, ending in .excalidraw, e.g. docs/diagrams/system.excalidraw" },
+          operations: { type: "array", items: CANVAS_OP_SCHEMA, description: "1 to 200 operations" },
+        },
+        required: ["path", "operations"],
+        additionalProperties: false,
+      },
+      describe: (input) => `${str(input.path)} (${Array.isArray(input.operations) ? input.operations.length : 0} changes)`,
+      preview: (input) => (Array.isArray(input.operations) ? describeOps(input.operations as CanvasOp[]) : "").slice(0, 1200),
+      run: async (input) => {
+        const path = str(input.path);
+        const ops = Array.isArray(input.operations) ? (input.operations as CanvasOp[]) : [];
+        if (!ops.length) throw new Error("Give at least one operation.");
+        if (ops.length > 200) throw new Error("At most 200 operations per call; split the work.");
+        const { scene } = load(path);
+        const next = applyCanvasOps(scene, ops);
+        const done = api.write(path, JSON.stringify(next, null, 2));
+        return { text: `Saved ${done.path} (${ops.length} changes). Now:\n${summarizeScene(next)}`, path: done.path };
       },
     },
   ];
