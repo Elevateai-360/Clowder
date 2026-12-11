@@ -61,12 +61,12 @@ function clip(text: string): string {
 }
 
 /** Run one client tool call with validation, reporting progress to the UI. */
-async function runClientTool(
+export async function runClientTool(
   tools: ClientTool[],
   id: string,
   name: string,
   input: unknown,
-  args: StreamArgs,
+  args: Pick<StreamArgs, "signal" | "toolContext" | "onTool">,
 ): Promise<{ text: string; isError: boolean; image?: ToolImage }> {
   const tool = tools.find((t) => t.name === name);
   if (!tool) return { text: `Unknown tool "${name}".`, isError: true };

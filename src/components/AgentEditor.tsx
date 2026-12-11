@@ -226,7 +226,7 @@ export function AgentEditor() {
             </Field>
             <p className="flex items-start gap-1.5 text-[11.5px] leading-4 text-ink-tertiary">
               <TriangleAlert size={12} className="mt-0.5 shrink-0 text-[#f5a524]" />
-              It runs in the working folder with your user account and its own tools. When it asks permission, Clowder asks you (Settings → Permissions → its CLI row). Edited commands need your confirmation before they run.
+              It runs in the working folder with your user account and its own tools, plus the Clowder tools turned on below (browser, computer, memory, canvases, apps). When it asks permission, Clowder asks you (Settings → Permissions → its CLI row); Clowder's tools follow their usual permissions. Edited commands need your confirmation before they run.
               {!desktop && " Needs the desktop app."}
             </p>
           </div>

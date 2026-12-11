@@ -10,6 +10,11 @@
  * tools and login. Whenever it asks permission (session/request_permission)
  * the request goes through Clowder's permission engine under `cli.<preset>`.
  *
+ * Clowder's own tools (browser, computer, memory, canvases, apps, the user's
+ * MCP servers) reach the CLI as an MCP server named "clowder" (mcpBridge.ts).
+ * Each call runs inside the current run: same permission checks, audit log
+ * and tool chips as a model agent. A session whose tool set changes restarts.
+ *
  * Security: the page can't name an arbitrary program for the main process to
  * run. Built-in presets run as listed; any other command needs a native
  * confirmation dialog the first time, remembered by a hash of its exact text.
@@ -19,7 +24,10 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { app, dialog, BrowserWindow } from "electron";
+import type { ToolOutcome } from "../lib/tools";
 import type { ToolActivity } from "../types";
+import { clowderMcpServer, stopMcpBridge } from "./mcpBridge";
+import type { HostTool } from "./tools";
 import { ACP_PRESETS, type AcpEngine, type RunRequest, type RunResult } from "./protocol";
 
 const PROTOCOL_VERSION = 1;
@@ -34,6 +42,8 @@ interface RunHandlers {
   onText: (delta: string) => void;
   onTool: (activity: ToolActivity) => void;
   permit: (what: string, preview?: string) => Promise<boolean>;
+  /** runs one of Clowder's tools inside this run (checked, logged, shown as a chip) */
+  runTool: (name: string, input: Record<string, unknown>) => Promise<ToolOutcome>;
 }
 
 interface Session {
@@ -50,12 +60,22 @@ interface Session {
   primed: boolean;
   /** tool call titles: updates often omit them */
   titles: Map<string, string>;
+  /** Clowder's tools offered to this session, and their names joined (to spot a change) */
+  tools: HostTool[];
+  toolSet: string;
+  /** the CLI's own chips for calls to Clowder's tools (Clowder shows its own) */
+  ours: Set<string>;
+  releaseMcp?: () => void;
 }
 
 export interface AcpRunContext extends RunHandlers {
   signal: AbortSignal;
   cwd: string | null;
+  /** Clowder's tools for this agent, already behind the permission engine */
+  tools: HostTool[];
 }
+
+const toolSetOf = (tools: HostTool[]) => tools.map((t) => t.name).sort().join(",");
 
 const sessions = new Map<string, Session>();
 
@@ -123,6 +143,7 @@ function request<T>(s: Session, method: string, params: unknown): Promise<T> {
 
 function stop(s: Session, reason: string): void {
   clearTimeout(s.idle);
+  s.releaseMcp?.();
   if (sessions.get(s.key) === s) sessions.delete(s.key);
   for (const p of s.pending.values()) p.reject(new Error(reason));
   s.pending.clear();
@@ -140,14 +161,31 @@ function toolStatus(status?: string): ToolActivity["status"] {
   return "running";
 }
 
+/**
+ * Is this CLI tool call one of Clowder's own tools? Claude Code titles them
+ * "clowder: <tool>", others "mcp__clowder__<tool>"; later updates for the same
+ * call often carry no title, so the id is remembered.
+ */
+function isOurs(s: Session, id: unknown, title: unknown): boolean {
+  const key = typeof id === "string" ? id : "";
+  if (typeof title === "string" && /^clowder[:\s]|mcp__clowder__/i.test(title.trim())) {
+    if (key) s.ours.add(key);
+    return true;
+  }
+  return !!key && s.ours.has(key);
+}
+
 /** Requests the CLI sends to us. */
 async function onRequest(s: Session, id: number | string, method: string, params: Record<string, unknown>): Promise<void> {
   if (method === "session/request_permission") {
-    const call = (params.toolCall ?? {}) as { title?: string; kind?: string; rawInput?: unknown };
+    const call = (params.toolCall ?? {}) as { toolCallId?: string; title?: string; kind?: string; rawInput?: unknown };
     const options = (params.options ?? []) as { optionId: string; kind?: string }[];
     const what = String(call.title || call.kind || "an action").slice(0, 200);
     const preview = call.rawInput === undefined ? undefined : JSON.stringify(call.rawInput, null, 2).slice(0, 1200);
-    const ok = s.handlers ? await s.handlers.permit(what, preview) : false;
+    // Clowder's own tools are checked by Clowder when they run: don't ask twice.
+    // (A CLI could mislabel a call, but a CLI that lies could also just not ask.)
+    const ours = isOurs(s, call.toolCallId, call.title);
+    const ok = ours ? !!s.handlers : s.handlers ? await s.handlers.permit(what, preview) : false;
     // never pick an "always" option on the user's behalf
     const choice =
       options.find((o) => o.kind === (ok ? "allow_once" : "reject_once")) ??
@@ -169,6 +207,8 @@ function onUpdate(s: Session, params: Record<string, unknown>): void {
   } else if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") {
     const id = String(update.toolCallId ?? "");
     if (!id) return;
+    // a call to Clowder's own tools: Clowder already shows a chip for it
+    if (isOurs(s, id, update.title)) return;
     if (typeof update.title === "string" && update.title) s.titles.set(id, update.title.slice(0, 80));
     const activity: ToolActivity = {
       id,
@@ -180,7 +220,7 @@ function onUpdate(s: Session, params: Record<string, unknown>): void {
   }
 }
 
-async function open(key: string, command: string, cwd: string): Promise<Session> {
+async function open(key: string, command: string, cwd: string, tools: HostTool[]): Promise<Session> {
   const proc = spawn(command, {
     cwd,
     // npx and most CLIs are .cmd shims on Windows, which need a shell; the
@@ -189,7 +229,20 @@ async function open(key: string, command: string, cwd: string): Promise<Session>
     windowsHide: true,
     env: { ...process.env, NO_COLOR: "1" },
   }) as ChildProcessWithoutNullStreams;
-  const s: Session = { key, command, proc, sessionId: "", pending: new Map(), nextId: 1, stderr: "", primed: false, titles: new Map() };
+  const s: Session = {
+    key,
+    command,
+    proc,
+    sessionId: "",
+    pending: new Map(),
+    nextId: 1,
+    stderr: "",
+    primed: false,
+    titles: new Map(),
+    tools,
+    toolSet: toolSetOf(tools),
+    ours: new Set(),
+  };
   let buffer = "";
   proc.stdout.setEncoding("utf8");
   proc.stdout.on("data", (chunk: string) => {
@@ -231,7 +284,16 @@ async function open(key: string, command: string, cwd: string): Promise<Session>
     clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
     clientInfo: { name: "Clowder", version: app.getVersion() },
   });
-  const created = await request<{ sessionId?: string }>(s, "session/new", { cwd, mcpServers: [] });
+  const mcpServers: unknown[] = [];
+  if (tools.length) {
+    const mcp = await clowderMcpServer({
+      tools: () => s.tools,
+      call: (name, input) => s.handlers?.runTool(name, input) ?? null,
+    });
+    s.releaseMcp = mcp.release;
+    mcpServers.push(mcp.entry);
+  }
+  const created = await request<{ sessionId?: string }>(s, "session/new", { cwd, mcpServers });
   if (!created?.sessionId) throw new Error("The CLI agent didn't open a session.");
   s.sessionId = created.sessionId;
   sessions.set(key, s);
@@ -244,13 +306,15 @@ export async function runAcp(req: RunRequest, engine: AcpEngine, ctx: AcpRunCont
   const command = await ensureApproved(engine);
   const key = `${req.botId}:${req.threadId}`;
   let s = sessions.get(key);
-  if (s && s.command !== command) {
-    stop(s, "command changed");
+  // a new command, or a different set of Clowder tools (the CLI read the list
+  // when the session opened), needs a fresh session; it's primed with the thread
+  if (s && !s.handlers && (s.command !== command || s.toolSet !== toolSetOf(ctx.tools))) {
+    stop(s, "changed");
     s = undefined;
   }
   if (!s) {
     try {
-      s = await open(key, command, workingFolder(ctx.cwd, req.botId));
+      s = await open(key, command, workingFolder(ctx.cwd, req.botId), ctx.tools);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       const name = ACP_PRESETS[engine.preset]?.name ?? "The CLI";
@@ -280,6 +344,7 @@ export async function runAcp(req: RunRequest, engine: AcpEngine, ctx: AcpRunCont
     },
     onTool: ctx.onTool,
     permit: ctx.permit,
+    runTool: ctx.runTool,
   };
   const session = s;
   const onAbort = () => send(session, { jsonrpc: "2.0", method: "session/cancel", params: { sessionId: session.sessionId } });
@@ -301,4 +366,5 @@ export async function runAcp(req: RunRequest, engine: AcpEngine, ctx: AcpRunCont
 /** Stop every CLI agent (app quitting). */
 export function stopAllAcp(): void {
   for (const s of [...sessions.values()]) stop(s, "quitting");
+  stopMcpBridge();
 }

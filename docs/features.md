@@ -16,7 +16,7 @@ you need to change it.
 | **ChatGPT plan (Sign in with ChatGPT)** | Manage AI accounts → ChatGPT plan | `host/chatgpt.ts` (sign-in, tokens), `lib/llm.ts` (`streamResponses`), `components/ProvidersWindow.tsx` (`ChatGPTConnect`, `ChatGPTAccount`), `state/actions.ts` (`runRoutine` consent check) |
 | **Backup models** | Agent editor | `state/actions.ts` (`runAgent`), `components/AgentExtras.tsx` |
 | **Thinking level** | Agent editor | `lib/llm.ts`, `types.ts` (`ThinkingLevel`) |
-| **External CLI agents** | Agent editor → runs on | `host/acp.ts`, `host/protocol.ts` (`ACP_PRESETS`) |
+| **External CLI agents** (get Clowder's tools as the MCP server "clowder") | Agent editor → runs on | `host/acp.ts`, `host/mcpBridge.ts`, `host/protocol.ts` (`ACP_PRESETS`) |
 | **Offline demo** | Default with no provider | `lib/agents.ts` (`demoReply`), `lib/llm.ts` (`streamDemo`) |
 | **Web tools** | Automatic for agents | `host/tools.ts`, `lib/tools.ts` |
 | **Files and working folders** | Files tab, agent editor → folder | `electron/main.cjs` (`fs:*`, `insideRoot`), `host/tools.ts`, `components/RightPanel.tsx` |

@@ -331,6 +331,13 @@ function toolsSection(names: string[]): string {
   return text;
 }
 
+/** For CLI agents: Clowder's tools arrive as the MCP server "clowder", next to the CLI's own. */
+function cliToolsSection(names: string[]): string {
+  const ours = names.filter((n) => !["list_files", "read_file", "write_file", "fetch_url"].includes(n));
+  if (!ours.length) return "";
+  return `\n\n## Clowder's tools\nBesides your own tools, Clowder gives you these through its MCP server named "clowder": ${ours.join(", ")}. Use your own tools for files and the web. Clowder may ask the user before some of these run; if one is declined, don't retry it, say what you wanted to do.`;
+}
+
 function mergeTool(m: Message, activity: ToolActivity): Message {
   const list = m.tools ?? [];
   const at = list.findIndex((t) => t.id === activity.id);
@@ -560,8 +567,13 @@ async function runAgentOnce(threadId: string, depth = 0, modelOverride?: string)
   // in the desktop app the main process runs the model or CLI agent and every
   // tool, behind the permission engine; the browser preview runs them here
   if (host && (engine || protocol !== "demo")) {
-    const tools: RunRequest["tools"] = engine || thread.toolsOff ? { web: false, files: false, mcpServers: [], apps: [] } : hostToolConfig(s, bot);
-    if (!engine) system += toolsSection(hostToolNames(tools, protocol));
+    // a CLI agent gets Clowder's tools over MCP; it searches the web itself
+    const tools: RunRequest["tools"] = thread.toolsOff
+      ? { web: false, files: false, mcpServers: [], apps: [] }
+      : engine
+        ? { ...hostToolConfig(s, bot), web: false }
+        : hostToolConfig(s, bot);
+    system += engine ? cliToolsSection(hostToolNames(tools, "openai")) : toolsSection(hostToolNames(tools, protocol));
     track(ctx);
     try {
       const snap = await host.run({

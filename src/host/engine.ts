@@ -18,7 +18,7 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { streamChat, ProviderError } from "../lib/llm";
+import { runClientTool, streamChat, ProviderError } from "../lib/llm";
 import { protocolFor, usesResponses } from "../lib/providers";
 import { ensureFresh } from "./chatgpt";
 import type { ToolOutcome } from "../lib/tools";
@@ -264,6 +264,9 @@ async function permit(run: LiveRun, key: string, what: string, preview?: string)
   }
 }
 
+/** Clowder tools a CLI agent isn't offered: it reads and writes files itself. */
+const CLI_HAS_ITS_OWN = new Set(["list_files", "read_file", "write_file", "fetch_url"]);
+
 /** Put the permission check and audit trail around one tool. */
 function guard(tool: HostTool, run: LiveRun): HostTool {
   const key = tool.key ?? toolKeyFor(tool.name, tool.mcpServerId);
@@ -401,11 +404,27 @@ export async function startRun(incoming: RunRequest, files: FileApi): Promise<Ru
     try {
       let result: RunResult;
       if (acp) {
+        // Clowder's own tools reach the CLI over MCP; it has its own web and
+        // file tools, so only the plain file ones are left out (canvases stay)
+        const { tools } = await buildHostTools({ ...req, tools: { ...req.tools, web: false } }, "openai", files, controller.signal).catch(() => ({ tools: [] as HostTool[] }));
+        const offered = tools
+          .filter((t) => !CLI_HAS_ITS_OWN.has(t.name))
+          .map((t) => guard(t, run))
+          .filter((t) => check(req.botId, t.key ?? toolKeyFor(t.name, t.mcpServerId)).decision !== "deny");
+        const onTool = (activity: ToolActivity) => emit(snap, { type: "tool", runId: req.runId, activity });
+        let calls = 0;
         result = await runAcp(req, acp, {
           signal: controller.signal,
           cwd: files.root(req.botId),
+          tools: offered,
+          runTool: (name, input) =>
+            runClientTool(offered, `clowder-${req.runId}-${++calls}`, name, input, {
+              signal: controller.signal,
+              onTool,
+              toolContext: { botId: req.botId, threadId: req.threadId, signal: controller.signal, requestApproval: async () => false },
+            }),
           onText: (delta) => emit(snap, { type: "text", runId: req.runId, delta }),
-          onTool: (activity: ToolActivity) => emit(snap, { type: "tool", runId: req.runId, activity }),
+          onTool,
           permit: async (what, preview) => {
             const key = `cli.${acp.preset}`;
             const verdict = await permit(run, key, what, preview);
