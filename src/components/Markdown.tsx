@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { AlertTriangle, Check, Copy, Info, Lightbulb, Square, SquareCheck } from "lucide-react";
+import { MermaidBlock } from "./Mermaid";
 
 /* --------------------------------------------------------------- inline */
 
@@ -288,7 +289,7 @@ function renderBlocks(blocks: Block[], prefix: string): ReactNode[] {
     const key = `${prefix}${bi}`;
     switch (block.type) {
       case "code":
-        return <CodeBlock key={key} lang={block.lang} text={block.text} />;
+        return block.lang.toLowerCase() === "mermaid" ? <MermaidBlock key={key} text={block.text} /> : <CodeBlock key={key} lang={block.lang} text={block.text} />;
       case "heading": {
         const cls = block.level <= 1 ? "md-h1" : block.level === 2 ? "md-h2" : block.level === 3 ? "md-h3" : "md-h4";
         return (

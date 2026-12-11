@@ -33,6 +33,7 @@
     "alasql": "^4.23.3",
     "electron-updater": "^6.8.11",
     "lucide-react": "^0.539.0",
+    "mermaid": "12.3.0",
     "pg": "^8.23.1",
     "react": "^19.1.0",
     "react-dom": "^19.1.0"

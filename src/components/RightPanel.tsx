@@ -38,6 +38,8 @@ import type { AgentBrowserState } from "../desktop";
 import { CloudComputerPicker, CloudScreen, useOrgo } from "./OrgoComputers";
 import { PrivateDesktopHint, PrivateScreen } from "./PrivateDesktop";
 import { RemoteComputerPicker, RemotePreview } from "./RemoteComputers";
+import { Markdown } from "./Markdown";
+import { MermaidBlock } from "./Mermaid";
 
 const TABS: { id: RightTab; label: string; icon: typeof Monitor }[] = [
   { id: "screen", label: "Screen", icon: Monitor },
@@ -612,6 +614,12 @@ function FilesTab({ bot }: { bot: Bot }) {
   };
   useEffect(refresh, [folder, files.length]);
 
+  // the file opened below the lists (desktop app, working folder only)
+  const [opened, setOpened] = useState<string | null>(null);
+  useEffect(() => setOpened(null), [folder, bot.id]);
+  const canOpen = !!(folder && desktop && window.desktop?.files?.read);
+  const open = (path: string) => canOpen && setOpened(path);
+
   return (
     <div className="space-y-3 px-4 pb-6">
       <section className="rounded-[14px] bg-surface p-3.5">
@@ -652,13 +660,26 @@ function FilesTab({ bot }: { bot: Bot }) {
           <p className="mt-1 text-[12px] leading-5 text-ink-secondary">Files {bot.name} makes or changes in this chat — and files you attach — show up here.</p>
         ) : (
           <ul className="mt-2 space-y-1">
-            {files.map((f, i) => (
-              <li key={`${f.name}-${i}`} className="flex animate-rise-in items-center gap-2 rounded-[8px] px-2 py-1.5 text-[12.5px] hover:bg-white/[0.04]" style={{ animationDelay: `${i * 30}ms` }}>
-                <FileText size={13} className="text-ink-tertiary" />
-                <span className="min-w-0 flex-1 truncate font-mono text-[12px] text-ink">{f.name}</span>
-                <span className="text-[11px] text-ink-tertiary">{f.note}</span>
-              </li>
-            ))}
+            {files.map((f, i) => {
+              const row = (
+                <>
+                  <FileText size={13} className="text-ink-tertiary" />
+                  <span className="min-w-0 flex-1 truncate font-mono text-[12px] text-ink">{f.name}</span>
+                  <span className="text-[11px] text-ink-tertiary">{f.note}</span>
+                </>
+              );
+              return (
+                <li key={`${f.name}-${i}`} className="animate-rise-in" style={{ animationDelay: `${i * 30}ms` }}>
+                  {canOpen && f.note === "written" ? (
+                    <button type="button" onClick={() => open(f.name)} title={`Open ${f.name}`} className={`flex w-full items-center gap-2 rounded-[8px] px-2 py-1.5 text-left text-[12.5px] hover:bg-white/[0.04] ${opened === f.name ? "bg-white/[0.06]" : ""}`}>
+                      {row}
+                    </button>
+                  ) : (
+                    <div className="flex items-center gap-2 rounded-[8px] px-2 py-1.5 text-[12.5px] hover:bg-white/[0.04]">{row}</div>
+                  )}
+                </li>
+              );
+            })}
           </ul>
         )}
       </section>
@@ -679,19 +700,79 @@ function FilesTab({ bot }: { bot: Bot }) {
             <p className="mt-1 text-[12px] text-ink-tertiary">Empty.</p>
           ) : (
             <ul className="mt-1.5 max-h-[260px] space-y-0.5 overflow-y-auto">
-              {listing.map((e) => (
-                <li key={e.path} className="flex items-center gap-2 rounded-[7px] px-2 py-1 text-[12px] hover:bg-white/[0.04]">
-                  {e.dir ? <Folder size={12.5} className="text-ink-tertiary" /> : <FileText size={12.5} className="text-ink-tertiary" />}
-                  <span className="min-w-0 flex-1 truncate font-mono text-ink">{e.path}{e.dir ? "/" : ""}</span>
-                  {!e.dir && <span className="text-[10.5px] text-ink-tertiary">{(e.size / 1024).toFixed(1)} KB</span>}
-                </li>
-              ))}
+              {listing.map((e) => {
+                const row = (
+                  <>
+                    {e.dir ? <Folder size={12.5} className="text-ink-tertiary" /> : <FileText size={12.5} className="text-ink-tertiary" />}
+                    <span className="min-w-0 flex-1 truncate font-mono text-ink">{e.path}{e.dir ? "/" : ""}</span>
+                    {!e.dir && <span className="text-[10.5px] text-ink-tertiary">{(e.size / 1024).toFixed(1)} KB</span>}
+                  </>
+                );
+                return (
+                  <li key={e.path}>
+                    {e.dir ? (
+                      <div className="flex items-center gap-2 rounded-[7px] px-2 py-1 text-[12px] hover:bg-white/[0.04]">{row}</div>
+                    ) : (
+                      <button type="button" onClick={() => open(e.path)} title={`Open ${e.path}`} className={`flex w-full items-center gap-2 rounded-[7px] px-2 py-1 text-left text-[12px] hover:bg-white/[0.04] ${opened === e.path ? "bg-white/[0.06]" : ""}`}>
+                        {row}
+                      </button>
+                    )}
+                  </li>
+                );
+              })}
             </ul>
           )}
           <p className="mt-2 text-[11px] leading-4 text-ink-tertiary">Agents can list, read and write files here — and only here. Writing a file asks for your OK first, unless you change "Write files" in Settings → Permissions.</p>
         </section>
       )}
+
+      {opened && canOpen && <FileViewer key={`${opened}|${files.length}`} path={opened} botId={bot.id} onClose={() => setOpened(null)} />}
     </div>
+  );
+}
+
+/** A file from the working folder: Markdown drawn (diagrams included), .mmd as a diagram, anything else as text. */
+function FileViewer({ path, botId, onClose }: { path: string; botId: string; onClose: () => void }) {
+  const [text, setText] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const load = () => {
+    setError(null);
+    window
+      .desktop!.files!.read(path, botId)
+      .then(setText)
+      .catch((e: unknown) => setError(e instanceof Error ? e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, "") : String(e)));
+  };
+  useEffect(load, [path, botId]);
+  const ext = path.toLowerCase().split(".").pop() ?? "";
+
+  return (
+    <section className="animate-rise-in rounded-[14px] bg-surface p-3.5" aria-label={`Viewing ${path}`}>
+      <div className="flex items-center gap-1.5">
+        <FileText size={13} className="shrink-0 text-ink-tertiary" />
+        <h3 className="min-w-0 flex-1 truncate font-mono text-[12.5px] text-ink" title={path}>
+          {path}
+        </h3>
+        <button type="button" onClick={load} aria-label="Reload file" className="grid size-7 place-items-center rounded-md text-ink-tertiary hover:bg-white/[0.06] hover:text-ink">
+          <RotateCw size={12.5} />
+        </button>
+        <button type="button" onClick={onClose} aria-label="Close file" className="grid size-7 place-items-center rounded-md text-ink-tertiary hover:bg-white/[0.06] hover:text-ink">
+          <X size={13} />
+        </button>
+      </div>
+      <div className="mt-2 max-h-[70vh] overflow-y-auto">
+        {error ? (
+          <p className="text-[12px] text-[#ff9a93]">{error}</p>
+        ) : text === null ? (
+          <p className="text-[12px] text-ink-tertiary">Loading…</p>
+        ) : ext === "md" || ext === "markdown" ? (
+          <Markdown text={text} className="md-compact text-[13px]" />
+        ) : ext === "mmd" || ext === "mermaid" ? (
+          <MermaidBlock text={text} />
+        ) : (
+          <pre className="overflow-x-auto whitespace-pre font-mono text-[11.5px] leading-[1.6] text-ink">{text}</pre>
+        )}
+      </div>
+    </section>
   );
 }
 

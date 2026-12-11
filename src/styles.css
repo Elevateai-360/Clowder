@@ -467,6 +467,82 @@ html.light ::selection {
   box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--color-white) 7%, transparent);
 }
 
+/* Mermaid diagrams (components/Mermaid.tsx) */
+.md-diagram-btn {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  border-radius: 6px;
+  padding: 2px 6px;
+  opacity: 0.7;
+  transition: background-color 150ms ease, color 150ms ease, opacity 150ms ease;
+}
+.md-diagram-btn:hover {
+  background: color-mix(in oklab, var(--color-white) 6%, transparent);
+  color: var(--color-ink);
+  opacity: 1;
+}
+.md-diagram-svg {
+  display: flex;
+  justify-content: center;
+  overflow-x: auto;
+  padding: 10px 14px 14px;
+  animation: diagram-in 220ms var(--ease-quint) both;
+}
+.md-diagram-svg svg {
+  height: auto;
+  max-width: 100%;
+}
+.md-diagram-svg-large {
+  padding: 28px;
+  overflow: auto;
+  max-height: calc(100vh - 96px);
+}
+/* fill the window: mermaid sets an inline max-width at the diagram's natural size */
+.md-diagram-svg-large svg {
+  width: 100%;
+  max-width: none !important;
+  max-height: calc(100vh - 160px);
+}
+.md-diagram-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: color-mix(in oklab, var(--color-canvas) 78%, transparent);
+  backdrop-filter: blur(6px);
+  animation: diagram-fade 160ms ease-out both;
+}
+.md-diagram-overlay-card {
+  position: relative;
+  width: min(1200px, 100%);
+  max-height: 100%;
+  border-radius: 16px;
+  background: var(--color-panel);
+  box-shadow: 0 0 0 1px color-mix(in oklab, var(--color-white) 8%, transparent), 0 24px 60px rgb(0 0 0 / 0.45);
+  animation: diagram-in 220ms var(--ease-quint) both;
+}
+@keyframes diagram-in {
+  from { opacity: 0; transform: translateY(4px) scale(0.99); }
+}
+@keyframes diagram-fade {
+  from { opacity: 0; }
+}
+.reduce-motion .md-diagram-svg,
+.reduce-motion .md-diagram-overlay,
+.reduce-motion .md-diagram-overlay-card {
+  animation: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .md-diagram-svg,
+  .md-diagram-overlay,
+  .md-diagram-overlay-card {
+    animation: none;
+  }
+}
+
 /* your own messages: same renderer, tighter rhythm */
 .md-compact {
   font-size: 15px;

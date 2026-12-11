@@ -45,6 +45,8 @@ you need to change it.
 | **Share an agent** | Right-click → Share agent; editor; Team view | `components/ShareAgent.tsx`, `lib/agentSnapshot.ts`, `host/share.ts` |
 | **Shared with you** | Inbox | `state/sharing.ts`, `lib/agentImport.ts`, `host/share.ts`, `components/InboxPanel.tsx` |
 | **Welcome / starter packs** | First run; Help → Set me up | `components/Welcome.tsx`, `lib/starterPacks.ts`, `state/onboarding.ts` |
+| **Architect agent** (architecture and workflow design as a doc plus Mermaid diagrams, saved to `docs/architecture.md`) | Coding starter pack; Help → Set me up | `lib/starterPacks.ts` (`ARCHITECT`) |
+| **Diagrams** (`mermaid` code blocks drawn in chat, Expand to view large; .md and .mmd files open in the Files tab) | Chat; Files tab → click a file | `components/Mermaid.tsx`, `components/Markdown.tsx`, `components/RightPanel.tsx` (`FileViewer`) |
 | **Published apps** | Profile menu → Published apps | `components/MiscPanels.tsx` |
 | **Updates** | Update window; Settings → Updates | `electron/main.cjs` (updater), `lib/updates.ts` |
 | **Appearance** | Settings → Appearance | `App.tsx` (theme), `styles.css` (tokens) |
