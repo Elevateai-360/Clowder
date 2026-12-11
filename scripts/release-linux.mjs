@@ -5,7 +5,8 @@
 //
 // 1. push the source to the private source repo (a release already committed it)
 // 2. start the "Linux build" workflow there and wait for it
-// 3. download the AppImage, the .deb and the AppImage's update feed
+// 3. download the AppImage, the .deb and the AppImage's update feed from a temporary
+//    release the build made in the source repo, deleted once they're attached
 // 4. upload them to the public release with this computer's own GitHub login
 // 5. add the Linux install steps to the release page (once)
 import { execSync, spawnSync } from "node:child_process";
@@ -56,7 +57,9 @@ if (!runId) {
 // ---- 3. fetch the packages (each build into its own folder: a rebuild never collides)
 const dl = join(out, runId);
 mkdirSync(dl, { recursive: true });
-if (!readdirSync(dl).length && !run("gh", ["run", "download", runId, "-R", SOURCE_REPO, "-n", `clowder-linux-${version}`, "-D", `"${dl}"`])) fail("couldn't download the Linux build.");
+// the build hands its files over on a temporary release in the source repo (not Actions storage)
+const handover = `build-linux-${version}-${runId}`;
+if (!readdirSync(dl).length && !run("gh", ["release", "download", handover, "-R", SOURCE_REPO, "-D", `"${dl}"`, "--clobber"])) fail("couldn't download the Linux build.");
 const files = readdirSync(dl).filter((f) => /^Clowder-.*\.(AppImage|deb)$/.test(f) || f === "latest-linux.yml");
 const appImage = files.find((f) => f.endsWith(".AppImage"));
 const deb = files.find((f) => f.endsWith(".deb"));
@@ -74,6 +77,8 @@ for (let round = 1; round <= 3 && bad.length; round++) {
   bad = wrong();
 }
 if (bad.length) fail(`couldn't upload ${bad.join(", ")} to the release.`);
+// gone already when an earlier attempt attached the files; that's fine
+spawnSync("gh", ["release", "delete", handover, "-R", SOURCE_REPO, "--yes", "--cleanup-tag"], { stdio: "inherit", shell: true });
 
 // ---- 5. how to install it on Linux, on the release page (once)
 const MARK = "<!-- linux-install -->";

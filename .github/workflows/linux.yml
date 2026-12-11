@@ -1,6 +1,7 @@
 # Builds the Linux version of Clowder (AppImage for any distribution, .deb for
-# Ubuntu and Debian). Started by scripts/release-linux.mjs for each release; it
-# downloads the result and attaches it to the public release.
+# Ubuntu and Debian). Started by scripts/release-linux.mjs for each release; the
+# files go on a temporary release here, which the script downloads, attaches to
+# the public release and deletes.
 name: Linux build
 
 on:
@@ -12,6 +13,8 @@ on:
 
 jobs:
   linux:
+    permissions:
+      contents: write # for the temporary release that hands the files over
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -81,12 +84,20 @@ jobs:
       - name: AppImage result
         run: echo "AppImage smoke test ${{ steps.appimage.outcome }}"
 
-      - uses: actions/upload-artifact@v4
-        with:
-          name: clowder-linux-${{ inputs.version }}
-          path: |
-            out/*.AppImage
-            out/*.deb
-            out/latest-linux.yml
-          if-no-files-found: error
-          retention-days: 7
+      # Hand the files over on a temporary release in this repo, not as an Actions
+      # artifact: artifacts count toward the account's Actions storage quota, which
+      # blocked 0.20.0. scripts/release-linux.mjs downloads them, then deletes it.
+      - name: Hand the files to the release script
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="build-linux-${{ inputs.version }}-${{ github.run_id }}"
+          # retried: a network blip here once failed a whole build (0.20.0)
+          for try in 1 2 3; do
+            gh release view "$tag" --repo "${{ github.repository }}" > /dev/null 2>&1 || \
+              gh release create "$tag" --repo "${{ github.repository }}" --target "${{ github.sha }}" --prerelease \
+                --title "Linux build files ${{ inputs.version }} (temporary)" --notes "Picked up and deleted by scripts/release-linux.mjs." || true
+            gh release upload "$tag" out/*.AppImage out/*.deb out/latest-linux.yml --repo "${{ github.repository }}" --clobber && exit 0
+            sleep 15
+          done
+          exit 1

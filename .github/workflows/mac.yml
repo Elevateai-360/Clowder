@@ -1,6 +1,7 @@
 # Builds the Mac version of Clowder (Apple Silicon and Intel).
-# Started by scripts/release-mac.mjs for each release; it downloads the result
-# and attaches it to the public release, so this repo needs no access to it.
+# Started by scripts/release-mac.mjs for each release. The files go on a temporary
+# release in this repo; the script downloads them, attaches them to the public
+# release and deletes the temporary one, so this repo needs no access to it.
 #
 # Signing: with these repository secrets set, the app is signed with your
 # Developer ID, notarized by Apple, and updates itself. Without them it is
@@ -21,6 +22,8 @@ on:
 
 jobs:
   mac:
+    permissions:
+      contents: write # for the temporary release that hands the files over
     # a pinned Apple Silicon image: the macos-latest pool was too busy to start (0.16.0)
     runs-on: macos-15
     timeout-minutes: 60
@@ -99,13 +102,23 @@ jobs:
           grep -q "loadFile: done" "$TOMBOT_USER_DATA/startup.log"
           ! grep -q "render-process-gone" "$TOMBOT_USER_DATA/startup.log"
 
-      - uses: actions/upload-artifact@v4
-        with:
-          name: clowder-mac-${{ inputs.version }}
-          path: |
-            out/*.dmg
-            out/*.zip
-            out/*.blockmap
-            out/latest-mac.yml
-          if-no-files-found: error
-          retention-days: 7
+      # Hand the files over on a temporary release in this repo, not as an Actions
+      # artifact: artifacts count toward the account's Actions storage quota, which
+      # blocked 0.20.0. scripts/release-mac.mjs downloads them, then deletes it.
+      - name: Hand the files to the release script
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          shopt -s nullglob
+          files=(out/*.dmg out/*.zip out/*.blockmap out/latest-mac*.yml)
+          dmgs=(out/*.dmg); [ ${#dmgs[@]} -eq 2 ] || { echo "expected two .dmg files"; exit 1; }
+          tag="build-mac-${{ inputs.version }}-${{ github.run_id }}"
+          # retried: a network blip here once failed a whole build (0.20.0)
+          for try in 1 2 3; do
+            gh release view "$tag" --repo "${{ github.repository }}" > /dev/null 2>&1 || \
+              gh release create "$tag" --repo "${{ github.repository }}" --target "${{ github.sha }}" --prerelease \
+                --title "Mac build files ${{ inputs.version }} (temporary)" --notes "Picked up and deleted by scripts/release-mac.mjs." || true
+            gh release upload "$tag" "${files[@]}" --repo "${{ github.repository }}" --clobber && exit 0
+            sleep 15
+          done
+          exit 1

@@ -4,7 +4,8 @@
 //
 // 1. commit the source and push it to the private source repo (secret-scanned first)
 // 2. start the "Mac build" workflow there and wait for it
-// 3. download the two disk images (Apple Silicon, Intel)
+// 3. download the two disk images (Apple Silicon, Intel) from a temporary release
+//    the build made in the source repo, which is deleted once they're attached
 // 4. upload them to the public release with this computer's own GitHub login
 //
 // The private repo never gets access to the public one: the files come back here.
@@ -77,7 +78,9 @@ if (!run("gh", ["run", "watch", runId, "-R", SOURCE_REPO, "--exit-status", "--in
 // ---- 3. fetch the disk images (each build into its own folder: a rebuild never collides)
 const dl = join(out, runId);
 mkdirSync(dl, { recursive: true });
-if (!run("gh", ["run", "download", runId, "-R", SOURCE_REPO, "-n", `clowder-mac-${version}`, "-D", `"${dl}"`])) fail("couldn't download the Mac build.");
+// the build hands its files over on a temporary release in the source repo (not Actions storage)
+const handover = `build-mac-${version}-${runId}`;
+if (!run("gh", ["release", "download", handover, "-R", SOURCE_REPO, "-D", `"${dl}"`, "--clobber"])) fail("couldn't download the Mac build.");
 for (const f of dmgs) if (!existsSync(join(dl, f))) fail(`the Mac build has no ${f}.`);
 files = readdirSync(dl).filter((f) => /^Clowder-.*\.(dmg|zip|blockmap)$/.test(f));
 // the self-update feed only for a signed build: it points at the .zip files only signed builds make
@@ -95,6 +98,7 @@ for (let round = 1; round <= 3 && bad.length; round++) {
   bad = wrong();
 }
 if (bad.length) fail(`couldn't upload ${bad.join(", ")} to the release.`);
+if (!run("gh", ["release", "delete", handover, "-R", SOURCE_REPO, "--yes", "--cleanup-tag"])) console.error(`\nCouldn't delete the temporary release ${handover} in ${SOURCE_REPO}; delete it by hand.`);
 
 }
 
