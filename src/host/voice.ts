@@ -1,7 +1,7 @@
 /// <reference types="node" />
 /**
- * Speech to text for dictation and call mode: Whisper on a connected OpenAI
- * or Groq account. Runs in the main process so the key, swapped in from the
+ * Speech to text for dictation and call mode: Fish Audio through OpenRouter,
+ * or Whisper through OpenAI or Groq. Runs in the main process so the key, swapped in from the
  * vault for the provider's own origin, never reaches the page.
  */
 import type { ProviderConnection } from "../types";
@@ -20,6 +20,7 @@ export function initVoice(d: VoiceDeps): void {
 }
 
 export function sttModel(kind: string): string | null {
+  if (kind === "openrouter") return "fish-audio/transcribe-2-pro:free";
   if (kind === "groq") return "whisper-large-v3-turbo";
   if (kind === "openai") return "whisper-1";
   return null;
@@ -28,7 +29,7 @@ export function sttModel(kind: string): string | null {
 export async function transcribe(connection: ProviderConnection, audioBase64: string, mime: string, language?: string): Promise<string> {
   if (!deps) throw new Error("Voice isn't ready.");
   const model = sttModel(connection?.kind);
-  if (!model || !connection.hasKey) throw new Error("Speech to text needs a connected OpenAI or Groq account (Settings → AI).");
+  if (!model || !connection.hasKey) throw new Error("Speech to text needs a connected OpenRouter, OpenAI or Groq account (Settings → AI).");
   const audio = Buffer.from(String(audioBase64 ?? ""), "base64");
   if (!audio.length) throw new Error("No audio was recorded.");
   if (audio.length > MAX_BYTES) throw new Error("That recording is too long.");

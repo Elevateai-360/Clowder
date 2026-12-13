@@ -76,6 +76,12 @@ try {
       list: () => ipcRenderer.invoke("vault:list"),
       status: () => ipcRenderer.invoke("vault:status"),
     },
+    // keys for any API, used by agents through call_api; the value is write-only
+    serviceKeys: {
+      list: () => ipcRenderer.invoke("serviceKeys:list"),
+      add: (input) => ipcRenderer.invoke("serviceKeys:add", input),
+      remove: (id) => ipcRenderer.invoke("serviceKeys:remove", id),
+    },
     pickFolder: () => ipcRenderer.invoke("dialog:pick-folder"),
     // the agents' built-in browser: a real page main draws over the Browser tab
     browser: {
@@ -279,6 +285,38 @@ try {
       test: (host, user) => ipcRenderer.invoke("tailnet:test", host, user),
     },
     // Share agent: packing, upload and the share list run in the main process
+    credits: {
+      // the crew's Clowder credits; the key itself never comes to the page
+      status: () => ipcRenderer.invoke("credits:status"),
+      test: () => ipcRenderer.invoke("credits:test"),
+      // the crew's price over list price (null until the host has heard it), and its changes
+      markup: () => ipcRenderer.invoke("credits:markup"),
+      onMarkup: (cb) => {
+        const handler = (_event, m) => cb(m);
+        ipcRenderer.on("credits:markup", handler);
+        return () => ipcRenderer.removeListener("credits:markup", handler);
+      },
+    },
+    billing: {
+      // buying Clowder: the host asks the server for a checkout or portal page and opens it in the browser
+      checkout: (item) => ipcRenderer.invoke("billing:checkout", item),
+      seats: (seats) => ipcRenderer.invoke("billing:seats", seats),
+      portal: () => ipcRenderer.invoke("billing:portal"),
+      recover: () => ipcRenderer.invoke("billing:recover"),
+    },
+    crew: {
+      plan: () => ipcRenderer.invoke("crew:plan"),
+      createCrew: (name) => ipcRenderer.invoke("crew:create", name),
+      renameCrew: (name) => ipcRenderer.invoke("crew:rename", name),
+      invite: (email) => ipcRenderer.invoke("crew:invite", email),
+      revokeInvite: (id) => ipcRenderer.invoke("crew:revoke-invite", id),
+      respondInvite: (id, accept) => ipcRenderer.invoke("crew:respond", id, accept),
+      removeMember: (userId) => ipcRenderer.invoke("crew:remove", userId),
+      setRules: (rules) => ipcRenderer.invoke("crew:set-rules", rules),
+      activity: (opts) => ipcRenderer.invoke("crew:activity", opts),
+      leave: () => ipcRenderer.invoke("crew:leave"),
+      deleteCrew: () => ipcRenderer.invoke("crew:delete"),
+    },
     share: {
       preview: (payload, parts) => ipcRenderer.invoke("share:preview", payload, parts),
       send: (payload, parts, email) => ipcRenderer.invoke("share:send", payload, parts, email),
@@ -289,6 +327,22 @@ try {
       respond: (id, answer) => ipcRenderer.invoke("share:respond", id, answer),
       writeLocal: (id, botId) => ipcRenderer.invoke("share:write-local", id, botId),
     },
+    // Crew library: a paid crew's shelf of agents
+    library: {
+      list: () => ipcRenderer.invoke("library:list"),
+      publish: (payload, parts, entryId) => ipcRenderer.invoke("library:publish", payload, parts, entryId ?? null),
+      open: (id) => ipcRenderer.invoke("library:open", id),
+      writeLocal: (id, botId) => ipcRenderer.invoke("library:write-local", id, botId),
+      mergeLearned: (id, botId) => ipcRenderer.invoke("library:merge-learned", id, botId),
+      remove: (id) => ipcRenderer.invoke("library:remove", id),
+    },
+    // Crew agents: shared setup, lessons and playbooks of a paid crew
+    crewAgents: {
+      create: (setup) => ipcRenderer.invoke("crewAgents:create", setup),
+      edit: (id, patch, base) => ipcRenderer.invoke("crewAgents:edit", id, patch, base),
+      stop: (id) => ipcRenderer.invoke("crewAgents:stop", id),
+      poll: (links, opts) => ipcRenderer.invoke("crewAgents:poll", links, opts ?? {}),
+    },
     // app connections through Composio; the key never comes back to the page
     apps: {
       status: () => ipcRenderer.invoke("apps:status"),
@@ -297,6 +351,8 @@ try {
       removeKey: () => ipcRenderer.invoke("apps:remove-key"),
       connect: (appId) => ipcRenderer.invoke("apps:connect", appId),
       cancel: (appId) => ipcRenderer.invoke("apps:cancel", appId),
+      openSignIn: (appId) => ipcRenderer.invoke("apps:open-sign-in", appId),
+      copySignInLink: (appId) => ipcRenderer.invoke("apps:copy-sign-in", appId),
       disconnect: (appId) => ipcRenderer.invoke("apps:disconnect", appId),
       onStatus: (cb) => {
         const handler = (_event, s) => cb(s);

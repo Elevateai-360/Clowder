@@ -1,0 +1,52 @@
+/** Run: esbuild this file to a temp .cjs (bundle, platform=node), then node it. */
+import assert from "node:assert/strict";
+import { APP_TOOLKITS, appConnected, appConnectionTool, connectableApps, connectionOffers } from "./appConnections";
+import { seedApps } from "../data";
+import { runClientTool } from "./llm";
+import { defaultDecision, toolKeyFor } from "../host/protocol";
+import { resultCardFor } from "./resultCard";
+import { firstTaskPhase } from "./firstTask";
+import type { ToolActivity, Message, Thread } from "../types";
+import type { ToolContext } from "./tools";
+
+async function main() {
+  assert.equal(appConnectionTool([]), null);
+  assert.equal(appConnectionTool(["not-an-app", "__proto__"]), null);
+  assert.equal(connectableApps(seedApps, ["composio"]).length, 0);
+  assert.ok(!connectableApps(seedApps, ["gmail"]).some((a) => a.id === "gmail"));
+  assert.deepEqual(connectableApps(seedApps).map((a) => a.id).sort(), Object.keys(APP_TOOLKITS).sort());
+  const tool = appConnectionTool(["gmail"])!;
+  const activities: ToolActivity[] = [];
+  const ctx: ToolContext = { botId: "bot", threadId: "thread", signal: new AbortController().signal, requestApproval: async () => { throw new Error("An offer must not start authorization"); } };
+  const result = await runClientTool([tool], "offer", tool.name, { app_id: "gmail", reason: "To summarize your inbox" }, { signal: ctx.signal, toolContext: ctx, onTool: (activity) => activities.push(activity) });
+  assert.equal(result.isError, false);
+  assert.match(result.text, /No sign-in was started by this tool/);
+  const done = activities.at(-1)!;
+  assert.deepEqual(done.appConnection, { appId: "gmail", reason: "To summarize your inbox" });
+  assert.equal(done.status, "done");
+  assert.deepEqual(connectionOffers([done, { ...done, id: "repeat" }]), [done.appConnection]);
+  assert.deepEqual(connectionOffers([{ ...done, status: "denied" }, { ...done, name: "other_tool" }]), []);
+  assert.deepEqual(connectionOffers([{ ...done, appConnection: { appId: "__proto__" } }]), []);
+  const invalid = await tool.run({ app_id: "github" }, ctx);
+  assert.equal(invalid.isError, true);
+  assert.equal(invalid.appConnection, undefined);
+  const trimmed = await tool.run({ app_id: "gmail", reason: "a".repeat(1000) }, ctx);
+  assert.equal(trimmed.appConnection?.reason?.length, 400);
+  assert.equal(toolKeyFor(tool.name), "apps.offer");
+  assert.equal(defaultDecision(toolKeyFor(tool.name)), "allow", "the user still has to click Connect");
+  const account = { appId: "gmail", slug: "gmail", accountId: "account", status: "ACTIVE" };
+  assert.equal(appConnected({ configured: true, accounts: [account], connecting: [] }, "gmail"), true);
+  assert.equal(appConnected({ configured: false, accounts: [account], connecting: [] }, "gmail"), false);
+  assert.equal(appConnected({ configured: true, accounts: [{ ...account, status: "INITIALIZING" }], connecting: [] }, "gmail"), false);
+  assert.equal(appConnected(undefined, "gmail"), false);
+  const message: Message = { id: "reply", author: "bot", at: 0, runDone: true, completion: "finished", tools: [done], body: { kind: "text", text: "Use the card to connect Gmail." } };
+  assert.equal(resultCardFor(message, true), null, "an authorization offer is not completed work");
+  const thread: Thread = { id: "thread", botId: "bot", title: "First task", at: 0, status: "active", firstTask: true, messages: [message] };
+  const task = { botId: "bot", prompt: "Summarize my inbox", choices: [], threadId: thread.id };
+  assert.equal(firstTaskPhase(task, thread, false, {}, []), "waiting");
+  assert.equal(firstTaskPhase(task, thread, false, {}, [], ["gmail"]), "waiting", "connecting alone does not finish the actual task");
+  assert.equal(firstTaskPhase(task, { ...thread, messages: [{ ...message, completion: "stopped" }] }, false, {}, []), "attention");
+  assert.equal(firstTaskPhase(task, { ...thread, messages: [{ ...message, body: { kind: "error", text: "Provider disconnected" } }] }, false, {}, []), "attention");
+  console.log("app connection checks passed");
+}
+void main().catch((error) => { console.error(error); process.exitCode = 1; });

@@ -10,14 +10,17 @@ import type {
   RunSnapshot,
   PluginCandidate,
 } from "./host/protocol";
+import type { CreditsStatus, CrewEvent, CrewPlan, CrewRules } from "./lib/crew";
 import type { AgentPayload, SharePart, ShareSummary } from "./lib/agentSnapshot";
 import type { LocalWriteResult, OpenedShare, ReceivedShare } from "./host/share";
+import type { LibraryEntry } from "./host/library";
 import type { OrgoComputer, OrgoSize, OrgoStatus } from "./host/orgo";
 import type { PrivateStatus } from "./host/privateDesktop";
 import type { TailnetPeer, TailscaleStatus } from "./host/tailscale";
-import type { McpServer, ModelEntry, ProviderConnection } from "./types";
+import type { CrewAgentPoll, McpServer, ModelEntry, ProviderConnection } from "./types";
 import type { ChatGPTStatus } from "./host/chatgpt";
 import type { AppsStatus } from "./host/composio";
+import type { ServiceKey as ServiceKeyInfo } from "./host/serviceKeys";
 
 export {};
 
@@ -109,7 +112,7 @@ export interface SentShare {
   responded_at: string | null;
 }
 
-export type { LocalWriteResult, OpenedShare, ReceivedShare };
+export type { LibraryEntry, LocalWriteResult, OpenedShare, ReceivedShare };
 export type { OrgoComputer, OrgoSize, OrgoStatus, PrivateStatus, TailscaleStatus };
 /** the other machines on the tailnet (without their SSH host keys) */
 export interface TailnetMachines {
@@ -225,6 +228,11 @@ declare global {
         list: () => Promise<string[]>;
         status: () => Promise<{ encrypted: boolean; path: string }>;
       };
+      serviceKeys?: {
+        list: () => Promise<ServiceKeyInfo[]>;
+        add: (input: { name: string; url: string; key: string; header?: string; scheme?: "bearer" | "raw"; note?: string }) => Promise<ServiceKeyInfo>;
+        remove: (id: string) => Promise<void>;
+      };
       pickFolder?: () => Promise<string | null>;
       power?: { keepAwake: (on: boolean) => Promise<boolean> };
       browser?: {
@@ -268,6 +276,37 @@ declare global {
         remove: () => Promise<void>;
         screenshot: () => Promise<{ url: string; width: number; height: number }>;
       };
+      credits?: {
+        status: () => Promise<CreditsStatus>;
+        /** lists the models through the main process, which carries the crew's key */
+        test: () => Promise<ModelEntry[]>;
+        /** the crew's price over list price, null until the host has heard it from the server */
+        markup: () => Promise<number | null>;
+        onMarkup: (fn: (markup: number) => void) => () => void;
+      };
+      billing?: {
+        /** opens the checkout page in the browser */
+        checkout: (item: { item: "crew_plan"; seats: number } | { item: "crew_credits" | "my_credits"; pack: 10 | 25 }) => Promise<void>;
+        seats: (seats: number) => Promise<void>;
+        /** opens the page for managing the subscription in the browser */
+        portal: () => Promise<void>;
+        /** picks up payments not applied yet; resolves to how many it applied */
+        recover: () => Promise<number>;
+      };
+      crew?: {
+        plan: () => Promise<CrewPlan | null>;
+        createCrew: (name: string) => Promise<void>;
+        renameCrew: (name: string) => Promise<void>;
+        invite: (email: string) => Promise<void>;
+        revokeInvite: (id: string) => Promise<void>;
+        respondInvite: (id: string, accept: boolean) => Promise<void>;
+        removeMember: (userId: string) => Promise<void>;
+        /** captain only; returns the rules now in force */
+        setRules: (rules: Partial<CrewRules>) => Promise<CrewRules>;
+        activity: (opts?: { before?: number; member?: string; page?: number }) => Promise<CrewEvent[]>;
+        leave: () => Promise<void>;
+        deleteCrew: () => Promise<void>;
+      };
       share?: {
         preview: (payload: AgentPayload, parts: SharePart[]) => Promise<ShareSummary>;
         send: (payload: AgentPayload, parts: SharePart[], email: string) => Promise<SentShare>;
@@ -277,6 +316,26 @@ declare global {
         open: (id: string) => Promise<OpenedShare>;
         respond: (id: string, answer: "accepted" | "declined") => Promise<void>;
         writeLocal: (id: string, botId: string) => Promise<LocalWriteResult>;
+      };
+      library?: {
+        list: () => Promise<LibraryEntry[]>;
+        /** a new entry (entryId null) or a new version; returns the entry to stamp on the agent */
+        publish: (payload: AgentPayload, parts: SharePart[], entryId: string | null) => Promise<{ id: string; version: number }>;
+        open: (id: string) => Promise<OpenedShare>;
+        writeLocal: (id: string, botId: string) => Promise<LocalWriteResult>;
+        mergeLearned: (id: string, botId: string) => Promise<{ lessons: number; playbooks: number }>;
+        remove: (id: string) => Promise<void>;
+      };
+      crewAgents?: {
+        create: (setup: Record<string, unknown>) => Promise<{ id: string; version: number }>;
+        /** `base[path]` = the version of that path the editor last saw; paths changed meanwhile come back in `skipped` */
+        edit: (id: string, patch: Record<string, unknown>, base: Record<string, number>) => Promise<{ version: number; skipped: string[] }>;
+        stop: (id: string) => Promise<void>;
+        /**
+         * links: local agent id -> crew agent id. The state comes from a fresh my_plan: ok, paused (a crew
+         * under two seats), none (no crew) or signedOut. `resync` reads the whole crew once.
+         */
+        poll: (links: Record<string, string>, opts?: { resync?: boolean }) => Promise<CrewAgentPoll>;
       };
       account?: {
         status: () => Promise<AccountStatus>;
@@ -382,6 +441,8 @@ declare global {
         removeKey: () => Promise<AppsStatus>;
         connect: (appId: string) => Promise<AppsStatus>;
         cancel: (appId: string) => Promise<void>;
+        openSignIn: (appId: string) => Promise<void>;
+        copySignInLink: (appId: string) => Promise<void>;
         disconnect: (appId: string) => Promise<AppsStatus>;
         onStatus: (cb: (s: AppsStatus) => void) => () => void;
       };

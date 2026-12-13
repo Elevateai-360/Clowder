@@ -2,6 +2,7 @@ import type { AppState } from "../state/store";
 import type { Bot, McpServer } from "../types";
 import { callTool, listTools, type McpTool } from "./mcp";
 import { proxyFetch } from "./transport";
+import { appConnectionTool, connectableApps } from "./appConnections";
 
 export interface ToolContext {
   botId: string;
@@ -15,6 +16,7 @@ export interface ToolOutcome {
   text: string;
   isError?: boolean;
   denied?: boolean;
+  appConnection?: { appId: string; reason?: string };
   /** a file the tool wrote, relative to the working folder */
   path?: string;
   /** a picture for the model to look at (e.g. a screenshot), base64 */
@@ -142,6 +144,10 @@ export async function buildTools(
   const off = new Set(bot.disabledTools ?? []);
   const { features } = state.prefs;
   const client: ClientTool[] = [];
+  if (window.desktop?.apps) {
+    const offer = appConnectionTool(connectableApps(state.apps, bot.disabledTools).map((a) => a.id));
+    if (offer) client.push(offer);
+  }
 
   const web = features.webTools && !off.has("web");
   // a page fetch needs the desktop app's proxy: in a browser most sites refuse cross-origin reads

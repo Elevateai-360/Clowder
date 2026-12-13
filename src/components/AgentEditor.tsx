@@ -2,14 +2,18 @@ import { useMemo, useState } from "react";
 import { Check, Crown, Share2, TerminalSquare, TriangleAlert, ChevronDown } from "lucide-react";
 import { ACP_PRESETS } from "../host/protocol";
 import { allConnections, modelRef } from "../lib/providers";
+import { changedFields } from "../lib/agentForm";
 import { closeSheet, createBot, openSheet, setChief, toast, updateBot } from "../state/actions";
 import { useApp } from "../state/store";
+import { creditsAvailable } from "../lib/crew";
+import { useCrewPlan } from "../state/crew";
 import { CatAvatar } from "./CatAvatar";
 import { Sheet, Switch } from "./Sheet";
 import { AgentFolder, BackupModels, MemorySection, ProfileHistory, useToolSizes } from "./AgentExtras";
-import type { SlashCommand } from "../types";
+import type { Bot, SlashCommand } from "../types";
 import { AgentApiKey, AgentVoice } from "./VoiceAndApi";
 import { LearnedSection } from "./LearnedSection";
+import { CrewShareRow, EDIT_REFUSED_NOTE, useCrewAgentRights } from "./CrewAgentBits";
 
 const COLORS: [string, string][] = [
   ["#ff7a85", "#e8434f"],
@@ -29,6 +33,60 @@ const TEMPLATES = [
   { name: "Planner", role: "Project planner", instructions: "Turn goals into concrete steps with owners and dates." },
 ];
 
+interface FormValues {
+  name: string;
+  role: string;
+  instructions: string;
+  color: [string, string];
+  model: string;
+  picked: string[];
+  disabled: string[];
+  runsOn: string;
+  command: string;
+  budget: string;
+  paused: boolean;
+  backups: string[];
+  memoryOn: boolean;
+  upkeep: boolean;
+  learnOn: boolean;
+  checkDone: boolean;
+  browserChoice: string;
+  commands: SlashCommand[];
+  voice: string;
+  speakReplies: boolean;
+}
+
+/** Bot fields the crew shares (the same paths as the crew setup): read-only when the crew's rules lock the agent. */
+const SHARED_KEYS = ["name", "from", "to", "role", "instructions", "thinking", "skills", "disabledTools", "commands", "checkBeforeDone", "learning"];
+
+/** The agent fields a form state stands for (the same for the form as it opened and as it is). */
+function toPatch(v: FormValues) {
+  return {
+    name: v.name.trim(),
+    role: v.role.trim() || "General assistant",
+    instructions: v.instructions.trim(),
+    from: v.color[0],
+    to: v.color[1],
+    modelId: v.model,
+    skills: v.picked,
+    disabledTools: v.disabled,
+    budget: Number(v.budget) > 0 ? Number(v.budget) : undefined,
+    paused: v.paused,
+    backupModels: v.backups.filter((m) => m !== v.model),
+    memory: v.memoryOn,
+    memoryUpkeep: v.upkeep,
+    learning: v.learnOn,
+    checkBeforeDone: v.checkDone,
+    ownBrowser: v.browserChoice === "own",
+    browserProfile: v.browserChoice !== "own" && v.browserChoice !== "shared" ? v.browserChoice : undefined,
+    voice: v.voice,
+    speakReplies: v.speakReplies,
+    commands: v.commands.filter((c) => c.name.trim() && c.prompt.trim()).map((c) => ({ ...c, name: c.name.trim().replace(/^\//, "").replace(/\s+/g, "-").toLowerCase() })),
+    computerLabel: `${v.name.trim()}'s screen`,
+    engine: v.runsOn === "model" ? undefined : { kind: "acp" as const, preset: v.runsOn, command: (v.command.trim() || ACP_PRESETS[v.runsOn]?.command || "").trim() },
+  } satisfies Partial<Bot>;
+}
+
 /** Create a new agent, or edit one ("Edit profile" in the agent menu). */
 export function AgentEditor() {
   const editingId = useApp((s) => s.ui.editingBotId);
@@ -37,31 +95,54 @@ export function AgentEditor() {
   const connections = useApp((s) => s.connections);
   const defaultModel = useApp((s) => s.prefs.defaultModel);
   const existing = editingId ? bots.find((b) => b.id === editingId) : undefined;
-
-  const [name, setName] = useState(existing?.name ?? "");
-  const [role, setRole] = useState(existing?.role ?? "");
-  const [instructions, setInstructions] = useState(existing?.instructions ?? "");
-  const [color, setColor] = useState<[string, string]>(existing ? [existing.from, existing.to] : COLORS[6]!);
-  const [model, setModel] = useState(existing?.modelId ?? defaultModel);
-  const [picked, setPicked] = useState<string[]>(existing?.skills ?? []);
-  const [disabled, setDisabled] = useState<string[]>(existing?.disabledTools ?? []);
-  // "model" or a CLI preset id (or "custom"): what answers for this agent
-  const [runsOn, setRunsOn] = useState<string>(existing?.engine?.preset ?? "model");
-  const [command, setCommand] = useState(existing?.engine?.command ?? "");
-  const [budget, setBudget] = useState(existing?.budget ? String(existing.budget) : "");
-  const [paused, setPaused] = useState(!!existing?.paused);
-  const [backups, setBackups] = useState<string[]>(existing?.backupModels ?? []);
-  const [memoryOn, setMemoryOn] = useState(existing?.memory !== false);
-  const [upkeep, setUpkeep] = useState(existing?.memoryUpkeep !== false);
-  const [learnOn, setLearnOn] = useState(existing?.learning !== false);
-  const [checkDone, setCheckDone] = useState(!!existing?.checkBeforeDone);
   const browserProfiles = useApp((s) => s.prefs.browserProfiles) ?? [];
-  const [browserChoice, setBrowserChoice] = useState<string>(
-    existing?.browserProfile && browserProfiles.some((p) => p.id === existing.browserProfile) ? existing.browserProfile : existing?.ownBrowser ? "own" : "shared",
-  );
-  const [commands, setCommands] = useState<SlashCommand[]>(existing?.commands ?? []);
-  const [voice, setVoice] = useState(existing?.voice ?? "");
-  const [speakReplies, setSpeakReplies] = useState(!!existing?.speakReplies);
+  // the crew's rules may make a crew agent's shared fields (setup) read-only here; private ones stay editable
+  const locked = !useCrewAgentRights(existing).canEdit;
+
+  // the form as it opened: Save sends only what moved from it (a crew agent may change meanwhile)
+  const [opened] = useState<FormValues>(() => ({
+    name: existing?.name ?? "",
+    role: existing?.role ?? "",
+    instructions: existing?.instructions ?? "",
+    color: existing ? [existing.from, existing.to] : COLORS[6]!,
+    model: existing?.modelId ?? defaultModel,
+    picked: existing?.skills ?? [],
+    disabled: existing?.disabledTools ?? [],
+    runsOn: existing?.engine?.preset ?? "model",
+    command: existing?.engine?.command ?? "",
+    budget: existing?.budget ? String(existing.budget) : "",
+    paused: !!existing?.paused,
+    backups: existing?.backupModels ?? [],
+    memoryOn: existing?.memory !== false,
+    upkeep: existing?.memoryUpkeep !== false,
+    learnOn: existing?.learning !== false,
+    checkDone: !!existing?.checkBeforeDone,
+    browserChoice: existing?.browserProfile && browserProfiles.some((p) => p.id === existing.browserProfile) ? existing.browserProfile : existing?.ownBrowser ? "own" : "shared",
+    commands: existing?.commands ?? [],
+    voice: existing?.voice ?? "",
+    speakReplies: !!existing?.speakReplies,
+  }));
+  const [name, setName] = useState(opened.name);
+  const [role, setRole] = useState(opened.role);
+  const [instructions, setInstructions] = useState(opened.instructions);
+  const [color, setColor] = useState<[string, string]>(opened.color);
+  const [model, setModel] = useState(opened.model);
+  const [picked, setPicked] = useState<string[]>(opened.picked);
+  const [disabled, setDisabled] = useState<string[]>(opened.disabled);
+  // "model" or a CLI preset id (or "custom"): what answers for this agent
+  const [runsOn, setRunsOn] = useState<string>(opened.runsOn);
+  const [command, setCommand] = useState(opened.command);
+  const [budget, setBudget] = useState(opened.budget);
+  const [paused, setPaused] = useState(opened.paused);
+  const [backups, setBackups] = useState<string[]>(opened.backups);
+  const [memoryOn, setMemoryOn] = useState(opened.memoryOn);
+  const [upkeep, setUpkeep] = useState(opened.upkeep);
+  const [learnOn, setLearnOn] = useState(opened.learnOn);
+  const [checkDone, setCheckDone] = useState(opened.checkDone);
+  const [browserChoice, setBrowserChoice] = useState<string>(opened.browserChoice);
+  const [commands, setCommands] = useState<SlashCommand[]>(opened.commands);
+  const [voice, setVoice] = useState(opened.voice);
+  const [speakReplies, setSpeakReplies] = useState(opened.speakReplies);
   const desktop = !!window.desktop?.host;
   // Simple mode keeps the form short; everything else is one click away
   const advancedMode = useApp((s) => s.prefs.advanced);
@@ -80,44 +161,24 @@ export function AgentEditor() {
     ...mcpServers.map((s) => ({ id: s.id, label: `MCP · ${s.name}`, note: s.enabled ? "" : "server disabled" })),
   ];
 
+  // Clowder credits can be newly picked only while the crew is paid; an agent already on them keeps its model
+  const credits = creditsAvailable(useCrewPlan());
   const options = useMemo(
-    () => allConnections(connections).filter((c) => c.enabled).flatMap((c) => c.models.map((m) => ({ value: modelRef(c.id, m.id), label: `${c.name} · ${m.label}` }))),
-    [connections],
+    () => allConnections(connections).filter((c) => c.enabled && (credits || c.kind !== "credits" || opened.model.startsWith(`${c.id}::`))).flatMap((c) => c.models.map((m) => ({ value: modelRef(c.id, m.id), label: `${c.name} · ${m.label}` }))),
+    [connections, credits, opened.model],
   );
   const clash = bots.some((b) => b.id !== existing?.id && b.name.toLowerCase() === name.trim().toLowerCase());
   const cliCommand = runsOn === "model" ? "" : command.trim() || ACP_PRESETS[runsOn]?.command || "";
   const ready = name.trim().length > 0 && !clash && /^[\w .'-]+$/.test(name.trim()) && (runsOn === "model" || cliCommand.length > 0);
 
   const save = () => {
-    const patch = {
-      name: name.trim(),
-      role: role.trim() || "General assistant",
-      instructions: instructions.trim(),
-      from: color[0],
-      to: color[1],
-      modelId: model,
-      skills: picked,
-      disabledTools: disabled,
-      budget: Number(budget) > 0 ? Number(budget) : undefined,
-      paused,
-      backupModels: backups.filter((m) => m !== model),
-      memory: memoryOn,
-      memoryUpkeep: upkeep,
-      learning: learnOn,
-      checkBeforeDone: checkDone,
-      ownBrowser: browserChoice === "own",
-      browserProfile: browserChoice !== "own" && browserChoice !== "shared" ? browserChoice : undefined,
-      voice,
-      speakReplies,
-      commands: commands.filter((c) => c.name.trim() && c.prompt.trim()).map((c) => ({ ...c, name: c.name.trim().replace(/^\//, "").replace(/\s+/g, "-").toLowerCase() })),
-      computerLabel: `${name.trim()}'s screen`,
-      engine:
-        runsOn === "model"
-          ? undefined
-          : { kind: "acp" as const, preset: runsOn, command: (command.trim() || ACP_PRESETS[runsOn]?.command || "").trim() },
-    };
+    const patch = toPatch({ name, role, instructions, color, model, picked, disabled, runsOn, command, budget, paused, backups, memoryOn, upkeep, learnOn, checkDone, browserChoice, commands, voice, speakReplies });
     if (existing) {
-      updateBot(existing.id, patch);
+      // only what changed in the form: a crewmate's edit pulled meanwhile isn't written back over
+      const changed = changedFields(toPatch(opened), patch, existing) as Record<string, unknown>;
+      // the rules may have locked this agent while the form was open: never write shared fields then
+      if (locked) for (const k of SHARED_KEYS) delete changed[k];
+      updateBot(existing.id, changed);
       toast(`${patch.name} updated`);
     } else {
       createBot(patch);
@@ -129,6 +190,11 @@ export function AgentEditor() {
   return (
     <Sheet title={existing ? `Edit ${existing.name}` : "New agent"} subtitle="Every agent has its own threads, can see the team's context, and can be asked things by teammates." onClose={closeSheet} width="max-w-[640px]">
       <div className="space-y-4 p-5">
+        {locked && (
+          <p id="crew-lock-note" role="status" className="rounded-[10px] bg-white/[0.04] px-3 py-2 text-[12px] leading-4 text-ink-secondary ring-1 ring-white/[0.07]">
+            {EDIT_REFUSED_NOTE} Your private settings, like memory and model, you can still change.
+          </p>
+        )}
         {!existing && (
           <div className="flex flex-wrap gap-1.5">
             {TEMPLATES.map((t) => (
@@ -150,7 +216,7 @@ export function AgentEditor() {
 
         <div className="flex items-start gap-4">
           <CatAvatar bot={{ id: existing?.id ?? "preview", from: color[0], to: color[1] }} size={64} />
-          <div className="min-w-0 flex-1 space-y-3">
+          <Shared locked={locked} className="min-w-0 flex-1 space-y-3">
             <Field label="Name" error={clash ? "Another agent already has this name." : undefined}>
               <input autoFocus value={name} onChange={(e) => setName(e.target.value)} maxLength={24} placeholder="e.g. Nova" className={input} />
             </Field>
@@ -168,15 +234,17 @@ export function AgentEditor() {
                 </button>
               ))}
             </div>
-          </div>
+          </Shared>
         </div>
 
+        <Shared locked={locked} className="space-y-4">
         <Field label="Role" hint="Teammates see this when deciding who to ask.">
           <input value={role} onChange={(e) => setRole(e.target.value)} maxLength={60} placeholder="e.g. Market researcher" className={input} />
         </Field>
         <Field label="Instructions" hint="Standing guidance, part of every prompt.">
           <textarea value={instructions} onChange={(e) => setInstructions(e.target.value)} rows={4} placeholder="How should this agent work?" className={`${input} h-auto resize-y py-2 leading-5`} />
         </Field>
+        </Shared>
         {(showMore || runsOn !== "model") && (
         <Field label="Runs on" hint="A model, or a CLI agent on this computer.">
           <select
@@ -233,6 +301,7 @@ export function AgentEditor() {
         )}
         {showMore ? (
           <>
+        <Shared locked={locked}>
         <Field label="Skills">
           <div className="flex flex-wrap gap-1.5">
             {skills.map((s) => {
@@ -251,7 +320,9 @@ export function AgentEditor() {
             })}
           </div>
         </Field>
+        </Shared>
 
+        <Shared locked={locked}>
         <Field label="Tools" hint="What this agent may use beyond chatting.">
           <div className="flex flex-wrap gap-1.5">
             {toolGroups.map((g) => {
@@ -273,6 +344,7 @@ export function AgentEditor() {
             })}
           </div>
         </Field>
+        </Shared>
 
         {existing && (
           <div>
@@ -305,6 +377,7 @@ export function AgentEditor() {
           </select>
         </label>
 
+        <Shared locked={locked}>
         <label className="flex items-start justify-between gap-3 rounded-[12px] bg-white/[0.03] p-3 ring-1 ring-white/[0.06]">
           <span>
             <span className="block text-[12.5px] text-ink">Check before done</span>
@@ -312,7 +385,9 @@ export function AgentEditor() {
           </span>
           <Switch label="Check before done" checked={checkDone} onChange={setCheckDone} />
         </label>
+        </Shared>
 
+        <Shared locked={locked}>
         <div>
           <span className="mb-1 flex items-baseline justify-between">
             <span className="text-[12.5px] text-ink">Commands</span>
@@ -336,6 +411,7 @@ export function AgentEditor() {
             </button>
           </div>
         </div>
+        </Shared>
 
         <div>
           <span className="mb-1 block text-[12.5px] text-ink">Memory</span>
@@ -343,7 +419,7 @@ export function AgentEditor() {
             <>
               <MemorySection bot={existing} enabled={memoryOn} upkeep={upkeep} onEnabled={setMemoryOn} onUpkeep={setUpkeep} />
               <span className="mb-1 mt-3 block text-[12.5px] text-ink">What it learned</span>
-              <LearnedSection bot={existing} enabled={learnOn && memoryOn} onEnabled={setLearnOn} onCommand={(c) => setCommands((l) => [...l, c])} />
+              <LearnedSection bot={existing} enabled={learnOn && memoryOn} onEnabled={setLearnOn} locked={locked} onCommand={(c) => !locked && setCommands((l) => [...l, c])} />
             </>
           ) : (
             <label className="flex items-center justify-between gap-3 rounded-[12px] bg-white/[0.03] p-3 text-[12.5px] text-ink ring-1 ring-white/[0.06]">
@@ -416,6 +492,8 @@ export function AgentEditor() {
           </label>
         )}
 
+        {existing && <CrewShareRow bot={existing} />}
+
         <div className="flex items-center justify-between gap-2 pt-1">
           <div className="flex items-center gap-4">
             {existing && !existing.chief && (
@@ -438,6 +516,15 @@ export function AgentEditor() {
         </div>
       </div>
     </Sheet>
+  );
+}
+
+/** A group of a crew agent's shared fields: read-only (dimmed) while the crew's rules don't let this person change them. */
+function Shared({ locked, className = "", children }: { locked: boolean; className?: string; children: React.ReactNode }) {
+  return (
+    <fieldset disabled={locked} aria-describedby={locked ? "crew-lock-note" : undefined} className={`m-0 min-w-0 border-0 p-0 ${locked ? "opacity-60" : ""} ${className}`}>
+      {children}
+    </fieldset>
   );
 }
 

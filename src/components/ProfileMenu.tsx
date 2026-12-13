@@ -6,6 +6,7 @@ import {
   CreditCard,
   Hamburger,
   HelpCircle,
+  Library,
   LogOut,
   Keyboard,
   Laptop,
@@ -21,6 +22,9 @@ import {
 import { useDismiss } from "../hooks";
 import { openSheet, toast } from "../state/actions";
 import { getState, setUi, useApp } from "../state/store";
+import { useCrewPlan } from "../state/crew";
+import { updatesAvailable } from "../lib/library";
+import { useLibrary, useLibraryAvailable } from "../state/library";
 import { initials } from "./Sidebar";
 import { useAccount } from "./SignIn";
 
@@ -29,7 +33,12 @@ export function ProfileMenu() {
   const name = useApp((s) => s.prefs.displayName);
   const [sub, setSub] = useState<"place" | "help" | null>(null);
   const account = useAccount();
+  const crew = useCrewPlan();
   const user = account?.user;
+  const bots = useApp((s) => s.bots);
+  const library = useLibrary();
+  const libraryOpen = useLibraryAvailable();
+  const updates = libraryOpen ? updatesAvailable(library, bots) : 0;
   useDismiss(ref, () => setUi({ profileOpen: false }));
 
   const item = (icon: React.ReactNode, label: string, onClick: () => void, extra?: React.ReactNode, sublabel?: string) => (
@@ -76,8 +85,10 @@ export function ProfileMenu() {
       {item(<Network size={14} />, "Team map", () => openSheet("team"))}
       {item(<Rocket size={14} />, "Published apps", () => openSheet("published"))}
       {item(<Hamburger size={14} />, "Skill Burgers", () => openSheet("skills"))}
+      {libraryOpen &&
+        item(<Library size={14} />, "Crew library", () => openSheet("library"), undefined, updates ? `${updates} update${updates === 1 ? "" : "s"} available` : undefined)}
       <Divider />
-      {item(<CreditCard size={14} />, "Plan & billing", () => openSheet("settings", { section: "billing" }), undefined, "Free · local")}
+      {item(<CreditCard size={14} />, "Plan & billing", () => openSheet("settings", { section: "billing" }), undefined, crew?.plan === "crew" && crew.crew ? `Crew · ${crew.crew.members.length} people` : crew ? "Free" : "Free · local")}
       <div className="relative">
         {item(<Repeat size={14} />, "Switch place", () => setSub(sub === "place" ? null : "place"), <ChevronRight size={13} className={`text-ink-tertiary transition-transform ${sub === "place" ? "rotate-90" : ""}`} />)}
         <div className="collapsible" data-open={sub === "place"}>

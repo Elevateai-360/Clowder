@@ -1,6 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
-import { Check, Copy, Lock, Loader2, Send, ShieldCheck, Undo2 } from "lucide-react";
-import { closeSheet, toast } from "../state/actions";
+import { BookUp, Check, Copy, Lock, Loader2, Send, ShieldCheck, Undo2 } from "lucide-react";
+import { closeSheet, openSheet, toast } from "../state/actions";
+import { refreshCrewPlan, useCrewPlan } from "../state/crew";
+import { publishToLibrary } from "../state/library";
+import { canPublishLibrary, canShareOutside, FREE_SHARES } from "../lib/crew";
 import { getState, useApp } from "../state/store";
 import { buildAgentPayload, normalizeEmail, SHARE_PARTS, type SharePart, type ShareSummary } from "../lib/agentSnapshot";
 import type { SentShare } from "../desktop";
@@ -30,6 +33,7 @@ export function ShareAgent() {
   const bot = useApp((s) => s.bots.find((b) => b.id === botId));
   const skills = useApp((s) => s.skills);
   const account = useAccount();
+  const plan = useCrewPlan();
   const api = window.desktop?.share;
 
   const [email, setEmail] = useState("");
@@ -40,10 +44,31 @@ export function ShareAgent() {
   const [sendError, setSendError] = useState<string | null>(null);
   const [sent, setSent] = useState<SentShare | null>(null);
   const [history, setHistory] = useState<SentShare[] | null>(null);
+  const [target, setTarget] = useState<"person" | "library">("person");
+  // once the user picks, focus stays on the choice instead of jumping to the email field
+  const [picked, setPicked] = useState(false);
+  const pick = (next: "person" | "library") => {
+    setPicked(true);
+    setTarget(next);
+  };
+  const [publishing, setPublishing] = useState(false);
 
   const canShare = !!api && !!account?.configured && !!account.user;
   const recipient = normalizeEmail(email);
   const toSelf = !!recipient && recipient === account?.user?.email;
+  const crewmate = plan?.plan === "crew" && !!recipient && !!plan.crew?.members.some((m) => m.email.toLowerCase() === recipient);
+  // a crew that only lets crewmates share inside it: block a non-crewmate recipient before sending (the database refuses too)
+  const outsideBlocked = !!recipient && !crewmate && !canShareOutside(plan);
+  const libraryBlocked = !canPublishLibrary(plan);
+  const outOfShares = !!plan && !crewmate && plan.sharesLeft <= 0;
+  // the crew library is for paid crews only; without one (or without its desktop half) it's people only
+  const paid = !!plan?.crew && plan.crew.seats >= 2 && !!window.desktop?.library;
+  const toLibrary = paid && target === "library";
+
+  // the plan may be minutes old: check it again so a stale one doesn't block Send
+  useEffect(() => {
+    void refreshCrewPlan();
+  }, []);
 
   // what would go, recounted when the choice of parts changes
   useEffect(() => {
@@ -79,7 +104,7 @@ export function ShareAgent() {
   if (!bot) return null;
 
   const send = async () => {
-    if (!api || !recipient) return;
+    if (!api || !recipient || outsideBlocked) return;
     setSending(true);
     setSendError(null);
     try {
@@ -87,11 +112,19 @@ export function ShareAgent() {
       const row = await api.send(payload, parts, recipient);
       setSent(row);
       loadHistory();
+      void refreshCrewPlan();
     } catch (e) {
       setSendError(cleanError(e));
     } finally {
       setSending(false);
     }
+  };
+
+  const publish = async () => {
+    setPublishing(true);
+    const ok = await publishToLibrary(bot.id, parts);
+    setPublishing(false);
+    if (ok) closeSheet();
   };
 
   const invite = sent
@@ -101,7 +134,16 @@ export function ShareAgent() {
   const toggle = (p: SharePart) => setParts((cur) => (cur.includes(p) ? cur.filter((x) => x !== p) : SHARE_PARTS.filter((x) => x === p || cur.includes(x))));
 
   return (
-    <Sheet title={`Share ${bot.name}`} subtitle="Send a copy to a teammate's Google account. They get their own copy; yours stays as it is." onClose={closeSheet} width="max-w-[620px]">
+    <Sheet
+      title={`Share ${bot.name}`}
+      subtitle={
+        toLibrary
+          ? "Publish a copy to your crew library. Crewmates add their own copy; yours stays as it is."
+          : "Send a copy to a teammate's Google account. They get their own copy; yours stays as it is."
+      }
+      onClose={closeSheet}
+      width="max-w-[620px]"
+    >
       <div className="space-y-4 p-5">
         {!api ? (
           <p className="text-[12.5px] text-ink-tertiary">Sharing agents needs the desktop app.</p>
@@ -158,23 +200,92 @@ export function ShareAgent() {
               </div>
             </div>
 
-            <label className="block">
-              <span className="mb-1.5 block text-[12.5px] text-ink">Teammate's Google email</span>
-              <input
-                type="email"
-                value={email}
-                autoFocus
-                onChange={(e) => setEmail(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && recipient && !sending) void send();
-                }}
-                placeholder="name@gmail.com"
-                aria-invalid={!!email && !recipient}
-                className="h-10 w-full rounded-[9px] bg-field px-3 text-[13px] text-ink outline-none ring-1 ring-white/[0.08] focus:ring-white/25"
-              />
-              {email && !recipient && <span className="mt-1 block text-[11.5px] text-danger">That doesn't look like an email address.</span>}
-              {toSelf && <span className="mt-1 block text-[11.5px] text-ink-tertiary">That's you. Handy for moving an agent to another computer.</span>}
-            </label>
+            {paid && (
+              <div role="radiogroup" aria-label="Share with" className="grid grid-cols-2 gap-1 rounded-[10px] bg-white/[0.03] p-1 ring-1 ring-white/[0.06]">
+                {(
+                  [
+                    ["person", "A person"],
+                    ["library", "Crew library"],
+                  ] as const
+                ).map(([value, label]) => {
+                  const on = target === value;
+                  return (
+                    <button
+                      key={value}
+                      type="button"
+                      role="radio"
+                      aria-checked={on}
+                      tabIndex={on ? 0 : -1}
+                      data-value={value}
+                      onClick={() => pick(value)}
+                      onKeyDown={(e) => {
+                        if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(e.key)) return;
+                        e.preventDefault();
+                        const next = target === "person" ? "library" : "person";
+                        pick(next);
+                        e.currentTarget.parentElement?.querySelector<HTMLElement>(`[data-value="${next}"]`)?.focus();
+                      }}
+                      className={`h-8 rounded-[7px] text-[12.5px] transition ${on ? "bg-white/[0.08] text-ink ring-1 ring-white/[0.12]" : "text-ink-secondary hover:text-ink"}`}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {toLibrary ? (
+              <p className="text-[12px] leading-5 text-ink-tertiary">
+                {libraryBlocked ? "Only the captain can publish to the crew library. " : ""}
+                {bot.libraryEntry
+                  ? "Already in your crew library. Publishing an update gives crewmates who added it the new setup; their own work stays."
+                  : "Everyone in your crew can add their own copy. Library publishes don't use your free shares."}
+              </p>
+            ) : (
+              <div>
+                <label htmlFor="share-email" className="mb-1.5 block text-[12.5px] text-ink">
+                  Teammate's Google email
+                </label>
+                <input
+                  id="share-email"
+                  aria-describedby="share-email-hint"
+                  type="email"
+                  value={email}
+                  autoFocus={!picked}
+                  onChange={(e) => setEmail(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && recipient && !sending && !outOfShares && !outsideBlocked) void send();
+                  }}
+                  placeholder="name@gmail.com"
+                  aria-invalid={!!email && !recipient}
+                  className="h-10 w-full rounded-[9px] bg-field px-3 text-[13px] text-ink outline-none ring-1 ring-white/[0.08] focus:ring-white/25"
+                />
+                <div id="share-email-hint">
+                  {email && !recipient && <span className="mt-1 block text-[11.5px] text-danger">That doesn't look like an email address.</span>}
+                  {toSelf && <span className="mt-1 block text-[11.5px] text-ink-tertiary">That's you. Handy for moving an agent to another computer.</span>}
+                  {outsideBlocked ? (
+                    <span role="status" className="mt-1 block text-[11.5px] leading-4 text-danger">
+                      Your crew only allows sharing agents with crewmates.
+                    </span>
+                  ) : crewmate ? (
+                    <span className="mt-1.5 inline-block rounded-full bg-emerald-400/15 px-2 py-0.5 text-[11px] text-emerald-300">Crewmate · free to share</span>
+                  ) : outOfShares ? (
+                    <p className="mt-1 text-[11.5px] leading-4 text-ink-secondary">
+                      <span role="status">You've used your {FREE_SHARES} free shares this month. Shares between crewmates on a Crew plan are unlimited.</span>{" "}
+                      <button type="button" onClick={() => openSheet("settings", { section: "billing" })} className="text-accent underline-offset-2 hover:underline">
+                        See the Crew plan
+                      </button>
+                    </p>
+                  ) : (
+                    plan && (
+                      <span className="mt-1 block text-[11.5px] tabular-nums text-ink-tertiary">
+                        {plan.sharesLeft === 1 ? "1 free share" : `${plan.sharesLeft} free shares`} left this month
+                      </span>
+                    )
+                  )}
+                </div>
+              </div>
+            )}
 
             <div className={card}>
               <p className="mb-2 text-[12.5px] text-ink">What goes with it</p>
@@ -219,7 +330,7 @@ export function ShareAgent() {
             </div>
 
             {previewError && <p className="text-[12px] text-danger">{previewError}</p>}
-            {sendError && (
+            {sendError && !toLibrary && (
               <p role="alert" className="text-[12px] text-danger">
                 {sendError}
               </p>
@@ -227,15 +338,27 @@ export function ShareAgent() {
 
             <div className="flex items-center justify-between gap-3">
               <span className="text-[11.5px] tabular-nums text-ink-tertiary">{summary ? `${mb(summary.bytes)} packed` : ""}</span>
-              <button
-                type="button"
-                disabled={!recipient || sending || !summary}
-                onClick={() => void send()}
-                className="flex h-9 items-center gap-2 rounded-[9px] bg-accent px-4 text-[13px] font-medium text-accent-ink transition hover:brightness-110 disabled:opacity-40"
-              >
-                {sending ? <Loader2 size={14} className="animate-spin" /> : <Send size={14} />}
-                {sending ? "Sending…" : `Share ${bot.name}`}
-              </button>
+              {toLibrary ? (
+                <button
+                  type="button"
+                  disabled={publishing || !summary || libraryBlocked}
+                  onClick={() => void publish()}
+                  className="flex h-9 items-center gap-2 rounded-[9px] bg-accent px-4 text-[13px] font-medium text-accent-ink transition hover:brightness-110 disabled:opacity-40"
+                >
+                  {publishing ? <Loader2 size={14} className="animate-spin" /> : <BookUp size={14} />}
+                  {publishing ? "Publishing…" : bot.libraryEntry ? "Publish update" : "Publish to crew library"}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={!recipient || sending || !summary || outOfShares || outsideBlocked}
+                  onClick={() => void send()}
+                  className="flex h-9 items-center gap-2 rounded-[9px] bg-accent px-4 text-[13px] font-medium text-accent-ink transition hover:brightness-110 disabled:opacity-40"
+                >
+                  {sending ? <Loader2 size={14} className="animate-spin" /> : <Send size={14} />}
+                  {sending ? "Sending…" : `Share ${bot.name}`}
+                </button>
+              )}
             </div>
           </>
         )}

@@ -30,6 +30,32 @@ export function priceFor(
   return null;
 }
 
+/**
+ * Clowder credits cost the crew list price times the server's markup. The host learns the markup
+ * from the credits function; until then the server's default is assumed.
+ */
+export const DEFAULT_CREDITS_MARKUP = 1.25;
+let creditsMarkup = DEFAULT_CREDITS_MARKUP;
+
+export function setCreditsMarkup(markup: number): void {
+  if (Number.isFinite(markup) && markup >= 1) creditsMarkup = markup;
+}
+
+/** What a connection charges over the price of its models: the markup for credits, else 1. */
+export function markupFor(connection: Pick<ProviderConnection, "kind"> | undefined): number {
+  return connection?.kind === "credits" ? creditsMarkup : 1;
+}
+
+/** What `usage` cost on `connection`, markup included; null when the model has no price. */
+export function costFor(
+  usage: Pick<UsageRecord, "input" | "output" | "cacheRead" | "model">,
+  connection: Pick<ProviderConnection, "kind"> | undefined,
+  overrides: Record<string, Price>,
+): number | null {
+  const cost = costOf(usage, priceFor(usage.model, connection, overrides));
+  return cost === null ? null : cost * markupFor(connection);
+}
+
 export function costOf(
   usage: Pick<UsageRecord, "input" | "output" | "cacheRead">,
   price: Price | null,
@@ -59,7 +85,7 @@ export function spendSince(
   for (const r of usage) {
     if (r.at < since || !filter(r)) continue;
     const connection = connections.find((c) => c.id === r.connectionId);
-    const cost = costOf(r, priceFor(r.model, connection, overrides));
+    const cost = costFor(r, connection, overrides);
     if (cost === null) unpricedTokens += r.input + r.output + (r.cacheRead ?? 0);
     else total += cost;
   }

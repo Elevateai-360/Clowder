@@ -4,6 +4,8 @@ import { activeThreadId, isApprovalLive } from "./actions";
 import { useApp } from "./store";
 import { useReceivedShares, waitingShares } from "./sharing";
 import type { ReceivedShare } from "../desktop";
+import type { InviteToMe } from "../lib/crew";
+import { useCrewPlan } from "./crew";
 
 export interface InboxItem {
   thread: Thread;
@@ -12,8 +14,9 @@ export interface InboxItem {
 }
 
 /** What needs the user, what came back, what finished. */
-export function useInbox(): { needs: InboxItem[]; replies: InboxItem[]; finished: Thread[]; shares: ReceivedShare[]; count: number } {
+export function useInbox(): { needs: InboxItem[]; replies: InboxItem[]; finished: Thread[]; shares: ReceivedShare[]; crewInvites: InviteToMe[]; count: number } {
   const received = useReceivedShares();
+  const crewInvites = useCrewPlan()?.invitesToMe;
   const imported = useApp((s) => s.prefs.importedShares);
   const threads = useApp((s) => s.threads);
   const answers = useApp((s) => s.answers);
@@ -59,9 +62,10 @@ export function useInbox(): { needs: InboxItem[]; replies: InboxItem[]; finished
       .slice(0, 24);
     // agents shared with this user that aren't on the team yet
     const shares = waitingShares(received);
-    return { needs, replies: replies.slice(0, 30), finished, shares, count: needs.length + replies.length + shares.length };
+    const invites = crewInvites ?? [];
+    return { needs, replies: replies.slice(0, 30), finished, shares, crewInvites: invites, count: needs.length + replies.length + shares.length + invites.length };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [threads, answers, dismissed, seen, activeBotId, activeByBot, received, imported]);
+  }, [threads, answers, dismissed, seen, activeBotId, activeByBot, received, imported, crewInvites]);
 }
 
 export function useActiveBot() {

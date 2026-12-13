@@ -8,10 +8,13 @@ import { answerRecall } from "./state/learning";
 import { startCloudLoop } from "./state/cloud";
 import { WorkerScreen } from "./components/CloudDesktop";
 import { Welcome } from "./components/Welcome";
+import { FirstTaskGuide } from "./components/FirstTaskGuide";
+import { applyAppStatus } from "./state/appConnections";
 import { answerWorkspaceQueries } from "./lib/workspaceData";
 import { lazy, Suspense, useEffect, useState } from "react";
 import { useMediaQuery } from "./hooks";
 import { AgentEditor } from "./components/AgentEditor";
+import { CrewRemoveDialog } from "./components/CrewAgentBits";
 import { AppsPanel } from "./components/AppsPanel";
 import { AutomationsPanel } from "./components/AutomationsPanel";
 import { TasksPage } from "./components/TasksPage";
@@ -29,6 +32,7 @@ import { Sidebar } from "./components/Sidebar";
 import { SkillsPanel } from "./components/SkillsPanel";
 import { TeamMap } from "./components/TeamMap";
 import { ShareAgent } from "./components/ShareAgent";
+import { CrewLibrary } from "./components/CrewLibrary";
 import { startShareWatch } from "./state/sharing";
 import { UpdateModal } from "./components/UpdateModal";
 
@@ -51,7 +55,7 @@ import {
   setPrefs,
 } from "./state/actions";
 import { useActiveBot, useActiveThread } from "./state/selectors";
-import { applyRemote, DEFAULT_PREFS, getState, setState, setUi, useApp } from "./state/store";
+import { applyRemote, DEFAULT_PREFS, getState, setUi, useApp } from "./state/store";
 
 /** Fallback when the preload cannot report the platform it was launched with. */
 function detectPlatform(): "win32" | "darwin" | "linux" {
@@ -73,6 +77,7 @@ export default function App() {
   const theme = useApp((s) => s.prefs.theme);
   const bots = useApp((s) => s.bots);
   const [menu, setMenu] = useState<MenuAnchor | null>(null);
+  const [crewRemoving, setCrewRemoving] = useState<string | null>(null);
   const narrow = useMediaQuery("(max-width: 1023px)");
 
   const platform = window.desktop ? (window.desktop.platform ?? detectPlatform()) : "browser";
@@ -176,16 +181,8 @@ export default function App() {
   useEffect(() => {
     const broker = window.desktop?.apps;
     if (!broker) return;
-    const apply = (st: { configured: boolean; accounts: { appId: string }[] }) =>
-      setState((s) => ({
-        apps: s.apps.map((a) =>
-          a.id === "composio"
-            ? { ...a, connected: st.configured }
-            : { ...a, connected: st.configured && st.accounts.some((x) => x.appId === a.id) },
-        ),
-      }));
-    void broker.status().then(apply);
-    return broker.onStatus(apply);
+    void broker.status().then(applyAppStatus).catch(() => undefined);
+    return broker.onStatus(applyAppStatus);
   }, []);
 
   useEffect(() => {
@@ -258,6 +255,10 @@ export default function App() {
         toast(`${target.name} hidden`);
         break;
       case "delete":
+        if (target.crewAgent) {
+          setCrewRemoving(botId); // shared with the crew: remove just for me, or stop sharing
+          break;
+        }
         if (!window.confirm(`Delete ${target.name}? Its threads and settings go too. This can't be undone.`)) break;
         removeBot(botId);
         toast(`${target.name} deleted`);
@@ -307,6 +308,7 @@ export default function App() {
           <>
             <main className="flex min-w-0 flex-1 flex-col bg-canvas">
               <ChatHeader bot={bot} activeThread={thread} />
+              <FirstTaskGuide />
               <div key={thread?.id ?? bot.id} className="flex min-h-0 flex-1 animate-fade-in flex-col">
                 <div className="relative flex min-h-0 flex-1 flex-col">
                   <FindBar threadId={thread?.id} />
@@ -330,8 +332,10 @@ export default function App() {
       {ui.sheet === "team" && <TeamMap />}
       {ui.sheet === "agent" && <AgentEditor />}
       {ui.sheet === "share" && <ShareAgent />}
+      {crewRemoving && bots.some((b) => b.id === crewRemoving && b.crewAgent) && <CrewRemoveDialog bot={bots.find((b) => b.id === crewRemoving)!} onClose={() => setCrewRemoving(null)} />}
       {ui.sheet === "page" && <PinnedPageSheet />}
       {ui.sheet === "published" && <PublishedApps />}
+      {ui.sheet === "library" && <CrewLibrary />}
       {ui.sheet === "announcements" && <Announcements />}
       {ui.sheet === "help" && <Help />}
 

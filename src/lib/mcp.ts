@@ -52,7 +52,7 @@ async function readRpc(res: Response, id: number): Promise<unknown> {
   return reply.result;
 }
 
-async function call(server: McpServer, method: string, params: unknown, signal?: AbortSignal): Promise<unknown> {
+async function call(server: McpServer, method: string, params: unknown, signal?: AbortSignal, retrySession = true): Promise<unknown> {
   if (!sessions.has(server.id)) await initialize(server, signal);
   const id = ++rpcId;
   const res = await proxyFetch(server.url, {
@@ -61,10 +61,11 @@ async function call(server: McpServer, method: string, params: unknown, signal?:
     body: JSON.stringify({ jsonrpc: "2.0", id, method, params }),
     signal,
   });
-  if (res.status === 404 && sessions.get(server.id)) {
+  if (res.status === 404 && sessions.get(server.id) && retrySession) {
     // the server forgot our session; start over once
     sessions.delete(server.id);
-    return call(server, method, params, signal);
+    await res.body?.cancel();
+    return call(server, method, params, signal, false);
   }
   if (!res.ok) throw new Error(`${server.name} answered ${res.status} ${res.statusText}`.trim());
   return readRpc(res, id);

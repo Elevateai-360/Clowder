@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, Search } from "lucide-react";
 import { occurrences } from "../lib/schedule";
+import { isScheduled } from "../lib/taskTriggers";
 import { useApp } from "../state/store";
 import type { Automation, Bot } from "../types";
 import { blankDraft, type EditorRequest } from "./AutomationEditor";
@@ -66,7 +67,7 @@ export function AutomationCalendar({ onOpen }: { onOpen: (req: EditorRequest) =>
   const blocks = useMemo(() => {
     const byDay = new Map<number, Block[]>();
     for (const a of automations) {
-      if (a.trigger === "webhook") continue;
+      if (!isScheduled(a)) continue;
       const bot = bots.find((b) => b.id === a.botId);
       for (const day of days) {
         const list = byDay.get(day) ?? [];

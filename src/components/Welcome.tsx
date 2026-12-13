@@ -173,11 +173,11 @@ export function Welcome() {
               <>
                 <h2 className="text-[22px] font-semibold tracking-[-0.01em] text-ink">You're all set</h2>
                 <p className="mt-1 text-[13px] text-ink-secondary">
-                  Your agents use {real.map((c) => c.name).join(", ")}. The Chief of Staff left you a note with things to try.
+                  Your agents use {real.map((c) => c.name).join(", ")}. Next, choose a request and get your first useful result. You can edit it before anything runs.
                 </p>
                 <div className="mt-6 flex justify-end">
                   <button type="button" onClick={finish} className={primary}>
-                    Start
+                    Choose my first task
                   </button>
                 </div>
               </>
@@ -185,7 +185,7 @@ export function Welcome() {
               <>
                 <h2 className="text-[22px] font-semibold tracking-[-0.01em] text-ink">Connect an AI account</h2>
                 <p className="mt-1 text-[13px] text-ink-secondary">
-                  Your team is ready, but for now it runs on the offline demo. Connecting an account takes about two minutes, and your key stays on this computer.
+                  Your team is ready. Connect an account, then choose your first real task. Your request will stay saved while you connect, and your key stays on this computer.
                 </p>
                 <div className="mt-5 grid gap-2 sm:grid-cols-3">
                   {START_HERE.map((pick) => {

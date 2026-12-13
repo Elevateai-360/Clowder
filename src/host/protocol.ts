@@ -110,11 +110,15 @@ export interface RunRequest {
   turns: ChatTurn[];
   thinking: ThinkingLevel;
   tools: {
+    /** Pure-text requests must not discover or execute any tools, including app brokers. */
+    disabled?: boolean;
     web: boolean;
     files: boolean;
     mcpServers: McpServer[];
     /** Clowder app ids (gmail, github…) the agent may use; main checks they're really connected */
     apps: string[];
+    /** Catalog apps this agent may offer to connect; offering never starts sign-in. */
+    appConnections?: string[];
     /** drive the built-in browser shown in the Browser tab */
     browser?: boolean;
     /** read-only SQL over the workspace (the Data tab's tables) */
@@ -235,10 +239,12 @@ export interface DbStatus {
 }
 
 export const TOOL_LABELS: Record<string, string> = {
+  "apps.offer": "Offer app connections in chat",
   "files.list": "List files",
   "files.read": "Read files",
   "files.write": "Write files",
   "web.fetch": "Fetch web pages",
+  "api.call": "Call APIs with saved keys",
   "web.search": "Web search (Claude)",
   "browser.open": "Open pages in the browser",
   "browser.read": "Read the browser page",
@@ -258,6 +264,8 @@ const COMPUTER_ACT = new Set(["computer_focus", "computer_click", "computer_type
 export function toolKeyFor(name: string, mcpServerId?: string): string {
   if (mcpServerId) return `mcp.${mcpServerId}`;
   switch (name) {
+    case "request_app_connection":
+      return "apps.offer";
     case "list_files":
       return "files.list";
     case "read_file":
@@ -294,6 +302,8 @@ export function toolKeyFor(name: string, mcpServerId?: string): string {
 /** Built-in defaults when no rule matches: reads are free, side effects ask. */
 export function defaultDecision(tool: string): Decision {
   if (tool === "files.write") return "ask";
+  // a saved key can change or spend things on another service
+  if (tool === "api.call") return "ask";
   // clicking or typing on a site can buy, post or delete things
   if (tool === "browser.act") return "ask";
   // anything on the real screen asks: reading it shows the agent your windows

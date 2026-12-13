@@ -421,3 +421,15 @@ enabled = true
 client_id = "env(SUPABASE_AUTH_EXTERNAL_GOOGLE_CLIENT_ID)"
 secret = "env(SUPABASE_AUTH_EXTERNAL_GOOGLE_SECRET)"
 skip_nonce_check = false
+
+# Clowder credits: the function checks the caller's session itself (auth.getUser), so the
+# gateway's JWT check is off. That also keeps working once legacy JWT keys are turned off.
+[functions.credits]
+verify_jwt = false
+
+# Paddle webhooks carry no Supabase JWT; the function verifies Paddle's signature itself.
+[functions.paddle-webhook]
+verify_jwt = false
+
+[functions.billing]
+verify_jwt = false

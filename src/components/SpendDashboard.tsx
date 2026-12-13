@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { Download } from "lucide-react";
-import { costOf, formatUsd, priceFor } from "../lib/pricing";
+import { costFor, formatUsd } from "../lib/pricing";
 import { useApp } from "../state/store";
 
 const DAY = 86_400_000;
@@ -30,7 +30,7 @@ export function SpendDashboard() {
       .filter((u) => u.at >= from)
       .map((u) => {
         const connection = connections.find((c) => c.id === u.connectionId);
-        const cost = costOf(u, priceFor(u.model, connection, prices)) ?? 0;
+        const cost = costFor(u, connection, prices) ?? 0;
         return { ...u, cost, tokens: u.input + u.output + (u.cacheRead ?? 0), provider: connection?.name ?? u.connectionId };
       });
     const days = Array.from({ length: range }, (_, i) => ({ at: from + i * DAY, spend: 0, tokens: 0 }));

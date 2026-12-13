@@ -182,7 +182,9 @@ function entities(snap: Snapshot): Entity[] {
     // a local folder path means nothing on another machine
     if (name === "prefs" && value && typeof value === "object") value = { ...(value as object), workingFolder: undefined };
     // whether a key or token is present is a fact about this device's vault
-    if (name === "connections" && Array.isArray(value)) value = value.map((c: object) => ({ ...c, hasKey: undefined }));
+    // Clowder credits are per signed-in user and per desktop: that connection never syncs
+    if (name === "connections" && Array.isArray(value))
+      value = value.filter((c: { kind?: string }) => c.kind !== "credits").map((c: object) => ({ ...c, hasKey: undefined }));
     if (name === "mcpServers" && Array.isArray(value)) value = value.map((m: object) => ({ ...m, hasToken: undefined }));
     out.push({ table: "settings", key: [name], doc: { value } });
   }
@@ -361,7 +363,10 @@ async function pull(db: pg.Pool): Promise<RemoteChange[]> {
 /** Keys and tokens never sync; mark what this device can actually use. */
 function adoptSettings(name: string, doc: { value: unknown }): { value: unknown } {
   if (name === "connections" && Array.isArray(doc.value)) {
-    return { value: doc.value.map((c: { id: string; kind?: string; baseUrl?: string }) => ({ ...c, hasKey: c.kind === "demo" || deps.hasSecret(c.id, c) })) };
+    // this device's own Clowder credits connection never syncs, so a pulled list must not drop it
+    const mine = ((snapshot as { connections?: { kind?: string }[] } | null)?.connections ?? []).filter((c) => c.kind === "credits");
+    const theirs = doc.value.filter((c: { kind?: string }) => c.kind !== "credits");
+    return { value: [...theirs.map((c: { id: string; kind?: string; baseUrl?: string }) => ({ ...c, hasKey: c.kind === "demo" || deps.hasSecret(c.id, c) })), ...mine] };
   }
   if (name === "mcpServers" && Array.isArray(doc.value)) {
     return { value: doc.value.map((m: { id: string; url?: string }) => ({ ...m, hasToken: deps.hasSecret(m.id, m) })) };

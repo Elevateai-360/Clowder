@@ -5,6 +5,11 @@ export const CHATGPT_BASE_URL = "https://api.openai.com/v1";
 /** The vault id of the ChatGPT plan's access token (one ChatGPT account per app). */
 export const CHATGPT_VAULT_ID = "chatgpt";
 
+/** Clowder credits: the crew's pool, spent through OpenRouter with a key made for this crewmate. */
+export const CREDITS_VAULT_ID = "credits";
+export const CREDITS_OUT_MESSAGE = "You're out of Clowder credits. Buy more in Plan & billing.";
+export const OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1";
+
 export interface ProviderPreset {
   kind: ProviderKind;
   name: string;
@@ -36,6 +41,18 @@ export const PRESETS: ProviderPreset[] = [
     glyph: "◎",
     protocol: "openai",
     signIn: true,
+    suggested: [],
+  },
+  {
+    kind: "credits",
+    name: "Clowder credits",
+    blurb: "Credits from your crew's plan or ones you bought. No API key.",
+    baseUrl: OPENROUTER_BASE_URL,
+    needsKey: false,
+    keyPlaceholder: "not needed",
+    color: "#8b7cf6",
+    glyph: "◈",
+    protocol: "openai",
     suggested: [],
   },
   {

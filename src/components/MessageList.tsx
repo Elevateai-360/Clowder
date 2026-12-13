@@ -38,6 +38,10 @@ import type { Bot, Message, Thread, ToolActivity } from "../types";
 import { CatAvatar } from "./CatAvatar";
 import { AccessChoices, accessLabel } from "./ThreadAccess";
 import { Markdown } from "./Markdown";
+import { ResultCard } from "./ResultCard";
+import { resultCardFor } from "../lib/resultCard";
+import { connectionOffers } from "../lib/appConnections";
+import { AppConnectionCard } from "./AppConnectionCard";
 
 const GAP_MS = 30 * 60 * 1000;
 
@@ -203,6 +207,7 @@ function Row({ message, thread, bot, grouped }: { message: Message; thread: Thre
   const dismissed = useApp((s) => s.dismissed);
   const bots = useApp((s) => s.bots);
   const body = message.body;
+  const appCards = connectionOffers(message.tools).map((offer) => <AppConnectionCard key={offer.appId} {...offer} threadId={thread.id} botId={message.botId ?? thread.botId} />);
 
   if (body.kind === "tools") {
     return (
@@ -224,7 +229,7 @@ function Row({ message, thread, bot, grouped }: { message: Message; thread: Thre
 
   if (body.kind === "handoff") return <HandoffCard message={message} />;
   if (body.kind === "approval") return <ApprovalCard message={message} />;
-  if (body.kind === "error") return <ErrorCard message={message} threadId={thread.id} />;
+  if (body.kind === "error") return <div><ErrorCard message={message} threadId={thread.id} />{appCards}</div>;
   if (body.kind === "suggestions") return <Suggestions items={body.items} />;
 
   // notes from Clowder itself (e.g. a check before done) sit quietly between messages
@@ -255,6 +260,7 @@ function Row({ message, thread, bot, grouped }: { message: Message; thread: Thre
 
   // agent replies read like a document: no bubble, a quiet author line
   const thinking = message.streaming && !body.text;
+  const result = resultCardFor(message, !!thread.firstTask || thread.teaching === "test" || thread.title.startsWith("⏱"));
   return (
     <div className="group animate-msg-in" data-author="bot">
       {!grouped && (
@@ -265,8 +271,15 @@ function Row({ message, thread, bot, grouped }: { message: Message; thread: Thre
         </div>
       )}
       <div className="pl-[30px]">
-        {!!message.tools?.length && <ToolsFor tools={message.tools} live={!!message.streaming} />}
-        {thinking ? (
+        {!result && !!message.tools?.length && <ToolsFor tools={message.tools} live={!!message.streaming} />}
+        {result ? (
+          <ResultCard result={result} evidence={<ToolsFor tools={message.tools ?? []} live={false} />} onViewFiles={() => {
+            selectThread(thread.id);
+            setUi({ right: "computer", rightTab: "files" });
+          }}>
+            <Markdown text={body.text || "No written summary was returned. Review the recorded steps below."} />
+          </ResultCard>
+        ) : thinking ? (
           <span className="shimmer-text text-[14px]">
             {message.tools?.some((t) => t.status === "running") ? "Using tools…" : "Thinking…"}
           </span>
@@ -275,6 +288,7 @@ function Row({ message, thread, bot, grouped }: { message: Message; thread: Thre
             <Markdown text={body.text} />
           </div>
         )}
+        {appCards}
         {!message.streaming && <MessageActions message={message} thread={thread} mine={false} />}
         {!message.streaming && message.suggestions?.length && thread.messages.at(-1)?.id === message.id ? (
           <div className="mt-2 flex flex-wrap gap-1.5">
@@ -442,6 +456,7 @@ function HandoffCard({ message }: { message: Message }) {
 }
 
 const TOOL_LABELS: Record<string, string> = {
+  request_app_connection: "Offered an app connection",
   web_search: "Searched the web",
   web_fetch: "Read a page",
   fetch_url: "Read a page",

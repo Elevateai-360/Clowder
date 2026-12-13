@@ -1,6 +1,6 @@
 import Anthropic from "@anthropic-ai/sdk";
 import type { ModelEntry, ProviderConnection, ThinkingLevel, ToolActivity } from "../types";
-import { CHATGPT_VAULT_ID, prettyModelName, protocolFor, usesResponses } from "./providers";
+import { CHATGPT_VAULT_ID, CREDITS_OUT_MESSAGE, CREDITS_VAULT_ID, prettyModelName, protocolFor, usesResponses } from "./providers";
 import { validateInput, type ClientTool, type ToolContext, type ToolSet } from "./tools";
 import { proxyFetch } from "./transport";
 import { placeholder } from "./vault";
@@ -87,6 +87,7 @@ export async function runClientTool(
       detail,
       status: outcome.denied ? "denied" : outcome.isError ? "error" : "done",
       path: outcome.path,
+      appConnection: outcome.appConnection,
       result: clip(outcome.text),
     });
     return { text: outcome.text, isError: !!outcome.isError, ...(outcome.image ? { image: outcome.image } : {}) };
@@ -277,9 +278,24 @@ async function streamAnthropic(args: StreamArgs): Promise<StreamResult> {
 
 function openaiHeaders(connection: ProviderConnection): Record<string, string> {
   const headers: Record<string, string> = { "content-type": "application/json" };
-  if (connection.hasKey) headers.authorization = `Bearer ${placeholder(connection.id)}`;
-  if (connection.kind === "openrouter") headers["x-title"] = "Clowder";
+  // the crew's credits always use their own placeholder, whatever this connection's id is
+  if (connection.kind === "credits") headers.authorization = `Bearer ${placeholder(CREDITS_VAULT_ID)}`;
+  else if (connection.hasKey) headers.authorization = `Bearer ${placeholder(connection.id)}`;
+  if (connection.kind === "openrouter" || connection.kind === "credits") headers["x-title"] = "Clowder";
   return headers;
+}
+
+/**
+ * Readable messages from the host or the credits function about credits, passed through untouched:
+ * anything naming Clowder credits, the sign-in messages, and "… Try again in a moment.".
+ */
+const CREDITS_PASS_THROUGH = /Clowder credits|Sign in to use|Sign in first\.$|Try again in a moment\.$/;
+
+/** A failed request. The host's own readable messages about credits pass through untouched. */
+function reachError(connection: ProviderConnection, error: unknown): ProviderError {
+  const message = error instanceof Error ? error.message : String(error);
+  if (connection.kind === "credits" && (message === CREDITS_OUT_MESSAGE || CREDITS_PASS_THROUGH.test(message))) return new ProviderError(message);
+  return new ProviderError(`Couldn't reach ${connection.name}.`, message);
 }
 
 function base(connection: ProviderConnection): string {
@@ -343,7 +359,7 @@ async function streamOpenAI(args: StreamArgs): Promise<StreamResult> {
       });
     } catch (error) {
       if (args.signal.aborted) throw error;
-      throw new ProviderError(`Couldn't reach ${connection.name}.`, error instanceof Error ? error.message : String(error));
+      throw reachError(connection, error);
     }
 
     if (!res.ok) {
@@ -742,10 +758,7 @@ export async function listModels(connection: ProviderConnection): Promise<ModelE
       headers: openaiHeaders(connection),
     });
   } catch (error) {
-    throw new ProviderError(
-      `Couldn't reach ${connection.name}.`,
-      error instanceof Error ? error.message : String(error),
-    );
+    throw reachError(connection, error);
   }
   if (!res.ok) throw new ProviderError(statusMessage(res.status, connection.name), await readError(res));
   const json = (await res.json()) as { data?: { id: string; name?: string }[]; models?: { name: string }[] };

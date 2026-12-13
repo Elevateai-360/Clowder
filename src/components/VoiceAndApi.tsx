@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Copy, KeyRound, Phone, PhoneOff } from "lucide-react";
-import { canListen, canTranscribe, listenOnce, setInCall, speak, stopSpeaking, voices } from "../lib/voice";
+import { canListen, canTranscribe, listenOnce, setInCall, speak, stopSpeaking, sttConnection, voices } from "../lib/voice";
 import { sendUserMessage, toast } from "../state/actions";
 import { getState } from "../state/store";
 import type { Bot } from "../types";
@@ -56,9 +56,11 @@ export function AgentVoice({ voice, speakReplies, onVoice, onSpeak }: { voice: s
       </div>
       <p className="text-[11px] leading-4 text-ink-tertiary">
         {canTranscribe()
-          ? "Voice notes and call mode use Whisper on your connected OpenAI or Groq account."
+          ? sttConnection()?.kind === "openrouter"
+            ? "Voice notes and call mode use Fish Audio through your connected OpenRouter account."
+            : "Voice notes and call mode use Whisper on your connected OpenAI or Groq account."
           : window.desktop
-            ? "Voice notes and call mode need an OpenAI or Groq account connected in Settings → AI."
+            ? "Voice notes and call mode need an OpenRouter, OpenAI or Groq account connected in Settings → AI."
             : "Voice notes and call mode use this browser's speech recognition."}
       </p>
     </div>
@@ -286,7 +288,7 @@ export function CallButton({ bot, className }: { bot: Bot; className?: string })
 
   const start = () => {
     if (!canListen()) {
-      toast(window.desktop ? "Call mode needs an OpenAI or Groq account connected in Settings → AI" : "Call mode isn't available in this browser");
+      toast(window.desktop ? "Call mode needs an OpenRouter, OpenAI or Groq account connected in Settings → AI" : "Call mode isn't available in this browser");
       return;
     }
     live.current = true;

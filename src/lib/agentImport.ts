@@ -13,6 +13,7 @@
  */
 import { ACP_PRESETS } from "../host/protocol";
 import { allConnections, DEMO_MODEL, splitModelRef } from "./providers";
+import { isTaskStatus } from "./taskTriggers";
 import type { AppState } from "../state/store";
 import type { Automation, Bot, Message, MessageBody, Schedule, Skill, SlashCommand, Thread, ThinkingLevel, ToolActivity, Workplace } from "../types";
 
@@ -24,21 +25,26 @@ export interface ImportPlan {
   newSkills: Skill[];
   /** what was changed to fit this workspace, shown after adding */
   notes: string[];
+  /** the skills it was given (created or reused), for the crew library stamp */
+  skillIds: string[];
+  /** the /commands it kept, for the crew library stamp */
+  commandNames: string[];
 }
 
-type Json = Record<string, unknown>;
-const isObj = (v: unknown): v is Json => !!v && typeof v === "object" && !Array.isArray(v);
-const str = (v: unknown, max = 4000, fallback = ""): string => (typeof v === "string" ? v.slice(0, max) : fallback);
+export type Json = Record<string, unknown>;
+export const isObj = (v: unknown): v is Json => !!v && typeof v === "object" && !Array.isArray(v);
+export const str = (v: unknown, max = 4000, fallback = ""): string => (typeof v === "string" ? v.slice(0, max) : fallback);
 const num = (v: unknown, fallback = 0): number => (typeof v === "number" && Number.isFinite(v) ? v : fallback);
 const arr = (v: unknown, max = 5000): unknown[] => (Array.isArray(v) ? v.slice(0, max) : []);
-const oneOf = <T extends string>(v: unknown, options: readonly T[], fallback: T): T => (options.includes(v as T) ? (v as T) : fallback);
-const color = (v: unknown, fallback: string) => (typeof v === "string" && /^#[0-9a-f]{3,8}$/i.test(v) ? v : fallback);
+export const oneOf = <T extends string>(v: unknown, options: readonly T[], fallback: T): T => (options.includes(v as T) ? (v as T) : fallback);
+export const color = (v: unknown, fallback: string) => (typeof v === "string" && /^#[0-9a-f]{3,8}$/i.test(v) ? v : fallback);
 
-const THINKING: ThinkingLevel[] = ["auto", "low", "medium", "high", "xhigh", "max"];
+export const THINKING: ThinkingLevel[] = ["auto", "low", "medium", "high", "xhigh", "max"];
 const WORKPLACES: Workplace[] = ["auto", "cloud", "private", "remote", "pc", "browser", "off"];
-const BUILTIN_TOOLS = ["web", "files", "browser", "data", "computer"];
+/** the tool groups every computer has; MCP servers add theirs by id */
+export const BUILTIN_TOOLS = ["web", "files", "browser", "data", "computer"];
 const LONG = 200_000;
-const MAX_INSTRUCTIONS = 50_000;
+export const MAX_INSTRUCTIONS = 50_000;
 
 /** Agent names may only use these characters (the editor enforces the same). */
 export const safeName = (s: string) => s.replace(/[^\w .'-]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 60);
@@ -72,28 +78,65 @@ function schedule(v: unknown): Schedule {
   } as Schedule;
 }
 
-export function planImport(
-  state: Pick<AppState, "bots" | "skills" | "connections" | "prefs" | "mcpServers">,
-  raw: unknown,
-  newId: (prefix: string) => string,
-): ImportPlan {
+/** The outer checks every package gets: the right format, from this Clowder or older. */
+function readPackage(raw: unknown): Json & { agent: Json } {
   if (!isObj(raw) || raw.format !== "clowder-agent" || !isObj(raw.agent)) throw new Error("That isn't a Clowder agent.");
   if (num(raw.version) > 1) throw new Error("This agent was shared from a newer Clowder. Update Clowder and try again.");
+  return raw as Json & { agent: Json };
+}
+
+/** A skill's text fields, cleaned and capped (the caller gives it an id). */
+export const readSkill = (sv: Json): Omit<Skill, "id"> => ({
+  name: str(sv.name, 80) || "Skill",
+  emoji: str(sv.emoji, 8) || "✨",
+  description: str(sv.description, 500),
+  instructions: str(sv.instructions, 20_000),
+});
+
+/** A /command from outside, cleaned and capped; one without a name or prompt comes back empty-fielded for the caller to drop. */
+export const readCommand = (c: Json): SlashCommand => ({
+  name: str(c.name, 40).replace(/[^\w-]/g, ""),
+  description: str(c.description, 200) || undefined,
+  prompt: str(c.prompt, 10_000),
+});
+
+/** An agent's setup read from a package: everything rebuilt from known fields only. */
+interface Setup {
+  /** the agent's skills as ids in this workspace (identical ones reused) */
+  skills: string[];
+  /** skills this workspace didn't have yet */
+  newSkills: Skill[];
+  /** only a preset this app knows, with its own command */
+  engine?: Bot["engine"];
+  /** the package named an external agent this Clowder doesn't know */
+  unknownEngine: boolean;
+  commands: SlashCommand[];
+  disabledTools: string[];
+  thinking: ThinkingLevel;
+  role: string;
+  instructions: string;
+  instructionsCut: boolean;
+  /** undefined when the package's colour isn't a colour */
+  from?: string;
+  to?: string;
+  memory?: boolean;
+  memoryUpkeep?: boolean;
+  checkBeforeDone?: boolean;
+  learning?: boolean;
+  voice?: string;
+  speakReplies?: boolean;
+}
+
+/** Sanitise the setup half of a package. Shared by Add (planImport) and Update (planUpdate). */
+function readSetup(state: Pick<AppState, "skills" | "mcpServers">, raw: Json & { agent: Json }, newId: (prefix: string) => string): Setup {
   const a = raw.agent;
-  const notes: string[] = [];
-  const sender = str(isObj(raw.from) ? raw.from.name || raw.from.email : "", 80);
-  const oldBotId = str(a.id, 100);
-  const botId = newId("bot");
-  const teammates: Record<string, string> = {};
-  if (isObj(raw.teammates)) for (const [k, v] of Object.entries(raw.teammates)) teammates[k] = safeName(str(v, 60)) || "a teammate";
-  const mateName = (id: string) => teammates[id] ?? "a teammate";
 
   /* ---- skills: reuse an identical one, else add a copy */
   const skillIds = new Map<string, string>();
   const newSkills: Skill[] = [];
   for (const sv of arr(raw.skills, 200)) {
     if (!isObj(sv)) continue;
-    const skill: Skill = { id: "", name: str(sv.name, 80) || "Skill", emoji: str(sv.emoji, 8) || "✨", description: str(sv.description, 500), instructions: str(sv.instructions, 20_000) };
+    const skill: Skill = { id: "", ...readSkill(sv) };
     const same = [...state.skills, ...newSkills].find((s) => s.name === skill.name && s.instructions === skill.instructions);
     if (same) skillIds.set(str(sv.id, 100), same.id);
     else {
@@ -102,6 +145,68 @@ export function planImport(
       skillIds.set(str(sv.id, 100), skill.id);
     }
   }
+
+  /* ---- external CLI agent: only a preset this app knows, with its own command */
+  let engine: Bot["engine"];
+  let unknownEngine = false;
+  if (isObj(a.engine)) {
+    const preset = str(a.engine.preset, 40);
+    const known = Object.prototype.hasOwnProperty.call(ACP_PRESETS, preset) ? ACP_PRESETS[preset] : undefined;
+    if (known) engine = { kind: "acp", preset, command: known.command };
+    else unknownEngine = true;
+  }
+
+  const mcpIds = new Set(state.mcpServers.map((s) => s.id));
+  const commands: SlashCommand[] = arr(a.commands, 100)
+    .filter(isObj)
+    .map(readCommand)
+    .filter((c) => c.name && c.prompt);
+
+  const from = color(a.from, "");
+  const to = color(a.to, "");
+  return {
+    skills: arr(a.skills, 200)
+      .map((id) => skillIds.get(str(id, 100)))
+      .filter((x): x is string => !!x),
+    newSkills,
+    ...(engine ? { engine } : {}),
+    unknownEngine,
+    commands,
+    disabledTools: arr(a.disabledTools, 50)
+      .map((x) => str(x, 100))
+      .filter((x) => BUILTIN_TOOLS.includes(x) || mcpIds.has(x)),
+    thinking: oneOf(a.thinking, THINKING, "auto"),
+    role: str(a.role, 120) || "General assistant",
+    instructions: str(a.instructions, MAX_INSTRUCTIONS),
+    instructionsCut: typeof a.instructions === "string" && a.instructions.length > MAX_INSTRUCTIONS,
+    ...(from ? { from } : {}),
+    ...(to ? { to } : {}),
+    ...(typeof a.memory === "boolean" ? { memory: a.memory } : {}),
+    ...(typeof a.memoryUpkeep === "boolean" ? { memoryUpkeep: a.memoryUpkeep } : {}),
+    ...(typeof a.checkBeforeDone === "boolean" ? { checkBeforeDone: a.checkBeforeDone } : {}),
+    ...(typeof a.learning === "boolean" ? { learning: a.learning } : {}),
+    ...(typeof a.voice === "string" ? { voice: str(a.voice, 200) } : {}),
+    ...(typeof a.speakReplies === "boolean" ? { speakReplies: a.speakReplies } : {}),
+  };
+}
+
+export function planImport(
+  state: Pick<AppState, "bots" | "skills" | "connections" | "prefs" | "mcpServers">,
+  raw: unknown,
+  newId: (prefix: string) => string,
+): ImportPlan {
+  const pkg = readPackage(raw);
+  const a = pkg.agent;
+  const notes: string[] = [];
+  const sender = str(isObj(pkg.from) ? pkg.from.name || pkg.from.email : "", 80);
+  const oldBotId = str(a.id, 100);
+  const botId = newId("bot");
+  const teammates: Record<string, string> = {};
+  if (isObj(pkg.teammates)) for (const [k, v] of Object.entries(pkg.teammates)) teammates[k] = safeName(str(v, 60)) || "a teammate";
+  const mateName = (id: string) => teammates[id] ?? "a teammate";
+
+  const setup = readSetup(state, pkg, newId);
+  const { engine, commands, newSkills } = setup;
 
   /* ---- model */
   let modelId = str(a.modelId, 200);
@@ -114,25 +219,12 @@ export function planImport(
     .map((m) => str(m, 200))
     .filter((m) => m && modelAvailable(m, state));
 
-  /* ---- external CLI agent: only a preset this app knows, with its own command */
-  let engine: Bot["engine"];
-  if (isObj(a.engine)) {
-    const preset = str(a.engine.preset, 40);
-    const known = Object.prototype.hasOwnProperty.call(ACP_PRESETS, preset) ? ACP_PRESETS[preset] : undefined;
-    if (known) engine = { kind: "acp", preset, command: known.command };
-    else notes.push("It ran on an external agent this Clowder doesn't know, so it answers with a model instead.");
-  }
-
-  const mcpIds = new Set(state.mcpServers.map((s) => s.id));
-  const commands: SlashCommand[] = arr(a.commands, 100)
-    .filter(isObj)
-    .map((c) => ({ name: str(c.name, 40).replace(/[^\w-]/g, ""), description: str(c.description, 200) || undefined, prompt: str(c.prompt, 10_000) }))
-    .filter((c) => c.name && c.prompt);
+  if (setup.unknownEngine) notes.push("It ran on an external agent this Clowder doesn't know, so it answers with a model instead.");
 
   /* ---- threads: new ids for threads and messages */
   const threadIds = new Map<string, string>();
   const messageIds = new Map<string, string>();
-  const rawThreads = arr(raw.threads, 2000).filter(isObj);
+  const rawThreads = arr(pkg.threads, 2000).filter(isObj);
   for (const t of rawThreads) threadIds.set(str(t.id, 100), newId("t"));
   for (const t of rawThreads) for (const m of arr(t.messages, 20_000)) if (isObj(m)) messageIds.set(str(m.id, 100), newId("m"));
 
@@ -217,7 +309,7 @@ export function planImport(
 
   /* ---- automations: always off, ids new */
   const now = Date.now();
-  const automations: Automation[] = arr(raw.automations, 200)
+  const automations: Automation[] = arr(pkg.automations, 200)
     .filter(isObj)
     .map((x) => ({
       id: newId("auto"),
@@ -226,7 +318,7 @@ export function planImport(
       prompt: str(x.prompt, 20_000),
       schedule: schedule(x.schedule),
       enabled: false,
-      nextRun: now,
+      nextRun: x.trigger === "task-status" ? Number.MAX_SAFE_INTEGER : now,
       ...(x.type === "goal" ? { type: "goal" as const } : {}),
       ...(x.postTo === "main" ? { postTo: "main" as const } : {}),
       ...(typeof x.maxMinutes === "number" ? { maxMinutes: Math.min(1440, Math.max(1, Math.round(x.maxMinutes))) } : {}),
@@ -238,6 +330,7 @@ export function planImport(
           }
         : {}),
       ...(x.trigger === "webhook" ? { trigger: "webhook" as const } : {}),
+      ...(x.trigger === "task-status" ? { trigger: "task-status" as const, ...(isTaskStatus(x.taskStatus) ? { taskStatus: x.taskStatus } : {}) } : {}),
       ...(x.runOn === "pc" || x.runOn === "cloud" ? { runOn: x.runOn } : {}),
     }));
   if (automations.length) notes.push(`${automations.length} automation${automations.length === 1 ? " is" : "s are"} switched off. Turn ${automations.length === 1 ? "it" : "them"} on in Automations when you're ready.`);
@@ -245,35 +338,123 @@ export function planImport(
   /* ---- the agent itself */
   const name = uniqueName(str(a.name, 80), sender, state.bots.map((b) => b.name));
   if (name !== safeName(str(a.name, 80))) notes.push(`You already had an agent with its name, so this one is called ${name}.`);
-  if (typeof a.instructions === "string" && a.instructions.length > MAX_INSTRUCTIONS) notes.push("Its instructions were cut to 50,000 characters.");
+  if (setup.instructionsCut) notes.push("Its instructions were cut to 50,000 characters.");
   const mainThreadId = threadIds.get(str(a.mainThreadId, 100));
   const bot: Bot = {
     id: botId,
     name,
-    from: color(a.from, "#8b8b8b"),
-    to: color(a.to, "#5a5a5a"),
+    from: setup.from ?? "#8b8b8b",
+    to: setup.to ?? "#5a5a5a",
     subtitle: sender ? `Shared by ${sender}` : "Shared with you",
     unread: true,
     modelId,
-    thinking: oneOf(a.thinking, THINKING, "auto"),
-    role: str(a.role, 120) || "General assistant",
-    instructions: str(a.instructions, MAX_INSTRUCTIONS),
-    skills: arr(a.skills, 200)
-      .map((id) => skillIds.get(str(id, 100)))
-      .filter((x): x is string => !!x),
+    thinking: setup.thinking,
+    role: setup.role,
+    instructions: setup.instructions,
+    skills: setup.skills,
     workplace: oneOf(a.workplace, WORKPLACES, "auto"),
     computerLabel: `${name}'s screen`,
-    disabledTools: arr(a.disabledTools, 50)
-      .map((x) => str(x, 100))
-      .filter((x) => BUILTIN_TOOLS.includes(x) || mcpIds.has(x)),
+    disabledTools: setup.disabledTools,
     ...(engine ? { engine } : {}),
-    ...(typeof a.memory === "boolean" ? { memory: a.memory } : {}),
-    ...(typeof a.memoryUpkeep === "boolean" ? { memoryUpkeep: a.memoryUpkeep } : {}),
+    ...(setup.memory !== undefined ? { memory: setup.memory } : {}),
+    ...(setup.memoryUpkeep !== undefined ? { memoryUpkeep: setup.memoryUpkeep } : {}),
     ...(backupModels.length ? { backupModels } : {}),
-    ...(typeof a.checkBeforeDone === "boolean" ? { checkBeforeDone: a.checkBeforeDone } : {}),
+    ...(setup.checkBeforeDone !== undefined ? { checkBeforeDone: setup.checkBeforeDone } : {}),
     ...(commands.length ? { commands } : {}),
-    ...(typeof a.learning === "boolean" ? { learning: a.learning } : {}),
+    ...(setup.learning !== undefined ? { learning: setup.learning } : {}),
     ...(mainThreadId ? { mainThreadId } : {}),
   };
-  return { bot, threads, automations, newSkills, notes };
+  return { bot, threads, automations, newSkills, notes, skillIds: [...new Set(bot.skills)], commandNames: commands.map((c) => c.name) };
+}
+
+export interface UpdatePlan {
+  bot: Bot;
+  /** skills this workspace didn't have yet */
+  newSkills: Skill[];
+  /** what was changed to fit this workspace, shown after updating */
+  notes: string[];
+}
+
+/**
+ * Updating a copy from the crew library: the new version's setup replaces the
+ * old one, and the crewmate's work stays. Pure; the snapshot is untrusted and
+ * read with the same sanitising as planImport.
+ *
+ *   - replaced: role, instructions, disabled tools, thinking, check before done,
+ *     learning, memory switches, voice, colours, subtitle, engine (known presets
+ *     only; none means it answers with the crewmate's own model)
+ *   - merged: skills and /commands. The ones the library gave last time are
+ *     swapped for the new version's; the crewmate's own stay (and win a name clash)
+ *   - kept: everything else (name, model, threads, folder, budget, workplace…)
+ *
+ * Lessons and playbooks are merged by the main process, not here.
+ */
+export function planUpdate(
+  state: Pick<AppState, "bots" | "skills" | "connections" | "prefs" | "mcpServers">,
+  bot: Bot,
+  snapshot: unknown,
+  entryId: string,
+  version: number,
+  newId: (prefix: string) => string,
+): UpdatePlan {
+  const pkg = readPackage(snapshot);
+  const setup = readSetup(state, pkg, newId);
+  const notes: string[] = [];
+  const before = bot.library ?? { skillIds: [], commands: [] };
+
+  /* ---- skills: drop what the library gave last time, keep the crewmate's own */
+  const fromLibrary = new Set(before.skillIds);
+  const ownSkills = bot.skills.filter((id) => !fromLibrary.has(id));
+  const libSkills = [...new Set(setup.skills)].filter((id) => !ownSkills.includes(id));
+
+  /* ---- commands: same, and the crewmate's own wins a name clash. Names are
+     compared ignoring case: the editor lowercases a command's name on save, so
+     a library /Brief edited once comes back as /brief and is still the library's */
+  const lower = (name: string) => name.toLowerCase();
+  const libNames = new Set(before.commands.map(lower));
+  const ownCommands = (bot.commands ?? []).filter((c) => !libNames.has(lower(c.name)));
+  const ownNames = new Set(ownCommands.map((c) => lower(c.name)));
+  const libCommands: SlashCommand[] = [];
+  for (const c of setup.commands) {
+    if (ownNames.has(lower(c.name))) notes.push(`You have your own /${c.name}, so the library's /${c.name} wasn't added.`);
+    else if (!libCommands.some((x) => lower(x.name) === lower(c.name))) libCommands.push(c);
+  }
+  const commands = [...ownCommands, ...libCommands];
+
+  if (setup.unknownEngine) notes.push("It runs on an external agent this Clowder doesn't know, so it answers with your own model.");
+  if (setup.instructionsCut) notes.push("Its instructions were cut to 50,000 characters.");
+
+  // the replaced fields are dropped first, so one the new version leaves out goes back to its default
+  const {
+    engine: _engine,
+    commands: _commands,
+    memory: _memory,
+    memoryUpkeep: _memoryUpkeep,
+    checkBeforeDone: _check,
+    learning: _learning,
+    voice: _voice,
+    speakReplies: _speak,
+    ...kept
+  } = bot;
+  const next: Bot = {
+    ...kept,
+    from: setup.from ?? bot.from,
+    to: setup.to ?? bot.to,
+    subtitle: str(pkg.agent.subtitle, 120) || bot.subtitle,
+    thinking: setup.thinking,
+    role: setup.role,
+    instructions: setup.instructions,
+    disabledTools: setup.disabledTools,
+    skills: [...ownSkills, ...libSkills],
+    ...(setup.engine ? { engine: setup.engine } : {}),
+    ...(setup.memory !== undefined ? { memory: setup.memory } : {}),
+    ...(setup.memoryUpkeep !== undefined ? { memoryUpkeep: setup.memoryUpkeep } : {}),
+    ...(setup.checkBeforeDone !== undefined ? { checkBeforeDone: setup.checkBeforeDone } : {}),
+    ...(setup.learning !== undefined ? { learning: setup.learning } : {}),
+    ...(setup.voice !== undefined ? { voice: setup.voice } : {}),
+    ...(setup.speakReplies !== undefined ? { speakReplies: setup.speakReplies } : {}),
+    ...(commands.length ? { commands } : {}),
+    library: { entryId, version, skillIds: libSkills, commands: libCommands.map((c) => c.name) },
+  };
+  return { bot: next, newSkills: setup.newSkills.filter((s) => next.skills.includes(s.id)), notes };
 }

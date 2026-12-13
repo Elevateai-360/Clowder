@@ -8,9 +8,13 @@ import { setPrefs } from "./actions";
 import { checkTheme } from "../lib/themes";
 import { allConnections, modelRef } from "../lib/providers";
 import { dateInput, describeSchedule, formatWhen, joinDateTime, nextRunAfter, parseAutomation } from "../lib/schedule";
+import { describeTrigger, isScheduled, nextAutomationRun } from "../lib/taskTriggers";
 import type { Automation, Bot, TaskStatus } from "../types";
 import { createBot, uid, updateBot } from "./actions";
 import { getState, setState } from "./store";
+import { getCrewPlan } from "./crew";
+import { crewUserId } from "./crewAgents";
+import { canEditCrewAgent } from "../lib/crew";
 import { cancelTask, commentTask, createGoal, createTask, reassignTask, reopenTask, setBudget, setPaused, setTaskStatus, updateTask } from "./tasks";
 
 type Input = Record<string, unknown>;
@@ -94,6 +98,11 @@ export async function runWorkspaceAction(action: string, input: Input, actorId: 
 
     case "update_agent": {
       const bot = findBot(str(input.agent));
+      // role, instructions and name are shared with the crew: refuse when the crew's rules don't let this user change the agent
+      if (bot.crewAgent && (has(input, "role") || has(input, "instructions") || has(input, "name"))) {
+        const me = await crewUserId();
+        if (!canEditCrewAgent(getCrewPlan(), me, bot.crewAgent)) throw new Error("Only whoever shared this agent, or the captain, can change it.");
+      }
       const patch: Partial<Bot> = {};
       if (has(input, "role")) patch.role = str(input.role);
       if (has(input, "instructions")) patch.instructions = str(input.instructions);
@@ -143,12 +152,15 @@ export async function runWorkspaceAction(action: string, input: Input, actorId: 
       if (has(input, "name")) patch.name = str(input.name);
       if (has(input, "instructions")) patch.prompt = str(input.instructions);
       if (has(input, "agent")) patch.botId = findBot(str(input.agent)).id;
-      if (has(input, "when")) patch.schedule = schedule(str(input.when));
+      if (has(input, "when")) {
+        patch.schedule = schedule(str(input.when));
+        if (a.trigger === "task-status") { patch.trigger = "schedule"; patch.taskStatus = undefined; }
+      }
       if (typeof input.enabled === "boolean") patch.enabled = input.enabled;
-      if (patch.schedule || patch.enabled) patch.nextRun = nextRunAfter(patch.schedule ?? a.schedule, Date.now());
+      if (patch.schedule || patch.enabled) patch.nextRun = nextAutomationRun({ ...a, ...patch }, Date.now());
       setState((s) => ({ automations: s.automations.map((x) => (x.id === a.id ? { ...x, ...patch } : x)) }));
       const after = { ...a, ...patch };
-      return `Updated "${after.name}": ${after.enabled ? `on, ${describeSchedule(after.schedule)}, next ${formatWhen(after.nextRun)}` : "off"}.`;
+      return `Updated "${after.name}": ${after.enabled ? `on, ${describeTrigger(after)}${isScheduled(after) ? `, next ${formatWhen(after.nextRun)}` : ""}` : "off"}.`;
     }
 
     case "create_task": {

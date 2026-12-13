@@ -24,6 +24,7 @@ import {
   type SharePart,
   type ShareSummary,
 } from "../lib/agentSnapshot";
+import { sharedLessons, sharedPlaybooks } from "./learning";
 
 export type SharePayload = AgentPayload;
 
@@ -45,6 +46,8 @@ export interface ShareDeps {
   /** the agent's own folder, or null when it has none */
   rootFor: (botId: string) => string | null;
   appVersion: string;
+  /** where failed-upload cleanups that didn't get through wait to be retried; none keeps them in memory only */
+  leftoversFile?: string;
 }
 
 export interface SentShare {
@@ -170,8 +173,13 @@ function signedIn(deps: ShareDeps) {
   return { client, me };
 }
 
-const friendly = (message: string) =>
+export const friendly = (message: string) =>
   /fetch failed|network|ENOTFOUND|ECONNREFUSED|ETIMEDOUT/i.test(message) ? "Couldn't reach Clowder's server. Check your connection and try again." : message;
+
+/** true when Supabase refused a send because the free monthly shares are used up */
+export function isShareLimit(e: unknown): boolean {
+  return typeof e === "object" && e !== null && (e as { code?: unknown }).code === "CL429";
+}
 
 export async function send(deps: ShareDeps, payload: AgentPayload, parts: unknown, rawEmail: unknown): Promise<SentShare> {
   const { client, me } = signedIn(deps);
@@ -180,6 +188,8 @@ export async function send(deps: ShareDeps, payload: AgentPayload, parts: unknow
   const { gz, summary } = pack(deps, payload, parts);
   if (gz.length > MAX_PACKAGE)
     throw new Error(`This agent is ${(gz.length / 1048576).toFixed(0)} MB packed, over the ${MAX_PACKAGE / 1048576} MB limit. Leave out files or past threads and try again.`);
+  // give back sends from earlier failed uploads first, so they don't count against this one
+  await retryLeftovers(deps);
 
   const { data: row, error } = await client
     .from("agent_shares")
@@ -192,10 +202,96 @@ export async function send(deps: ShareDeps, payload: AgentPayload, parts: unknow
   const { error: upError } = await client.storage.from(BUCKET).upload(object, gz, { contentType: "application/gzip", upsert: false });
   if (upError) {
     // don't leave a share behind that the recipient can't open
-    await client.from("agent_shares").delete().eq("id", row.id);
+    const outcome = await discardFailed(client, row.id).catch(() => "failed" as const);
+    if (outcome === "refused") throw new Error("The upload may have gone through. Check your sent shares before trying again.");
+    // the cleanup didn't get through either (offline, most likely): try again later, so the send comes back
+    if (outcome === "failed") addLeftover(deps, { owner: me.id, id: row.id, at: Date.now() });
     throw new Error(friendly(`Couldn't upload the agent: ${upError.message}`));
   }
   return row as SentShare;
+}
+
+/* ------------------------------------------- failed uploads, cleaned up later */
+
+/** A share whose upload failed and whose cleanup didn't get through either. */
+interface Leftover {
+  owner: string;
+  id: string;
+  at: number;
+}
+const LEFTOVER_MAX_AGE = 30 * 24 * 60 * 60_000;
+let memoryLeftovers: Leftover[] = [];
+let retrying: Promise<void> | null = null;
+
+function loadLeftovers(deps: ShareDeps): Leftover[] {
+  if (!deps.leftoversFile) return memoryLeftovers;
+  try {
+    const list: unknown = JSON.parse(fs.readFileSync(deps.leftoversFile, "utf8"));
+    if (!Array.isArray(list)) return [];
+    return list.filter(
+      (l): l is Leftover => typeof l?.owner === "string" && typeof l?.id === "string" && typeof l?.at === "number" && Date.now() - l.at < LEFTOVER_MAX_AGE,
+    );
+  } catch {
+    return [];
+  }
+}
+
+function saveLeftovers(deps: ShareDeps, list: Leftover[]): void {
+  const kept = list.slice(-50);
+  if (!deps.leftoversFile) {
+    memoryLeftovers = kept;
+    return;
+  }
+  try {
+    if (kept.length) fs.writeFileSync(deps.leftoversFile, JSON.stringify(kept));
+    else fs.rmSync(deps.leftoversFile, { force: true });
+  } catch {
+    /* can't write userData: the next failure tries again */
+  }
+}
+
+function addLeftover(deps: ShareDeps, leftover: Leftover): void {
+  saveLeftovers(deps, [...loadLeftovers(deps).filter((l) => l.id !== leftover.id), leftover]);
+}
+
+/**
+ * Retry the signed-in user's failed-upload cleanups. One that goes through
+ * gives the send back; one the server refuses (the package landed after all,
+ * or the share was taken back) is done too. Others wait for the next try.
+ */
+export function retryLeftovers(deps: ShareDeps): Promise<void> {
+  if (retrying) return retrying;
+  const run = (async () => {
+    const client = deps.client();
+    const me = deps.me();
+    if (!client || !me) return;
+    const mine = loadLeftovers(deps).filter((l) => l.owner === me.id);
+    if (!mine.length) return;
+    const done = new Set<string>();
+    for (const l of mine) if ((await discardFailed(client, l.id).catch(() => "failed" as const)) !== "failed") done.add(l.id);
+    if (done.size) saveLeftovers(deps, loadLeftovers(deps).filter((l) => !done.has(l.id)));
+  })().finally(() => {
+    if (retrying === run) retrying = null;
+  });
+  retrying = run;
+  return run;
+}
+
+/**
+ * Take back a share whose upload failed, which gives the send back. "refused"
+ * means the server wouldn't, because the package may have landed after all.
+ * Falls back to a plain delete when the server doesn't have
+ * discard_failed_share yet; the database allows that delete only for the same
+ * failed-upload case.
+ */
+async function discardFailed(client: SupabaseClient, id: string): Promise<"discarded" | "refused" | "failed"> {
+  const { error } = await client.rpc("discard_failed_share", { id });
+  if (!error) return "discarded";
+  if (error.code === "42501") return "refused";
+  if (error.code !== "PGRST202") return "failed";
+  const { data, error: delError } = await client.from("agent_shares").delete().eq("id", id).select("id");
+  if (delError) return "failed";
+  return Array.isArray(data) && data.length > 0 ? "discarded" : "refused";
 }
 
 export async function listSent(deps: ShareDeps): Promise<SentShare[]> {
@@ -239,6 +335,8 @@ export interface OpenedShare {
 }
 
 const MAX_UNPACKED = 200 * 1024 * 1024;
+/** the bucket's per-file limit */
+export const MAX_DOWNLOAD = 50 * 1024 * 1024;
 const opened = new Map<string, AgentSnapshot>();
 const isId = (v: unknown): v is string => typeof v === "string" && /^[0-9a-f-]{36}$/i.test(v);
 
@@ -265,34 +363,41 @@ export async function open(deps: ShareDeps, id: unknown): Promise<OpenedShare> {
 
   const { data: blob, error: dlError } = await client.storage.from(BUCKET).download(`${row.owner_id}/${id}/snapshot.json.gz`);
   if (dlError || !blob) throw new Error(friendly(`Couldn't download the agent: ${dlError?.message ?? "no data"}`));
-  if (blob.size > 50 * 1024 * 1024) throw new Error("This package is larger than Clowder allows.");
+  if (blob.size > MAX_DOWNLOAD) throw new Error("This package is larger than Clowder allows.");
+  const snapshot = unpack(Buffer.from(await blob.arrayBuffer()));
+  opened.set(id, snapshot);
+  return { snapshot: previewOf(snapshot) };
+}
+
+/** Unzip and check a package: capped, so a crafted package can't fill memory. */
+export function unpack(gz: Buffer): AgentSnapshot {
   let snapshot: AgentSnapshot;
   try {
-    // capped, so a crafted package can't fill memory
-    const json = gunzipSync(Buffer.from(await blob.arrayBuffer()), { maxOutputLength: MAX_UNPACKED }).toString("utf8");
+    const json = gunzipSync(gz, { maxOutputLength: MAX_UNPACKED }).toString("utf8");
     snapshot = JSON.parse(json) as AgentSnapshot;
   } catch {
     throw new Error("This package is damaged or too large to open.");
   }
   if (!snapshot || snapshot.format !== SNAPSHOT_FORMAT || typeof snapshot.agent !== "object" || !snapshot.agent) throw new Error("That isn't a Clowder agent.");
   if (typeof snapshot.version !== "number" || snapshot.version > SNAPSHOT_VERSION) throw new Error("This agent was shared from a newer Clowder. Update Clowder and try again.");
-  opened.set(id, snapshot);
+  return snapshot;
+}
 
+/** What the page sees of a package: memory, lessons and file contents become counts. */
+export function previewOf(snapshot: AgentSnapshot): OpenedShare["snapshot"] {
   const { memory, learned, files, ...rest } = snapshot;
   const core = typeof memory?.core === "string" ? memory.core : "";
   return {
-    snapshot: {
-      ...rest,
-      ...(memory && typeof memory === "object"
-        ? { memory: { lines: core.split("\n").filter((l) => l.trim()).length, topics: Object.keys(memory.topics ?? {}).slice(0, MAX_TOPICS) } }
-        : {}),
-      ...(learned && typeof learned === "object"
-        ? { learned: { lessons: Array.isArray(learned.lessons) ? learned.lessons.length : 0, playbooks: Array.isArray(learned.playbooks) ? learned.playbooks.length : 0 } }
-        : {}),
-      ...(Array.isArray(files)
-        ? { files: files.filter((f) => f && typeof f.path === "string").map((f) => ({ path: f.path, bytes: Buffer.byteLength(String(f.content ?? "")) })) }
-        : {}),
-    },
+    ...rest,
+    ...(memory && typeof memory === "object"
+      ? { memory: { lines: core.split("\n").filter((l) => l.trim()).length, topics: Object.keys(memory.topics ?? {}).slice(0, MAX_TOPICS) } }
+      : {}),
+    ...(learned && typeof learned === "object"
+      ? { learned: { lessons: Array.isArray(learned.lessons) ? learned.lessons.length : 0, playbooks: Array.isArray(learned.playbooks) ? learned.playbooks.length : 0 } }
+      : {}),
+    ...(Array.isArray(files)
+      ? { files: files.filter((f) => f && typeof f.path === "string").map((f) => ({ path: f.path, bytes: Buffer.byteLength(String(f.content ?? "")) })) }
+      : {}),
   };
 }
 
@@ -326,6 +431,13 @@ export function writeLocal(deps: ShareDeps, id: unknown, newBotId: unknown): Loc
   if (typeof newBotId !== "string" || !/^[\w-]{1,80}$/.test(newBotId)) throw new Error("bad agent id");
   const snapshot = opened.get(id);
   if (!snapshot) throw new Error("Open the share again, then add it.");
+  const out = writeSnapshot(deps, snapshot, newBotId);
+  opened.delete(id);
+  return out;
+}
+
+/** writeLocal's work, for any opened package (a share or a crew library agent). */
+export function writeSnapshot(deps: ShareDeps, snapshot: AgentSnapshot, newBotId: string): LocalWriteResult {
   const out: LocalWriteResult = { memoryFiles: 0, lessons: 0, playbooks: 0, files: 0, keptYours: 0, noFolder: false };
 
   const dir = deps.memoryDir(newBotId);
@@ -349,20 +461,8 @@ export function writeLocal(deps: ShareDeps, id: unknown, newBotId: unknown): Loc
   const learned = snapshot.learned;
   if (learned && typeof learned === "object") {
     const now = Date.now();
-    const lessons = (Array.isArray(learned.lessons) ? learned.lessons : []).slice(0, 2000).flatMap((l, i) => {
-      const o = (l && typeof l === "object" ? l : {}) as Record<string, unknown>;
-      const t = text(o.text, 4000);
-      if (!t) return [];
-      const tags = Array.isArray(o.tags) ? o.tags.slice(0, 20).map((x) => text(x, 40)).filter(Boolean) : [];
-      return [{ id: `l-${now.toString(36)}-${i}`, text: t, tags, at: typeof o.at === "number" ? o.at : now, source: text(o.source, 200) || "shared with you", uses: 0 }];
-    });
-    const playbooks = (Array.isArray(learned.playbooks) ? learned.playbooks : []).slice(0, 500).flatMap((p, i) => {
-      const o = (p && typeof p === "object" ? p : {}) as Record<string, unknown>;
-      const name = text(o.name, 200);
-      const steps = text(o.steps, 50_000);
-      if (!name || !steps) return [];
-      return [{ id: `p-${now.toString(36)}-${i}`, name, when: text(o.when, 1000), steps, at: typeof o.at === "number" ? o.at : now, source: text(o.source, 200) || "shared with you", uses: 0 }];
-    });
+    const lessons = sharedLessons(learned.lessons, now);
+    const playbooks = sharedPlaybooks(learned.playbooks, now);
     if (lessons.length || playbooks.length) {
       fs.mkdirSync(dir, { recursive: true });
       fs.writeFileSync(path.join(dir, "learned.json"), JSON.stringify({ lessons, playbooks }, null, 2), "utf8");
@@ -391,7 +491,6 @@ export function writeLocal(deps: ShareDeps, id: unknown, newBotId: unknown): Loc
         }
       }
   }
-  opened.delete(id);
   return out;
 }
 

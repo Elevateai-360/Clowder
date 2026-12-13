@@ -6,6 +6,9 @@ import { formatReset, formatTokens, usageWindows } from "../lib/usage";
 import { formatUsd, spendSince, startOfMonth } from "../lib/pricing";
 import { openSheet, setModel, setPrefs, toast, updateBot } from "../state/actions";
 import { useApp } from "../state/store";
+import { creditsAvailable } from "../lib/crew";
+import { useCrewPlan } from "../state/crew";
+import { EDIT_REFUSED_NOTE, useCrewAgentRights } from "./CrewAgentBits";
 import type { Bot, ProviderConnection, ThinkingLevel } from "../types";
 
 export function BrandMark({ connection, size = 16 }: { connection: ProviderConnection; size?: number }) {
@@ -35,6 +38,7 @@ export function thinkingLabel(level: ThinkingLevel): string {
 }
 
 export function ModelPicker({ bot, onClose }: { bot: Bot; onClose: () => void }) {
+  const canEditShared = useCrewAgentRights(bot).canEdit;
   const ref = useRef<HTMLDivElement>(null);
   useDismiss(ref, onClose);
   const connections = useApp((s) => s.connections);
@@ -42,7 +46,9 @@ export function ModelPicker({ bot, onClose }: { bot: Bot; onClose: () => void })
   const budgets = useApp((s) => s.prefs.budgets);
   const defaultModel = useApp((s) => s.prefs.defaultModel);
 
-  const all = useMemo(() => allConnections(connections).filter((c) => c.enabled), [connections]);
+  // Clowder credits can be picked only while the crew is paid; an agent already on them keeps its model
+  const credits = creditsAvailable(useCrewPlan());
+  const all = useMemo(() => allConnections(connections).filter((c) => c.enabled && (credits || c.kind !== "credits")), [connections, credits]);
   const current = resolveModel(bot.modelId, connections);
   const [tab, setTab] = useState(current.connection.id);
   const [query, setQuery] = useState("");
@@ -188,10 +194,11 @@ export function ModelPicker({ bot, onClose }: { bot: Bot; onClose: () => void })
                   <button
                     key={t.id}
                     type="button"
-                    title={t.hint}
+                    title={canEditShared ? t.hint : EDIT_REFUSED_NOTE}
+                    disabled={!canEditShared}
                     onClick={() => updateBot(bot.id, { thinking: t.id })}
                     aria-pressed={bot.thinking === t.id}
-                    className={`rounded-[7px] px-2 py-1.5 text-[12px] transition ${
+                    className={`rounded-[7px] px-2 py-1.5 text-[12px] transition disabled:opacity-50 ${
                       bot.thinking === t.id ? "bg-accent text-accent-ink" : "bg-white/[0.05] text-ink-secondary hover:bg-white/[0.09] hover:text-ink"
                     }`}
                   >

@@ -78,11 +78,23 @@ flow diagrams, a code map and where each feature lives.
   runs SQL over the same data.
 - **MCP servers** (remote over Streamable HTTP, or local commands you approve), and
   **app connections** (email, calendar and more) through Composio.
+- **Connect apps from chat.** Ask an agent to connect Gmail, Google Calendar,
+  GitHub or another supported app. It offers a sign-in card; click to authorize
+  in your browser, then **Continue in chat**. The one-time Composio setup can
+  also be completed inside the card.
+  If no browser page appears, use **Open sign-in page** or **Copy sign-in link**.
+- **Task status automations.** Choose **When a task changes status** in the
+  automation editor, pick a destination status, and give an agent instructions.
+  New matching transitions include the task details in a normal run log. Keep
+  Clowder open; existing statuses and events missed while closed aren't replayed.
 - Tool groups can be switched off per agent.
 
 ### Skills, commands and learning
 - **Skill Burgers:** reusable know-how you give to any agent; it becomes part of how
   that agent works.
+- **Teach a workflow:** turn a written walkthrough or completed conversation into
+  a draft skill, review it, run a real test, and approve the result before saving.
+  Schedule the tested instructions and request, or keep the skill on its own.
 - **Slash commands:** per-agent `/name` shortcuts with an `{input}` placeholder.
 - **Memory:** each agent keeps notes between conversations as plain Markdown files,
   with topic files and a nightly upkeep pass that files new facts and tidies them.
@@ -168,7 +180,11 @@ Installed copies check for updates at launch and every few hours.
    and you see exactly what will be created before anything is.
 3. **Connect an AI account** (about two minutes). Until then the team runs on the
    offline demo.
-4. Talk to the Chief of Staff, or to any agent directly.
+4. **Finish your first task.** Choose a starter request or write your own, add the
+   details the agent needs, and press **Start task**. The guide saves your request
+   while you connect an AI account, follows progress in its own conversation, and
+   shows the result for review. Choose **This helped** when you're happy, or
+   continue in chat. You can dismiss the guide and talk to any agent directly.
 
 ---
 
@@ -351,6 +367,7 @@ In the app's data folder (`%APPDATA%\Clowder` on Windows,
 
 | Path | Contents |
 |---|---|
+| `state.json` | Agents, chats and settings, saved atomically |
 | `vault.json` | API keys, encrypted with the OS keychain |
 | `account.json` | Your Clowder sign-in, encrypted |
 | `memory/<agent>/` | Each agent's `MEMORY.md`, topic notes, lessons and playbooks |
@@ -365,6 +382,12 @@ Import & export can back it up and restore it.
 
 ## Troubleshooting
 
+- **"Clowder cannot save chats" at startup.** The app checks its data folder
+  before opening a chat session. On Windows, a development Electron executable
+  in a folder marked Low integrity cannot write to a normal user profile, even
+  when the folder permissions grant access. Open the installed Clowder shortcut;
+  keep your existing data folder and avoid weakening its permissions. Run
+  `node scripts/profile-storage.check.cjs` to check the startup guard.
 - **Sign-in waits forever.** If no browser opened, click **Copy the sign-in link**
   and paste it into your browser. If the browser ends up on another page, check
   that `http://127.0.0.1:53682/auth/callback` is in Supabase's Redirect URLs.

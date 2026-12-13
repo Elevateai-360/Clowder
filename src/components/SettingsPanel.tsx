@@ -1,7 +1,9 @@
 import { useOrgo } from "./OrgoComputers";
+import { CrewActivity } from "./CrewActivity";
 import { BrowserProfilesGroup } from "./BrowserProfiles";
 import { PrivateDesktopPanel } from "./PrivateDesktop";
 import { PinnedPagesGroup } from "./PinnedPages";
+import { ServiceKeysGroup } from "./ServiceKeys";
 import { ThemesGroups } from "./ThemesSection";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -35,6 +37,9 @@ import { updatesApi, useUpdates } from "../lib/updates";
 import { formatTokens, totalsByConnection } from "../lib/usage";
 import { removeKey, vaultStatus } from "../lib/vault";
 import { closeSheet, openSheet, setPrefs, toast, updateConnection } from "../state/actions";
+import { CREDIT_PACKS, CREW_BASE_PRICE, CREW_EXTRA_PRICE, CREW_MONTHLY_CREDITS, CREW_RULE_LABELS, creditsAvailable, crewPrice, effectiveRules, FREE_SHARES, type CrewInfo, type CrewMember, type CrewPlan, type CrewRules as CrewRulesT } from "../lib/crew";
+import { createCrew, deleteCrew, inviteCrewmate, leaveCrew, refreshCrewPlan, removeCrewmate, renameCrew, revokeCrewInvite, setCrewRules, useCrewPlan } from "../state/crew";
+import { beginPayment, isNoCredits, PaymentWaitingRow, useCredits } from "./PaymentWaiting";
 import { exportSnapshot, importSnapshot, resetAll, setUi, useApp } from "../state/store";
 import type { Features, Theme } from "../types";
 import { BotApiSettings } from "./VoiceAndApi";
@@ -443,6 +448,7 @@ function Vault() {
           </div>
         ))}
       </Group>
+      <ServiceKeysGroup Group={Group} />
     </>
   );
 }
@@ -717,15 +723,525 @@ function Account() {
   );
 }
 
-function Billing() {
+const crewField = "h-8 w-[200px] rounded-[8px] bg-field px-2.5 text-[12.5px] text-ink outline-none ring-1 ring-white/[0.07] placeholder:text-ink-tertiary focus:ring-white/20 disabled:opacity-50";
+
+/** A one-line text field with a button; clears itself after it works. */
+function InlineForm({
+  placeholder,
+  label,
+  action,
+  onSubmit,
+  onCancel,
+  disabled,
+  describedBy,
+}: {
+  placeholder: string;
+  label: string;
+  action: string;
+  onSubmit: (v: string) => Promise<boolean>;
+  onCancel?: () => void;
+  disabled?: boolean;
+  describedBy?: string;
+}) {
+  const [value, setValue] = useState("");
+  const [busy, setBusy] = useState(false);
+  const submit = async () => {
+    const v = value.trim();
+    if (!v || busy) return;
+    setBusy(true);
+    if (await onSubmit(v)) setValue("");
+    setBusy(false);
+  };
+  return (
+    <form
+      className="flex items-center gap-2"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void submit();
+      }}
+    >
+      <input
+        value={value}
+        onChange={(e) => setValue(e.target.value)}
+        placeholder={placeholder}
+        aria-label={label}
+        aria-describedby={describedBy}
+        disabled={disabled || busy}
+        className={crewField}
+      />
+      <button type="submit" disabled={disabled || busy || !value.trim()} className={`${pillBtn} disabled:opacity-50`}>
+        {action}
+      </button>
+      {onCancel && (
+        <button type="button" disabled={busy} onClick={onCancel} className={`${ghostBtn} disabled:opacity-50`}>
+          Cancel
+        </button>
+      )}
+    </form>
+  );
+}
+
+/** A small button that stays disabled while its call runs, so a double-click can't send twice. */
+function BusyButton({ label, run, children }: { label: string; run: () => Promise<unknown> | void; children: React.ReactNode }) {
+  const [busy, setBusy] = useState(false);
+  return (
+    <button
+      type="button"
+      className={`${ghostBtn} disabled:opacity-50`}
+      aria-label={label}
+      disabled={busy}
+      onClick={async () => {
+        setBusy(true);
+        try {
+          await run();
+        } finally {
+          setBusy(false);
+        }
+      }}
+    >
+      {children}
+    </button>
+  );
+}
+
+const RULE_SELECT = "h-8 rounded-[8px] bg-field px-2 text-[12.5px] text-ink outline-none ring-1 ring-white/[0.07] disabled:opacity-60";
+
+/** What the captain lets crewmates do. The captain changes them (saved on change); crewmates read them. */
+function CrewRulesGroup({ crew, captain }: { crew: CrewInfo; captain: boolean }) {
+  const rules = effectiveRules(crew.rules);
+  const pick = (key: "share_agents" | "edit_agents" | "publish_library") => {
+    const { label } = CREW_RULE_LABELS[key];
+    const options: [string, string][] = CREW_RULE_LABELS[key].options ?? [];
+    return (
+      <Row label={label}>
+        {captain ? (
+          <select value={rules[key]} onChange={(e) => void setCrewRules({ [key]: e.target.value } as Partial<CrewRulesT>)} aria-label={label} className={RULE_SELECT}>
+            {options.map(([v, t]) => (
+              <option key={v} value={v}>
+                {t}
+              </option>
+            ))}
+          </select>
+        ) : (
+          <span className="text-[12.5px] text-ink-secondary">{options.find(([v]) => v === rules[key])?.[1]}</span>
+        )}
+      </Row>
+    );
+  };
+  return (
+    <Group title="Crew rules">
+      {!captain && <Row label="Set by the captain" hint="Only the captain can change these." />}
+      {pick("share_agents")}
+      {pick("edit_agents")}
+      {pick("publish_library")}
+      <Row label={CREW_RULE_LABELS.share_outside.label}>
+        {captain ? (
+          <Switch label={CREW_RULE_LABELS.share_outside.label} checked={rules.share_outside} onChange={(v) => void setCrewRules({ share_outside: v })} />
+        ) : (
+          <span className="text-[12.5px] text-ink-secondary">{rules.share_outside ? "On" : "Off"}</span>
+        )}
+      </Row>
+    </Group>
+  );
+}
+
+const cleanCreditsError = (e: unknown) =>
+  e instanceof Error ? e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, "") : "Couldn't load the crew's credits.";
+const dollars = (cents: number) => `$${(Math.max(0, Number.isFinite(cents) ? cents : 0) / 100).toFixed(2)}`;
+const niceDate = (iso: string | null | undefined) => {
+  const d = iso ? new Date(iso) : null;
+  return d && !Number.isNaN(d.getTime()) ? d.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" }) : null;
+};
+
+/** Opens the browser for a payment step, then waits for it to land. A failure is toasted in plain words. */
+async function handOff(open: () => Promise<void> | undefined): Promise<void> {
+  try {
+    if (!window.desktop?.billing) throw new Error("Payments work in the desktop app.");
+    await open();
+    beginPayment();
+  } catch (e) {
+    toast(cleanCreditsError(e));
+  }
+}
+
+/** The "Finish paying" row; scrolls itself into view, since the buy buttons can be far down the page. */
+function WaitingNotice({ cancel, kind }: { cancel: () => void; kind: "payment" | "seats" }) {
+  const ref = useRef<HTMLElement>(null);
+  useEffect(() => {
+    ref.current?.scrollIntoView({ block: "nearest" });
+  }, []);
+  return (
+    <section ref={ref} className="pay-wait mb-5" role="status">
+      <div className="overflow-hidden rounded-[12px] bg-card ring-1 ring-white/[0.05]">
+        <Row
+          label={kind === "seats" ? "Updating seats…" : "Finish paying in your browser…"}
+          hint={kind === "seats" ? "This page updates by itself when the change goes through." : "This page updates by itself when the payment goes through."}
+        >
+          <button type="button" className={ghostBtn} onClick={cancel}>
+            Cancel
+          </button>
+        </Row>
+      </div>
+    </section>
+  );
+}
+
+/** The $10 / $25 buttons. */
+function PackButtons({ item }: { item: "crew_credits" | "my_credits" }) {
+  return (
+    <div className="flex items-center gap-2">
+      {CREDIT_PACKS.map((pack) => (
+        <BusyButton key={pack} label={`Buy $${pack} of credits`} run={() => handOff(() => window.desktop?.billing?.checkout({ item, pack }))}>
+          <span className="text-ink">Buy ${pack}</span>
+        </BusyButton>
+      ))}
+    </div>
+  );
+}
+
+/** A small seat counter; the minimum is the crew's current size (or 2). */
+function SeatStepper({ value, min, onChange }: { value: number; min: number; onChange: (n: number) => void }) {
+  const btn = "grid size-8 place-items-center rounded-full text-[15px] text-ink-secondary transition hover:bg-white/[0.06] hover:text-ink disabled:opacity-40 disabled:hover:bg-transparent";
+  return (
+    <div className="flex items-center gap-1" role="group" aria-label="Seats">
+      <button type="button" className={btn} aria-label="Fewer seats" disabled={value <= min} onClick={() => onChange(Math.max(min, value - 1))}>
+        −
+      </button>
+      <span className="w-8 text-center text-[13px] tabular-nums text-ink" aria-live="polite">
+        {value}
+      </span>
+      <button type="button" className={btn} aria-label="More seats" disabled={value >= MAX_SEATS} onClick={() => onChange(Math.min(MAX_SEATS, value + 1))}>
+        +
+      </button>
+    </div>
+  );
+}
+const MAX_SEATS = 50;
+
+/** The crew's Clowder credits: what is left, who spent what this month (captain), and where the captain buys more. */
+function CrewCreditsGroup({ captain }: { captain: boolean }) {
+  const { status, error, loading, reload } = useCredits();
+  return (
+    <Group title="Credits">
+      {error ? (
+        <Row label={error}>
+          <button type="button" className={ghostBtn} disabled={loading} onClick={reload}>
+            Try again
+          </button>
+        </Row>
+      ) : !status ? (
+        <Row label="Loading…" />
+      ) : (
+        <>
+          <Row label={`${dollars(status.remainingCents ?? 0)} left of your crew's credits`} hint={(status.remainingCents ?? 0) <= 0 ? "Your crew is out of Clowder credits." : undefined} />
+          {captain &&
+            status.members?.map((m) => (
+              <Row key={m.userId} label={m.name} hint="Spent this month">
+                <span className="text-[12.5px] text-ink-secondary">{dollars(m.spentCents)}</span>
+              </Row>
+            ))}
+        </>
+      )}
+      {captain && (
+        <Row label="Buy crew credits" hint="Added to the crew's balance for everyone to use.">
+          <PackButtons item="crew_credits" />
+        </Row>
+      )}
+    </Group>
+  );
+}
+
+/** Credits the person bought for themselves: for anyone signed in, crew or not. */
+function OwnCreditsGroup() {
+  const { status, error, loading, reload } = useCredits();
+  const own = status?.own;
+  // a refusal that only says there are no credits (free or lapsed crew, nothing bought) is the empty state
+  const empty = isNoCredits(error);
+  return (
+    <Group title="Your own credits">
+      {error && !empty ? (
+        <Row label={error}>
+          <button type="button" className={ghostBtn} disabled={loading} onClick={reload}>
+            Try again
+          </button>
+        </Row>
+      ) : !status && !empty ? (
+        <Row label="Loading…" />
+      ) : own ? (
+        <>
+          <Row label={`${dollars(own.remainingCents)} left`} hint={own.remainingCents <= 0 ? "You're out of your own credits." : "Only you can use these."} />
+          <Row label="Spent this month">
+            <span className="text-[12.5px] text-ink-secondary">{dollars(own.spentCents)}</span>
+          </Row>
+        </>
+      ) : (
+        <Row label="No credits yet" hint="Buy Clowder credits to use them." />
+      )}
+      <Row label="Buy credits" hint="For you alone.">
+        <PackButtons item="my_credits" />
+      </Row>
+    </Group>
+  );
+}
+
+/** Change the seat count of a paid crew: counter plus Save. */
+function SeatsRow({ crew }: { crew: CrewInfo }) {
+  const min = Math.max(2, crew.members.length);
+  const [n, setN] = useState(Math.max(min, crew.seats));
+  useEffect(() => setN((cur) => Math.max(min, cur)), [min]);
+  const save = async () => {
+    try {
+      if (!window.desktop?.billing) throw new Error("Payments work in the desktop app.");
+      await window.desktop.billing.seats(n);
+      toast("Updating seats…");
+      beginPayment("seats");
+    } catch (e) {
+      toast(cleanCreditsError(e));
+    }
+    await refreshCrewPlan();
+  };
+  return (
+    <Row label="Change seats" hint={`${n === crew.seats ? "Current" : "New"} price: $${crewPrice(n)} a month`}>
+      <div className="flex items-center gap-2">
+        <SeatStepper value={n} min={min} onChange={setN} />
+        {n !== crew.seats && (
+          <BusyButton label="Save seats" run={save}>
+            <span className="text-ink">Save</span>
+          </BusyButton>
+        )}
+      </div>
+    </Row>
+  );
+}
+
+/** What the captain of a free crew sees: pick seats, see the price, go to the browser. */
+function UpgradeRow({ crew }: { crew: CrewInfo }) {
+  const min = Math.max(2, crew.members.length);
+  const [n, setN] = useState(min);
+  useEffect(() => setN((cur) => Math.max(min, cur)), [min]);
+  const price = n === 2 ? `$${crewPrice(2)} a month for 2, with $${CREW_MONTHLY_CREDITS} of credits each month` : `$${crewPrice(n)} a month`;
+  return (
+    <Row label="Upgrade to the Crew plan" hint={price}>
+      <div className="flex items-center gap-2">
+        <SeatStepper value={n} min={min} onChange={setN} />
+        <BusyButton label="Upgrade to the Crew plan" run={() => handOff(() => window.desktop?.billing?.checkout({ item: "crew_plan", seats: n }))}>
+          <span className="text-ink">Upgrade</span>
+        </BusyButton>
+      </div>
+    </Row>
+  );
+}
+
+function CrewSection({ plan }: { plan: CrewPlan }) {
+  const crew = plan.crew;
+  const [renaming, setRenaming] = useState(false);
+  const [viewingActivity, setViewingActivity] = useState(false);
+  // On Back from the activity panel, focus returns to the row that opened it.
+  const activityRow = useRef<HTMLButtonElement>(null);
+  const backFromActivity = useRef(false);
+  useEffect(() => {
+    if (viewingActivity || !backFromActivity.current) return;
+    backFromActivity.current = false;
+    activityRow.current?.focus();
+  }, [viewingActivity]);
+  if (!crew) {
+    return (
+      <Group title="Crew plan">
+        <Row
+          label="Share without limits"
+          hint={`$${CREW_BASE_PRICE} a month for 2 people, plus $${CREW_EXTRA_PRICE} for each extra crewmate. Crewmates share agents with each other without limits.`}
+        />
+        <div className="px-3.5 py-3">
+          <InlineForm placeholder="Crew name" label="Crew name" action="Create a crew" onSubmit={createCrew} />
+        </div>
+      </Group>
+    );
+  }
+  const captain = crew.role === "owner";
+  const paid = crew.seats >= 2;
+  const captainMember = crew.members.find((m) => m.role === "owner");
+  const who = (m: { name: string | null; email: string }) => (m.name ? `${m.name} (${m.email})` : m.email);
+  const full = crew.members.length + crew.invites.length >= crew.seats;
+  // a bought plan with a subscription still running; a comped crew has no billing to manage
+  const live = !crew.comped && !!crew.billing && crew.billing.status !== "canceled";
+  const periodEnd = niceDate(crew.billing?.currentPeriodEnd);
+  const ending = !!crew.billing && (crew.billing.cancelAtPeriodEnd || crew.billing.status === "past_due");
+  const renewal = {
+    label: periodEnd ? `${ending ? "Ends" : "Renews"} on ${periodEnd}` : ending ? "Ending soon" : "Renews every month",
+    hint: crew.billing?.status === "past_due" ? "The last payment didn't go through. Update your card in Manage billing." : crew.billing?.cancelAtPeriodEnd ? "The plan won't renew. Your crew keeps it until then." : undefined,
+  };
+  const sure = (msg: string, run: () => Promise<boolean>) => () => {
+    if (window.confirm(msg)) void run();
+  };
+  const confirmed = (msg: string, run: () => Promise<unknown>) => async () => {
+    if (window.confirm(msg)) await run();
+  };
+
+  const removeButton = (m: CrewMember) => (
+    <BusyButton label={`Remove ${m.email}`} run={confirmed(`Remove ${m.name || m.email} from the crew?`, () => removeCrewmate(m.userId))}>
+      Remove
+    </BusyButton>
+  );
+
+  if (captain && !paid) {
+    return (
+      <Group title={crew.name}>
+        <UpgradeRow crew={crew} />
+        <Row label="Delete crew" hint="Everyone in it goes back to the Free plan.">
+          <button type="button" className={ghostBtn} onClick={sure(`Delete the crew "${crew.name}"?`, deleteCrew)}>
+            Delete crew
+          </button>
+        </Row>
+        {crew.members.filter((m) => m.role !== "owner").map((m) => (
+          <Row key={m.userId} label={who(m)} hint="Crewmate">
+            {removeButton(m)}
+          </Row>
+        ))}
+      </Group>
+    );
+  }
+
+  if (captain && paid && viewingActivity) return (
+      <CrewActivity
+        members={crew.members}
+        onBack={() => {
+          backFromActivity.current = true;
+          setViewingActivity(false);
+        }}
+      />
+    );
+
   return (
     <>
-      <Title title="Plan & billing" sub="Free · local" />
-      <Group title="Plan">
-        <Row label="Free" hint="Unlimited agents and threads. You pay providers directly through your own API keys.">
-          <span className="rounded-full bg-white/[0.07] px-2 py-0.5 text-[11.5px] text-ink-secondary">Current</span>
+      <Group title={crew.name}>
+        {captain ? (
+          <Row label={`Crew plan · ${crew.members.length} of ${crew.seats} seats · $${crewPrice(crew.seats)} a month`}>
+            <div className="flex items-center gap-2">
+              {renaming ? (
+                <InlineForm
+                  placeholder="New name"
+                  label="New crew name"
+                  action="Rename"
+                  onSubmit={async (v) => {
+                    const ok = await renameCrew(v);
+                    if (ok) setRenaming(false);
+                    return ok;
+                  }}
+                  onCancel={() => setRenaming(false)}
+                />
+              ) : (
+                <button type="button" className={ghostBtn} onClick={() => setRenaming(true)}>
+                  Rename
+                </button>
+              )}
+            </div>
+          </Row>
+        ) : (
+          <Row label="Captain" hint="Crewmates share agents with each other without limits.">
+            <span className="text-[12.5px] text-ink-secondary">{captainMember ? who(captainMember) : ""}</span>
+          </Row>
+        )}
+        {captain && live && (
+          <>
+            <Row label={renewal.label} hint={renewal.hint} />
+            <SeatsRow crew={crew} />
+            <Row label="Manage billing" hint="Update your card, see invoices or cancel, in your browser.">
+              <BusyButton label="Manage billing" run={() => handOff(() => window.desktop?.billing?.portal())}>
+                <span className="text-ink">Manage billing</span>
+              </BusyButton>
+            </Row>
+          </>
+        )}
+        {crew.members.filter((m) => captain || m.role !== "owner").map((m) => (
+          <Row key={m.userId} label={who(m)} hint={m.role === "owner" ? "Captain" : "Crewmate"}>
+            {captain && m.role !== "owner" && removeButton(m)}
+          </Row>
+        ))}
+      </Group>
+      {captain && (
+        <Group title="Invites">
+          {crew.invites.map((i) => (
+            <Row key={i.id} label={i.email} hint="Waiting for them to accept">
+              <BusyButton label={`Revoke ${i.email}`} run={() => revokeCrewInvite(i.id)}>
+                Revoke
+              </BusyButton>
+            </Row>
+          ))}
+          <div className="space-y-1.5 px-3.5 py-3">
+            <InlineForm
+              placeholder="crewmate@example.com"
+              label="Crewmate's email"
+              action="Invite"
+              onSubmit={inviteCrewmate}
+              disabled={full}
+              describedBy={full ? "crew-seats-full" : undefined}
+            />
+            {full && (
+              <p id="crew-seats-full" className="text-[11.5px] text-ink-tertiary">
+                All {crew.seats} seats are taken. Remove a crewmate or revoke an invite to free one.
+              </p>
+            )}
+          </div>
+        </Group>
+      )}
+      {paid && creditsAvailable(plan) && <CrewCreditsGroup captain={captain} />}
+      {paid && <CrewRulesGroup crew={crew} captain={captain} />}
+      {paid && (
+        <Group title="Crew activity">
+          {captain ? (
+            <LinkButtonRow ref={activityRow} label="Activity log" value="Who joined, shared, published or changed things" onClick={() => setViewingActivity(true)} />
+          ) : (
+            <Row label="Your captain can see crew activity: who joined, which agents were shared and with whom (including outside the crew), and changes to crew agents, the library and rules. Nothing on your computer is included." />
+          )}
+        </Group>
+      )}
+      <Group title="Crew">
+        <Row label={captain ? "Delete crew" : "Leave crew"} hint={captain ? "Everyone in it goes back to the Free plan." : undefined}>
+          <button
+            type="button"
+            className={ghostBtn}
+            onClick={captain ? sure(`Delete the crew "${crew.name}"?`, deleteCrew) : sure(`Leave the crew "${crew.name}"?`, leaveCrew)}
+          >
+            {captain ? "Delete crew" : "Leave crew"}
+          </button>
         </Row>
       </Group>
+    </>
+  );
+}
+
+function Billing() {
+  const plan = useCrewPlan();
+  const crewPlan = plan?.plan === "crew";
+  return (
+    <>
+      <Title title="Plan & billing" sub={crewPlan ? "Crew plan" : plan ? "Free" : "Free · local"} />
+      <PaymentWaitingRow>
+        {(cancel, kind) => (
+          <WaitingNotice cancel={cancel} kind={kind} />
+        )}
+      </PaymentWaitingRow>
+      <Group title="Plan">
+        <Row label={crewPlan ? "Crew plan" : "Free"} hint="Unlimited agents and threads. You pay providers directly through your own API keys.">
+          <span className="rounded-full bg-white/[0.07] px-2 py-0.5 text-[11.5px] text-ink-secondary">Current</span>
+        </Row>
+        {plan && (
+          <Row
+            label={crewPlan ? "Free shares left this month (to people outside your crew)" : "Free shares left this month"}
+            hint={
+              crewPlan
+                ? "Sharing with crewmates never uses one. Receiving is always free."
+                : "Sending an agent to someone outside your crew uses one. Receiving is always free."
+            }
+          >
+            <span className="text-[12.5px] text-ink-secondary">
+              {plan.sharesLeft} of {plan.sharesPerMonth || FREE_SHARES}
+            </span>
+          </Row>
+        )}
+      </Group>
+      {plan && <CrewSection plan={plan} />}
+      {plan && <OwnCreditsGroup />}
       <Group title="Extras">
         <LinkRow label="Cloud desktop" value="Free · runs on your own server" to="devices" />
         <Row label="Phone pairing" hint="Chatting with your agents from your phone isn't part of this build yet.">
@@ -888,14 +1404,14 @@ function Group({ title, children }: { title: string; children: React.ReactNode }
   );
 }
 
-function Row({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
+function Row({ label, hint, children }: { label: string; hint?: string; children?: React.ReactNode }) {
   return (
     <div className="flex items-center justify-between gap-4 px-3.5 py-3">
       <div className="min-w-0">
         <p className="text-[13px] text-ink">{label}</p>
         {hint && <p className="mt-0.5 text-[11.5px] leading-4 text-ink-tertiary">{hint}</p>}
       </div>
-      <div className="shrink-0">{children}</div>
+      {children != null && children !== false && <div className="shrink-0">{children}</div>}
     </div>
   );
 }
@@ -906,6 +1422,17 @@ function LinkRow({ label, value, to }: { label: string; value: string; to?: stri
       <span className="text-[13px] text-ink">{label}</span>
       <span className="flex items-center gap-1 text-[12.5px] text-ink-tertiary">
         {value} {to && <ChevronRight size={13} />}
+      </span>
+    </button>
+  );
+}
+
+function LinkButtonRow({ label, value, onClick, ref }: { label: string; value: string; onClick: () => void; ref?: React.Ref<HTMLButtonElement> }) {
+  return (
+    <button ref={ref} type="button" onClick={onClick} className="flex w-full items-center justify-between gap-4 px-3.5 py-3 text-left transition hover:bg-white/[0.03]">
+      <span className="text-[13px] text-ink">{label}</span>
+      <span className="flex items-center gap-1 text-[12.5px] text-ink-tertiary">
+        {value} <ChevronRight size={13} />
       </span>
     </button>
   );

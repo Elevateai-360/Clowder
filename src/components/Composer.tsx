@@ -17,6 +17,7 @@ import type { Bot, Thread, ThinkingLevel } from "../types";
 import { CatAvatar } from "./CatAvatar";
 import { CallButton } from "./VoiceAndApi";
 import { canTranscribe, listenOnce } from "../lib/voice";
+import { EDIT_REFUSED_NOTE, useCrewAgentRights } from "./CrewAgentBits";
 import { thinkingLabel } from "./ModelPicker";
 import { ThreadAccessButton } from "./ThreadAccess";
 
@@ -39,6 +40,7 @@ const drafts = new Map<string, string>();
 const canDictate = () => !!Speech || canTranscribe();
 
 export function Composer({ bot, thread }: { bot: Bot; thread?: Thread }) {
+  const canEditShared = useCrewAgentRights(bot).canEdit;
   const bots = useApp((s) => s.bots);
   const running = useApp((s) => (thread ? !!s.running[thread.id] : false));
   const delegation = useApp((s) => s.prefs.features.delegation);
@@ -125,7 +127,7 @@ export function Composer({ bot, thread }: { bot: Bot; thread?: Thread }) {
       return;
     }
     if (canTranscribe()) {
-      // a voice note: record until a pause, then Whisper turns it into text
+      // a voice note: record until a pause, then transcribe it through the connected provider
       const base = value;
       const l = listenOnce();
       recognizer.current = { stop: l.stop } as InstanceType<SpeechCtor>;
@@ -345,6 +347,8 @@ export function Composer({ bot, thread }: { bot: Bot; thread?: Thread }) {
                     key={level}
                     icon={<span className={`block size-2 rounded-full ${bot.thinking === level ? "bg-accent" : "bg-white/15"}`} />}
                     label={thinkingLabel(level)}
+                    disabled={!canEditShared}
+                    title={canEditShared ? undefined : EDIT_REFUSED_NOTE}
                     onClick={() => {
                       updateBot(bot.id, { thinking: level });
                       setThinkOpen(false);
@@ -356,7 +360,7 @@ export function Composer({ bot, thread }: { bot: Bot; thread?: Thread }) {
           </div>
 
           <ComposerButton
-            label={canDictate() ? (listening ? "Stop dictation" : canTranscribe() ? "Voice note (stops when you pause)" : "Dictate") : "Dictation needs an OpenAI or Groq account (Settings → AI)"}
+            label={canDictate() ? (listening ? "Stop dictation" : canTranscribe() ? "Voice note (stops when you pause)" : "Dictate") : "Dictation needs an OpenRouter, OpenAI or Groq account (Settings → AI)"}
             onClick={toggleDictation}
             disabled={!canDictate()}
             active={listening}
@@ -515,12 +519,14 @@ function ComposerButton({
   );
 }
 
-function MenuRow({ icon, label, onClick }: { icon: React.ReactNode; label: string; onClick: () => void }) {
+function MenuRow({ icon, label, onClick, disabled, title }: { icon: React.ReactNode; label: string; onClick: () => void; disabled?: boolean; title?: string }) {
   return (
     <button
       type="button"
       onClick={onClick}
-      className="flex w-full items-center gap-2.5 rounded-[8px] px-2.5 py-2 text-left text-[13px] text-ink transition hover:bg-white/[0.07]"
+      disabled={disabled}
+      title={title}
+      className="flex w-full items-center gap-2.5 rounded-[8px] px-2.5 py-2 text-left text-[13px] text-ink transition hover:bg-white/[0.07] disabled:opacity-50 disabled:hover:bg-transparent"
     >
       <span className="grid w-4 place-items-center text-ink-tertiary">{icon}</span>
       {label}

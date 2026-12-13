@@ -20,6 +20,7 @@ import type {
   ProviderConnection,
   Skill,
   Thread,
+  TeachingWorkflow,
   UsageRecord,
 } from "../types";
 
@@ -36,7 +37,8 @@ export type SheetId =
   | "agent"
   | "share"
   | "tasks"
-  | "page";
+  | "page"
+  | "library";
 
 export type RightTab = "screen" | "browser" | "data" | "files";
 
@@ -98,11 +100,16 @@ export interface AppState {
   apps: AppIntegration[];
   mcpServers: McpServer[];
   skills: Skill[];
+  /** Local teaching draft; deliberately absent from synced settings and agent shares. */
+  teaching?: TeachingWorkflow;
   answers: Record<string, string>;
   dismissed: string[];
   /** threads the user has looked at since their last reply landed */
   seen: Record<string, number>;
   /* transient — never persisted */
+  appStatus?: import("../host/composio").AppsStatus;
+  /** Reset live task-trigger baselines when restoring a workspace. Never persisted. */
+  taskEventEpoch?: number;
   avatar: Record<string, AvatarState>;
   running: Record<string, boolean>;
   ui: UiState;
@@ -156,7 +163,7 @@ function migrateAutomations(list: unknown[] | undefined, bots: { id: string; chi
 
 const KEY = "tombot:state:v2";
 
-type Persisted = Omit<AppState, "avatar" | "running" | "ui">;
+type Persisted = Omit<AppState, "avatar" | "running" | "ui" | "appStatus">;
 
 function load(): Partial<Persisted> {
   // the desktop app keeps its state in the main process (userData/state.json);
@@ -231,6 +238,7 @@ function initial(fresh = false): AppState {
     apps: saved.apps ?? seedApps,
     mcpServers: saved.mcpServers ?? [],
     skills: saved.skills ?? seedSkills,
+    teaching: saved.teaching,
     answers: saved.answers ?? {},
     dismissed: saved.dismissed ?? [],
     // seed replies start as read; only questions waiting on the user hit the inbox
@@ -260,7 +268,7 @@ const listeners = new Set<() => void>();
 let saveTimer: number | undefined;
 
 function persisted(): Persisted {
-  const { avatar: _a, running: _r, ui: _u, ...rest } = state;
+  const { avatar: _a, running: _r, ui: _u, appStatus: _apps, taskEventEpoch: _te, ...rest } = state;
   return rest;
 }
 
@@ -349,7 +357,9 @@ export function applyRemote(changes: RemoteChange[]): void {
               workingFolder: s.prefs.workingFolder,
             };
           } else if ((SYNCED_SETTINGS as readonly string[]).includes(id)) {
-            (extra as Record<string, unknown>)[id] = value;
+            // this device's Clowder credits connection never syncs; a pull must not drop one the host hasn't seen yet
+            const mine = id === "connections" && Array.isArray(value) ? s.connections.filter((x) => x.kind === "credits" && !(value as { id: string }[]).some((v) => v.id === x.id)) : [];
+            (extra as Record<string, unknown>)[id] = mine.length ? [...(value as unknown[]), ...mine] : value;
           }
           break;
         }
@@ -392,7 +402,7 @@ export function setUi(patch: Partial<UiState>): void {
   setState((s) => ({ ui: { ...s.ui, ...patch } }));
 }
 
-function subscribe(listener: () => void): () => void {
+export function subscribe(listener: () => void): () => void {
   listeners.add(listener);
   return () => listeners.delete(listener);
 }
@@ -409,14 +419,14 @@ export function resetAll(): void {
   } catch {
     /* ignore */
   }
-  state = initial(true);
+  state = { ...initial(true), taskEventEpoch: (state.taskEventEpoch ?? 0) + 1 };
   listeners.forEach((l) => l());
   // the desktop cache is replaced too; synced deletions are held for a confirm
   persist();
 }
 
 export function exportSnapshot(): string {
-  const { avatar: _a, running: _r, ui: _u, ...rest } = state;
+  const { avatar: _a, running: _r, ui: _u, appStatus: _apps, taskEventEpoch: _te, ...rest } = state;
   return JSON.stringify({ app: "tombot", version: 2, exportedAt: new Date().toISOString(), data: rest }, null, 2);
 }
 
@@ -426,6 +436,7 @@ export function importSnapshot(json: string): void {
   const data = parsed.data;
   setState((s) => ({
     ...data,
+    taskEventEpoch: (s.taskEventEpoch ?? 0) + 1,
     threads: data.threads ? settle(data.threads) : s.threads,
     prefs: { ...s.prefs, ...(data.prefs ?? {}) },
     // imported connections never carry keys; they need re-entering

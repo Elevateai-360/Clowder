@@ -91,7 +91,7 @@ export function AppsPanel() {
               <X size={16} />
             </button>
           </div>
-          <Broker status={status} onStatus={setStatus} pending={pending?.name} />
+          <AppConnectionSetup status={status} onStatus={setStatus} pending={pending?.name} />
           <label className="mt-3 flex h-10 items-center gap-2.5 rounded-[12px] bg-black/30 px-3.5 text-ink-tertiary ring-1 ring-accent/50 transition focus-within:ring-accent">
             <Search size={15} />
             <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search apps" aria-label="Search apps" className="w-full bg-transparent text-[13.5px] text-ink outline-none placeholder:text-ink-tertiary" />
@@ -183,7 +183,7 @@ export function AppsPanel() {
 }
 
 /** The Composio key: entered once, kept in the main process, never shown again. */
-function Broker({ status, onStatus, pending }: { status: AppsStatus | null; onStatus: (s: AppsStatus) => void; pending?: string }) {
+export function AppConnectionSetup({ status, onStatus, pending }: { status: AppsStatus | null; onStatus: (s: AppsStatus) => void; pending?: string }) {
   const broker = window.desktop?.apps;
   const [key, setKey] = useState("");
   const [saving, setSaving] = useState(false);
@@ -198,7 +198,7 @@ function Broker({ status, onStatus, pending }: { status: AppsStatus | null; onSt
         <span className="grid size-6 place-items-center rounded-[7px] bg-[#3b82f6] text-[11px] font-bold text-black/80">C</span>
         <span className="flex-1 text-ink-secondary">
           Signing in through <b className="font-medium text-ink">Composio{status.mode === "connect" ? " Connect" : ""}</b>
-          {status.mode === "connect" && <span className="ml-1 text-ink-tertiary">· agents can also connect apps for you when you ask</span>}
+          <span className="ml-1 text-ink-tertiary">· ask an agent for a connection card in chat</span>
           {status.error && (
             <span className="ml-2 inline-flex items-center gap-1 text-[#ff8a80]">
               <AlertTriangle size={12} /> {status.error}
@@ -262,7 +262,7 @@ function Broker({ status, onStatus, pending }: { status: AppsStatus | null; onSt
       </ol>
       <div className="mt-2.5 flex gap-2">
         <input
-          id="composio-key"
+          aria-label="Composio API key"
           type="password"
           value={key}
           autoComplete="off"

@@ -80,6 +80,33 @@ export interface Bot {
   speakReplies?: boolean;
   /** learns lessons and playbooks from finished work (default on, needs memory) */
   learning?: boolean;
+  /**
+   * A copy added from the crew library: which entry and version it came from,
+   * and which skill ids and command names the library gave it (an update swaps
+   * those; the crewmate's own stay).
+   */
+  library?: { entryId: string; version: number; skillIds: string[]; commands: string[] };
+  /** the crew library entry this agent was published as (the publisher's own agent) */
+  libraryEntry?: string;
+  /**
+   * Shared with the crew: the crew agent this one stays in sync with. `seen` is
+   * the version of each shared path this computer last saw; skillItems and
+   * commandItems map a shared item id to the local skill id or command name;
+   * unknownTools are disabled tools the crew set that this computer can't offer.
+   */
+  crewAgent?: {
+    id: string;
+    seen: Record<string, number>;
+    skillItems: Record<string, string>;
+    commandItems: Record<string, string>;
+    unknownTools?: string[];
+    paused?: boolean;
+    /** shared paths changed here and not yet sent (kept so a restart or a pause can't lose them) */
+    dirty?: string[];
+    editedBy?: { name: string; at: string };
+    /** who first shared it (the crew agent's creator) */
+    createdBy?: string;
+  };
 }
 
 /** Something you asked an agent for again and again: make it an automation, a /command or a playbook? */
@@ -123,6 +150,8 @@ export interface ToolActivity {
   path?: string;
   /** the start of what the tool answered (up to 600 characters), for tracing a wrong step */
   result?: string;
+  /** A connection offer, not an OAuth URL or proof that the app is connected. */
+  appConnection?: { appId: string; reason?: string };
 }
 
 export type MessageBody =
@@ -191,6 +220,8 @@ export interface Message {
   /** the host run that wrote this reply; set to done once its outcome is applied */
   runId?: string;
   runDone?: boolean;
+  /** Explicit outcome for result cards; absent on older messages and delegation notices. */
+  completion?: "finished" | "stopped" | "declined";
   /** check before done: passed, fixed after a check, or still flagged */
   checked?: "passed" | "fixed" | "flagged";
   checkNote?: string;
@@ -232,6 +263,10 @@ export interface Thread {
   originCardId?: string;
   /** answers with no tools and no delegation (the Bot API thread) */
   toolsOff?: boolean;
+  /** A real first task chosen during onboarding; its replies get result cards. */
+  firstTask?: boolean;
+  /** Teaching conversations stay separate from ordinary chat learning. */
+  teaching?: "draft" | "test";
   /** started on the cloud desktop */
   cloud?: boolean;
 }
@@ -253,6 +288,8 @@ export type ProviderKind =
   | "custom"
   /** the user's own ChatGPT plan, through Sign in with ChatGPT (no API key) */
   | "chatgpt"
+  /** the crew's Clowder credits, spent through OpenRouter with a key the host fetches (no API key) */
+  | "credits"
   | "demo";
 
 export interface ModelEntry {
@@ -333,8 +370,10 @@ export interface Automation {
   lastOutcome?: { ok: boolean; summary: string; limited?: string };
   /** the goal this routine serves */
   goalId?: string;
-  /** what starts a run: its schedule (default), or another app calling its webhook */
-  trigger?: "schedule" | "webhook";
+  /** what starts a run; omitted means schedule for older saved routines */
+  trigger?: "schedule" | "webhook" | "task-status";
+  /** destination status for task-status triggers */
+  taskStatus?: TaskStatus;
   /** when its agent last learned from a run of it */
   lastLearned?: number;
   /** which device runs it */
@@ -440,6 +479,27 @@ export interface Skill {
   instructions: string;
 }
 
+export type TeachingSkill = Pick<Skill, "name" | "description" | "instructions">;
+
+/** One local, resumable teaching session. Nothing runs until the user starts it. */
+export interface TeachingWorkflow {
+  id: string;
+  botId: string;
+  phase: "teach" | "review" | "test" | "schedule" | "done";
+  name: string;
+  demonstration: string;
+  sourceThreadId?: string;
+  generationThreadId?: string;
+  generationProcessed?: string;
+  draft?: TeachingSkill;
+  testPrompt: string;
+  test?: { threadId: string; signature: string; accepted?: boolean; acceptedReplyId?: string };
+  skillId?: string;
+  schedule: Schedule;
+  automationId?: string;
+  error?: string;
+}
+
 export interface NotifyPrefs {
   /** a system notification when an agent finishes or needs you, while you're elsewhere */
   desktop: boolean;
@@ -485,9 +545,21 @@ export interface Price {
   output: number;
 }
 
+export interface FirstTask {
+  botId: string;
+  prompt: string;
+  choices: { botId: string; prompt: string }[];
+  /** Set before dispatch so reconnecting or reopening never sends the task twice. */
+  threadId?: string;
+}
+
 export interface Prefs {
+  /** crew agents removed just for me: not added again on the next sync */
+  removedCrewAgents?: string[];
   /** the welcome flow has been finished or skipped */
   onboarded?: boolean;
+  /** Saved onboarding guide; null when dismissed or accepted by the user. */
+  firstTask?: FirstTask | null;
   accent: string;
   reduceMotion: boolean;
   advanced: boolean;
@@ -532,3 +604,23 @@ export interface Prefs {
   /** named sets of browser logins agents can share */
   browserProfiles?: import("./lib/browserProfiles").BrowserProfile[];
 }
+
+/** One crew agent as the crew database holds it (see supabase/migrations/20261212150000_crew_agents.sql). */
+export interface CrewAgentRow {
+  id: string;
+  /** the shared setup: a flat object keyed by shared path (name, instructions, skills.<id>, …) */
+  setup: Record<string, unknown>;
+  /** per path: the version of its last write, when, and who */
+  field_edits: Record<string, { v: number; at: string; by_name: string }>;
+  version: number;
+  /** set when sharing was stopped */
+  deleted_at: string | null;
+  created_by: string;
+}
+
+/**
+ * One crew-agents poll, as the main process decided it from a fresh my_plan:
+ * ok (the crew's changes), paused (in a crew under two seats), none (no crew,
+ * or left it) or signedOut. The page pauses or breaks links only on these.
+ */
+export type CrewAgentPoll = { state: "ok"; version: number; agents: CrewAgentRow[] } | { state: "paused" } | { state: "none" } | { state: "signedOut" };

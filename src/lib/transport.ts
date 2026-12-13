@@ -41,6 +41,8 @@ export const proxyFetch = async (
 
   const net = window.desktop?.net;
   if (!net) {
+    // the crew's key exists only in the desktop app's main process
+    if (Object.values(headers).some((v) => /vault:credits(?![A-Za-z0-9_-])/.test(v))) throw new Error("Clowder credits work in the desktop app.");
     for (const key of Object.keys(headers)) headers[key] = substituteLocal(headers[key]!);
     return fetch(request.url, { method: request.method, headers, body, signal });
   }

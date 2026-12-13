@@ -8,6 +8,7 @@ import type { ClientTool, ToolSet } from "../lib/tools";
 import { callTool, listTools, type McpTool } from "../lib/mcp";
 import type { McpServer } from "../types";
 import { mcpServerFor } from "./composio";
+import { appConnectionTool } from "../lib/appConnections";
 import { callToolLocal, listToolsLocal } from "./mcpLocal";
 import type { RunRequest } from "./protocol";
 import { proxyFetch } from "./transport";
@@ -17,6 +18,7 @@ import * as orgo from "./orgo";
 import * as privateDesktop from "./privateDesktop";
 import * as remoteComputer from "./remoteComputer";
 import * as memory from "./memory";
+import * as serviceKeys from "./serviceKeys";
 import * as learning from "./learning";
 import { applyCanvasOps, CANVAS_COLORS, emptyScene, isCanvasPath, parseScene, summarizeScene, type CanvasOp } from "./canvas";
 
@@ -607,7 +609,8 @@ function memoryTools(botId: string): HostTool[] {
 export function toolSizes(): Record<string, number> {
   const fakeFiles: FileApi = { list: () => [], read: () => "", write: () => ({ path: "", bytes: 0 }), root: () => null };
   const groups: Record<string, HostTool[]> = {
-    web: [fetchUrl],
+    // call_api rides on the web switch and grows with each saved key
+    web: [fetchUrl, ...[serviceKeys.apiTool()].filter((t): t is HostTool => !!t)],
     files: fileTools(fakeFiles, "x"),
     browser: browserTools("shared"),
     data: [dataTool],
@@ -633,8 +636,14 @@ export async function buildHostTools(
   files: FileApi,
   signal: AbortSignal,
 ): Promise<{ set: ToolSet; tools: HostTool[] }> {
+  if (req.tools.disabled) return { set: { client: [], serverWeb: false }, tools: [] };
   const tools: HostTool[] = [];
+  const connectionOffer = appConnectionTool(req.tools.appConnections ?? []);
+  if (connectionOffer) tools.push(connectionOffer);
   if (req.tools.web && protocol === "openai") tools.push(fetchUrl);
+  // saved service keys ride on the web switch; none on a cloud desktop
+  const api = req.tools.web ? serviceKeys.apiTool() : null;
+  if (api) tools.push(api);
   if (req.tools.files && files.root(req.botId)) tools.push(...fileTools(files, req.botId));
   if (req.tools.browser) tools.push(...browserTools(browser.browserKey(req.tools.browserKey)));
   if (req.tools.data) tools.push(dataTool);

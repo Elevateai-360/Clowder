@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { BookOpen, Lightbulb, Repeat, Share2, Trash2, Users } from "lucide-react";
+import { EDIT_REFUSED_NOTE } from "./CrewAgentBits";
 import { dismissRepeat, repeatToCommand, repeatToPlaybook, scanRepeats } from "../state/learning";
 import { openSheet, toast } from "../state/actions";
 import { setUi, useApp } from "../state/store";
@@ -21,12 +22,15 @@ export function LearnedSection({
   enabled,
   onEnabled,
   onCommand,
+  locked = false,
 }: {
   bot: Bot;
   enabled: boolean;
   onEnabled: (v: boolean) => void;
   /** the editor's own command list, so Save doesn't drop a command made here */
   onCommand?: (c: SlashCommand) => void;
+  /** the crew's rules make the shared learning switch read-only */
+  locked?: boolean;
 }) {
   const api = window.desktop?.learning;
   const [view, setView] = useState<LearnedView | null>(null);
@@ -50,6 +54,7 @@ export function LearnedSection({
 
   return (
     <div className={`${box} space-y-3`}>
+      <fieldset disabled={locked} className={`m-0 min-w-0 border-0 p-0 ${locked ? "opacity-60" : ""}`}>
       <label className="flex items-start justify-between gap-3">
         <span>
           <span className="block text-[12.5px] text-ink">Learn from finished work</span>
@@ -59,6 +64,7 @@ export function LearnedSection({
         </span>
         <Switch label="Learn from finished work" checked={enabled} onChange={onEnabled} />
       </label>
+      </fieldset>
 
       <div className="flex flex-wrap gap-1">
         {tabs.map((t) => (
@@ -137,7 +143,9 @@ export function LearnedSection({
                 </button>
                 <button
                   type="button"
-                  className={small}
+                  className={`${small} disabled:opacity-50`}
+                  disabled={locked}
+                  title={locked ? EDIT_REFUSED_NOTE : undefined}
                   onClick={() => {
                     const c = repeatToCommand(r.id);
                     if (c) onCommand?.(c);

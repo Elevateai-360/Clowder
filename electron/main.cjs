@@ -1,6 +1,7 @@
-const { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, powerMonitor, powerSaveBlocker, safeStorage, shell, Tray } = require("electron");
+const { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, powerMonitor, powerSaveBlocker, safeStorage, shell, Tray } = require("electron");
 const fs = require("node:fs");
 const path = require("node:path");
+const { assertProfileWritable } = require("./profile-storage.cjs");
 
 const DEV_URL = process.env.ELECTRON_START_URL ?? "http://127.0.0.1:5211";
 
@@ -540,7 +541,8 @@ ipcMain.handle("net:start", async (event, id, req) => {
     const lower = key.toLowerCase();
     if (lower === "host" || lower === "content-length" || lower === "connection") continue;
     if (String(value).includes("vault:")) carriesSecret = true;
-    headers[key] = String(value).replace(/vault:([A-Za-z0-9_-]+)/g, (_m, vid) => secretFor(vid, req.url));
+    // the crew's credits key lives only in the host; a page request leaves the placeholder, so it fails clearly
+    headers[key] = String(value).replace(/vault:([A-Za-z0-9_-]+)/g, (m, vid) => (vid === "credits" ? m : secretFor(vid, req.url)));
   }
 
   const controller = new AbortController();
@@ -787,13 +789,14 @@ try {
     openExternal: (url) => {
       if (!/^https:\/\//.test(String(url))) {
         log("openExternal: refused a non-https address");
-        return;
+        throw new Error("Only https sign-in links can be opened.");
       }
-      shell.openExternal(String(url)).then(
+      return shell.openExternal(String(url)).then(
         () => log("openExternal: handed to the browser"),
-        (error) => log(`openExternal failed: ${(error && error.message) || error}`),
+        () => { log("openExternal failed"); throw new Error("Couldn't open the sign-in page in your browser."); },
       );
     },
+    copyText: (text) => clipboard.writeText(text),
     openPath: (target) => {
       void shell.openPath(String(target));
     },
@@ -1139,6 +1142,7 @@ log(
 // No single-instance lock on purpose: a stale lock left by a crashed run made
 // every later launch exit silently, which reads as "nothing happens".
 app.whenReady().then(() => {
+  assertProfileWritable(app.getPath("userData"));
   log("app ready");
   app.setAppUserModelId("com.tombot.app");
   startHost();
@@ -1151,7 +1155,7 @@ app.whenReady().then(() => {
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow().catch(fatal);
   });
-});
+}).catch(fatal);
 
 app.on("window-all-closed", () => {
   log("window-all-closed");

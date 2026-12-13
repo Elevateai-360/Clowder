@@ -21,6 +21,8 @@ import {
   CONNECT_VAULT_ID,
   testConsumerKey,
   cancelConnect,
+  openSignIn,
+  signInLink,
   connect as connectApp,
   disconnect as disconnectApp,
   initComposio,
@@ -33,8 +35,14 @@ import { stopAllAcp } from "./acp";
 import { accountClient, accountStatus, accountUser, cancelSignIn, initAccount, signIn, signOut, stopAccount } from "./account";
 import { cancelChatGPT, chatgptStatus, ensureFresh as ensureChatGPTFresh, initChatGPT, signInChatGPT, signOutChatGPT, stopChatGPT } from "./chatgpt";
 import { listModels } from "../lib/llm";
-import { CHATGPT_BASE_URL, CHATGPT_VAULT_ID } from "../lib/providers";
+import { CHATGPT_BASE_URL, CHATGPT_VAULT_ID, CREDITS_VAULT_ID, OPENROUTER_BASE_URL } from "../lib/providers";
+import * as crew from "./crew";
+import * as billing from "./billing";
+import * as credits from "./credits";
+import * as serviceKeys from "./serviceKeys";
 import * as share from "./share";
+import * as library from "./library";
+import * as crewAgents from "./crewAgents";
 import * as orgo from "./orgo";
 import * as privateDesktop from "./privateDesktop";
 import * as tailscale from "./tailscale";
@@ -76,7 +84,7 @@ import {
   testUrl,
 } from "./sync";
 import type { FileApi } from "./tools";
-import { setSubstitute } from "./transport";
+import { setGuard, setSubstitute } from "./transport";
 
 export interface HostDeps {
   ipcMain: IpcMain;
@@ -88,7 +96,8 @@ export interface HostDeps {
   /** store a secret bound to `forUrl`'s origin (used for the Composio key) */
   setSecret: (id: string, value: string, forUrl: string) => void;
   removeSecret: (id: string) => void;
-  openExternal: (url: string) => void;
+  openExternal: (url: string) => void | Promise<void>;
+  copyText?: (text: string) => void;
   /** open a folder this app made in the system file manager */
   openPath: (target: string) => void;
   encrypt: (text: string) => { enc: boolean; data: string };
@@ -123,7 +132,50 @@ export function registerHost(deps: HostDeps): HostApi {
 
   initAudit(dir, device.id);
   initPermissions(dir);
-  setSubstitute((value, url) => value.replace(/vault:([A-Za-z0-9_-]+)/g, (_m, id: string) => deps.secretFor(id, url)));
+  // `vault:credits` is never in the vault: the key is fetched into memory and only goes to openrouter.ai
+  setSubstitute((value, url) =>
+    value.replace(/vault:([A-Za-z0-9_-]+)/g, (_m, id: string) => (id === CREDITS_VAULT_ID ? credits.secretFor(url) : deps.secretFor(id, url))),
+  );
+  const creditsDeps: credits.CreditsDeps = {
+    client: () => accountClient() as unknown as credits.CreditsClient | null,
+    userId: () => accountUser()?.id ?? null,
+    // the page prices credits usage at list price times this
+    onMarkup: (m) => broadcast("credits:markup", m),
+  };
+  setGuard((url, carries, send, signal) => credits.guarded(creditsDeps, url, carries, send, signal));
+  ipcMain.handle("credits:status", () => credits.status(creditsDeps));
+  // keys for any API: values go to the vault, the page only ever sees names and addresses
+  serviceKeys.initServiceKeys({ dir, enabled: !worker, setSecret: deps.setSecret, removeSecret: deps.removeSecret, secretFor: deps.secretFor });
+  ipcMain.handle("serviceKeys:list", () => serviceKeys.list());
+  ipcMain.handle("serviceKeys:add", (_e, input: unknown) => {
+    const added = serviceKeys.add(input);
+    record({ kind: "policy", decidedBy: "user", tool: "api.call", summary: `Saved service key "${added.name}" for ${added.origin}` });
+    return added;
+  });
+  ipcMain.handle("serviceKeys:remove", (_e, id: unknown) => {
+    const gone = serviceKeys.list().find((k) => k.id === String(id));
+    serviceKeys.remove(String(id));
+    if (gone) record({ kind: "policy", decidedBy: "user", tool: "api.call", summary: `Removed service key "${gone.name}"` });
+  });
+  ipcMain.handle("credits:markup", () => credits.markup());
+  const billingDeps: billing.BillingDeps = {
+    client: () => accountClient() as unknown as billing.BillingClient | null,
+    openExternal: deps.openExternal,
+  };
+  ipcMain.handle("billing:checkout", (_e, item: billing.CheckoutItem) => billing.checkout(billingDeps, billing.cleanCheckout(item)));
+  ipcMain.handle("billing:seats", (_e, seats: unknown) => billing.changeSeats(billingDeps, billing.cleanSeats(seats)));
+  ipcMain.handle("billing:portal", () => billing.portal(billingDeps));
+  ipcMain.handle("billing:recover", async () => {
+    const applied = await billing.recover(billingDeps);
+    // credits just landed: drop a cached personal pick so crew credits come first again
+    credits.recovered(applied);
+    return applied;
+  });
+  // page-side tests can't carry the key (the page path knows nothing of credits), so the host lists the models
+  ipcMain.handle("credits:test", async () => {
+    if (worker) throw new Error("Clowder credits work in the desktop app.");
+    return listModels({ id: CREDITS_VAULT_ID, kind: "credits", name: "Clowder credits", baseUrl: OPENROUTER_BASE_URL, models: [], enabled: true, hasKey: true, createdAt: 0 });
+  });
 
   /* -------------------------------------------- database connection secret */
 
@@ -159,7 +211,7 @@ export function registerHost(deps: HostDeps): HostApi {
   // One Google sign-in per user. A cloud desktop runs headless and has no one
   // to sign in, so it reports "not required".
   if (!worker) {
-    initAccount({ dir, encrypt: deps.encrypt, decrypt: deps.decrypt, openExternal: deps.openExternal, log: deps.log, onChange: (s) => broadcast("account:changed", s) });
+    initAccount({ dir, encrypt: deps.encrypt, decrypt: deps.decrypt, openExternal: deps.openExternal, log: deps.log, onChange: (s) => broadcast("account:changed", s), onUserChange: () => credits.clear() });
   }
   ipcMain.handle("account:status", () => (worker ? { configured: false, user: null, signingIn: false } : accountStatus()));
   ipcMain.handle("account:sign-in", () => signIn());
@@ -246,6 +298,7 @@ export function registerHost(deps: HostDeps): HostApi {
     },
     rootFor: (botId) => deps.files.root(botId),
     appVersion: app.getVersion(),
+    leftoversFile: path.join(dir, "share-leftovers.json"),
   };
   ipcMain.handle("share:preview", (_event, payload: share.SharePayload, parts: unknown) => share.preview(shareDeps, payload, parts));
   ipcMain.handle("share:send", (_event, payload: share.SharePayload, parts: unknown, email: unknown) => share.send(shareDeps, payload, parts, email));
@@ -254,7 +307,38 @@ export function registerHost(deps: HostDeps): HostApi {
   ipcMain.handle("share:list-received", () => share.listReceived(shareDeps));
   ipcMain.handle("share:open", (_event, id: unknown) => share.open(shareDeps, id));
   ipcMain.handle("share:respond", (_event, id: unknown, answer: unknown) => share.respond(shareDeps, id, answer));
+  const crewDeps = { client: accountClient };
+  // the plan counts this month's sends, so first give back any from failed uploads cleaned up late
+  ipcMain.handle("crew:plan", async () => {
+    await share.retryLeftovers(shareDeps);
+    return crew.plan(crewDeps);
+  });
+  ipcMain.handle("crew:create", (_event, name: unknown) => crew.createCrew(crewDeps, name));
+  ipcMain.handle("crew:rename", (_event, name: unknown) => crew.renameCrew(crewDeps, name));
+  ipcMain.handle("crew:invite", (_event, email: unknown) => crew.invite(crewDeps, email));
+  ipcMain.handle("crew:revoke-invite", (_event, id: unknown) => crew.revokeInvite(crewDeps, id));
+  ipcMain.handle("crew:respond", (_event, id: unknown, accept: unknown) => crew.respondInvite(crewDeps, id, accept));
+  ipcMain.handle("crew:remove", (_event, userId: unknown) => crew.removeMember(crewDeps, userId));
+  ipcMain.handle("crew:activity", (_event, opts: unknown) => crew.activity(crewDeps, opts as never));
+  ipcMain.handle("crew:set-rules", (_event, rules: unknown) => crew.setRules(crewDeps, rules));
+  ipcMain.handle("crew:leave", () => crew.leave(crewDeps));
+  ipcMain.handle("crew:delete", () => crew.deleteCrew(crewDeps));
   ipcMain.handle("share:write-local", (_event, id: unknown, botId: unknown) => share.writeLocal(shareDeps, id, botId));
+  // Crew library: the same packing as shares, on the crew's shelf
+  ipcMain.handle("library:list", () => library.list(shareDeps));
+  ipcMain.handle("library:publish", (_event, payload: share.SharePayload, parts: unknown, entryId: unknown) =>
+    library.publish(shareDeps, payload, parts, typeof entryId === "string" ? entryId : null),
+  );
+  ipcMain.handle("library:open", (_event, id: unknown) => library.open(shareDeps, id));
+  ipcMain.handle("library:write-local", (_event, id: unknown, botId: unknown) => library.writeLocal(shareDeps, id, botId));
+  ipcMain.handle("library:merge-learned", (_event, id: unknown, botId: unknown) => library.mergeLearned(shareDeps, id, botId));
+  ipcMain.handle("library:remove", (_event, id: unknown) => library.remove(shareDeps, id));
+  // Crew agents: shared setup, lessons and playbooks kept in sync
+  const crewAgentDeps: crewAgents.CrewAgentDeps = { client: accountClient, me: accountUser, userData: dir };
+  ipcMain.handle("crewAgents:create", (_event, setup: unknown) => crewAgents.create(crewAgentDeps, setup));
+  ipcMain.handle("crewAgents:edit", (_event, id: unknown, patch: unknown, base: unknown) => crewAgents.edit(crewAgentDeps, id, patch, base));
+  ipcMain.handle("crewAgents:stop", (_event, id: unknown) => crewAgents.stop(crewAgentDeps, id));
+  ipcMain.handle("crewAgents:poll", (_event, links: unknown, opts: unknown) => crewAgents.poll(crewAgentDeps, links, opts));
 
   initSync({
     dir,
@@ -399,6 +483,11 @@ export function registerHost(deps: HostDeps): HostApi {
   });
   ipcMain.handle("apps:connect", (_event, appId: string) => connectApp(String(appId)));
   ipcMain.handle("apps:cancel", (_event, appId: string) => cancelConnect(String(appId)));
+  ipcMain.handle("apps:open-sign-in", (_event, appId: string) => openSignIn(String(appId)));
+  ipcMain.handle("apps:copy-sign-in", (_event, appId: string) => {
+    if (!deps.copyText) throw new Error("Clipboard isn't available here.");
+    deps.copyText(signInLink(String(appId)));
+  });
   ipcMain.handle("apps:disconnect", (_event, appId: string) => disconnectApp(String(appId)));
 
   /* ------------------------------------------------- browser and data */
@@ -557,16 +646,16 @@ export function registerHost(deps: HostDeps): HostApi {
     let saved = 0;
     for (const l of (Array.isArray(input?.lessons) ? input.lessons : []).slice(0, 3)) {
       try {
-        learning.addLesson(id, String(l?.text ?? ""), Array.isArray(l?.tags) ? l.tags.map(String) : [], source);
-        saved++;
+        const said = learning.addLesson(id, String(l?.text ?? ""), Array.isArray(l?.tags) ? l.tags.map(String) : [], source);
+        if (said !== learning.CREW_LESSONS_FULL) saved++;
       } catch {
         /* too short: skip */
       }
     }
     if (input?.playbook) {
       try {
-        learning.savePlaybook(id, { name: String(input.playbook.name ?? ""), when: String(input.playbook.when ?? ""), steps: String(input.playbook.steps ?? "") }, source);
-        saved++;
+        const said = learning.savePlaybook(id, { name: String(input.playbook.name ?? ""), when: String(input.playbook.when ?? ""), steps: String(input.playbook.steps ?? "") }, source);
+        if (said !== learning.CREW_PLAYBOOKS_FULL) saved++;
       } catch {
         /* incomplete: skip */
       }

@@ -1,6 +1,10 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { AppWindow, ArrowLeft, CalendarClock, Check, ChevronDown, Flag, ListChecks, Paperclip, Phone, Sparkles, Trash2, Webhook, X } from "lucide-react";
+import { ArrowLeft, CalendarClock, Check, ChevronDown, Flag, ListChecks, Paperclip, Phone, Sparkles, Trash2, Webhook, X } from "lucide-react";
 import { dateInput, describeSchedule, formatWhen, joinDateTime, nextRunAfter, parseAutomation, timeInput } from "../lib/schedule";
+import { describeTrigger, isScheduled, isTaskStatus } from "../lib/taskTriggers";
+import { saveAutomation } from "../state/automations";
+export { saveAutomation } from "../state/automations";
+import { STATUS_LABEL, STATUS_ORDER } from "../lib/tasks";
 import { toast, uid } from "../state/actions";
 import { setState, useApp } from "../state/store";
 import type { Automation, Schedule } from "../types";
@@ -37,16 +41,6 @@ function defaultStart(): number {
   const d = new Date();
   d.setMinutes(Math.ceil((d.getMinutes() + 1) / 15) * 15, 0, 0);
   return d.getTime();
-}
-
-export function saveAutomation(draft: AutomationDraft): Automation {
-  const routine: Automation = { ...draft, nextRun: nextRunAfter(draft.schedule, Date.now() - 1) };
-  setState((s) => ({
-    automations: s.automations.some((a) => a.id === routine.id)
-      ? s.automations.map((a) => (a.id === routine.id ? { ...a, ...routine } : a))
-      : [routine, ...s.automations],
-  }));
-  return routine;
 }
 
 /* -------------------------------------------------------------- the flow */
@@ -120,7 +114,7 @@ export function AutomationFlow({ request, onClose }: { request: EditorRequest; o
         <WhenStep
           onBack={() => setStep("what")}
           onContinue={(trigger) => {
-            setDraft((d) => ({ ...d, trigger }));
+            setDraft((d) => ({ ...d, trigger, taskStatus: trigger === "task-status" ? "in_review" : undefined }));
             setStep("form");
           }}
         />
@@ -157,11 +151,13 @@ function Card({ children, label, width }: { children: ReactNode; label: string; 
 
 /* --------------------------------------------------------------- trigger */
 
-function WhenStep({ onBack, onContinue }: { onBack: () => void; onContinue: (trigger: "schedule" | "webhook") => void }) {
-  const [picked, setPicked] = useState<"schedule" | "webhook">("schedule");
+type Trigger = NonNullable<Automation["trigger"]>;
+
+function WhenStep({ onBack, onContinue }: { onBack: () => void; onContinue: (trigger: Trigger) => void }) {
+  const [picked, setPicked] = useState<Trigger>("schedule");
   const choices = [
     { id: "schedule", icon: <CalendarClock size={18} />, title: "On a schedule", sub: "At a time, or again and again", ready: true },
-    { id: "app", icon: <AppWindow size={18} />, title: "When something happens in an app", sub: "A new email, a calendar change, a new file…", ready: false },
+    { id: "task-status", icon: <ListChecks size={18} />, title: "When a task changes status", sub: "A Clowder task moves to In review, Done, or another status", ready: true },
     {
       id: "webhook",
       icon: <Webhook size={18} />,
@@ -181,8 +177,8 @@ function WhenStep({ onBack, onContinue }: { onBack: () => void; onContinue: (tri
               key={c.id}
               type="button"
               disabled={!c.ready}
-              onClick={c.ready ? () => setPicked(c.id as "schedule" | "webhook") : undefined}
-              onDoubleClick={c.ready ? () => onContinue(c.id as "schedule" | "webhook") : undefined}
+              onClick={c.ready ? () => setPicked(c.id as Trigger) : undefined}
+              onDoubleClick={c.ready ? () => onContinue(c.id as Trigger) : undefined}
               aria-pressed={picked === c.id}
               className={`flex w-full animate-rise-in items-center gap-3 rounded-[12px] px-4 py-3 text-left ring-1 transition ${
                 picked === c.id ? "bg-accent/10 ring-accent/50 hover:bg-accent/15" : c.ready ? "bg-white/[0.03] ring-white/[0.06] hover:bg-white/[0.06]" : "cursor-not-allowed bg-white/[0.03] opacity-60 ring-white/[0.06]"
@@ -265,6 +261,7 @@ function AutomationForm({
   const file = useRef<HTMLInputElement>(null);
   const set = (patch: Partial<AutomationDraft>) => setD((x) => ({ ...x, ...patch }));
   const webhook = d.trigger === "webhook";
+  const taskEvent = d.trigger === "task-status";
   const [reveal, setReveal] = useState<{ url: string; secret: string; enabled: boolean; cloudUrl?: string } | null>(null);
   const makeHook = async () => {
     const api = window.desktop?.botApi;
@@ -299,9 +296,9 @@ function AutomationForm({
   }, [date, time, repeat]);
 
   const next = nextRunAfter(schedule, Date.now() - 1);
-  const inPast = !webhook && repeat === "once" && next < Date.now();
+  const inPast = isScheduled(d) && repeat === "once" && next < Date.now();
   const bot = bots.find((b) => b.id === d.botId);
-  const ready = !!d.name.trim() && !!d.prompt.trim() && !!bot && !inPast;
+  const ready = !!d.name.trim() && !!d.prompt.trim() && !!bot && !inPast && (!taskEvent || isTaskStatus(d.taskStatus));
 
   const save = async () => {
     const routine = saveAutomation({ ...d, name: d.name.trim(), prompt: d.prompt.trim(), schedule, enabled: existing ? d.enabled : true });
@@ -314,7 +311,7 @@ function AutomationForm({
       return;
     }
     void window.desktop?.botApi?.removeHooks(routine.id).catch(() => undefined);
-    toast(`${routine.name} · next ${formatWhen(routine.nextRun)} · keep Clowder open`);
+    toast(taskEvent ? `${routine.name} · ${describeTrigger(routine)} · keep Clowder open` : `${routine.name} · next ${formatWhen(routine.nextRun)} · keep Clowder open`);
     onSaved();
   };
 
@@ -367,7 +364,28 @@ function AutomationForm({
         />
 
         <Section title="When">
-          {webhook ? (
+          <select
+            aria-label="Trigger"
+            value={d.trigger ?? "schedule"}
+            onChange={(e) => set({ trigger: e.target.value as Trigger, taskStatus: e.target.value === "task-status" ? d.taskStatus ?? "in_review" : undefined })}
+            className={`${field} mb-3 w-full`}
+          >
+            <option value="schedule">On a schedule</option>
+            <option value="task-status">When a task changes status</option>
+            {(window.desktop?.botApi || webhook) && <option value="webhook">When another app calls its webhook</option>}
+          </select>
+          {taskEvent ? (
+            <div className="space-y-2">
+              <label className="flex flex-wrap items-center gap-2 text-[12.5px] text-ink-secondary">
+                When any task moves to
+                <select aria-label="Task status" value={d.taskStatus ?? ""} onChange={(e) => { if (isTaskStatus(e.target.value)) set({ taskStatus: e.target.value }); }} className={`${field} w-full sm:w-[190px]`}>
+                  <option value="" disabled>Choose a status</option>
+                  {STATUS_ORDER.map((status) => <option key={status} value={status}>{STATUS_LABEL[status]}</option>)}
+                </select>
+              </label>
+              <p className="text-[11.5px] leading-5 text-ink-tertiary">Runs for new status changes while Clowder is open. Existing tasks do not trigger a run when you turn it on. The agent receives the task and its previous and new status.</p>
+            </div>
+          ) : webhook ? (
             <div className="flex flex-wrap items-center gap-2">
               <span className="flex items-center gap-2 text-[12.5px] text-ink-secondary">
                 <Webhook size={14} className="text-accent" /> Runs each time a program on this computer calls its webhook.
@@ -448,7 +466,7 @@ function AutomationForm({
               </div>
             )}
           </div>
-          <p className="mt-1.5 text-[11.5px] text-ink-tertiary">This bot owns each scheduled run.</p>
+          <p className="mt-1.5 text-[11.5px] text-ink-tertiary">This bot owns each run.</p>
         </Section>
 
         <textarea
@@ -480,7 +498,7 @@ function AutomationForm({
               </div>
             </Section>
 
-            <Section title="Repeats">
+            {isScheduled(d) && <Section title="Repeats">
               <select value={repeat} onChange={(e) => setRepeat(e.target.value as Repeat)} aria-label="Repeats" className={`${field} w-full sm:w-[240px]`}>
                 {(Object.keys(REPEAT_LABEL) as Repeat[]).map((r) => (
                   <option key={r} value={r}>
@@ -491,7 +509,7 @@ function AutomationForm({
               <p className="mt-1.5 text-[11.5px] leading-5 text-ink-tertiary">
                 Runs while the app is open. A run missed by less than 12 hours happens when the app is back; older ones are skipped.
               </p>
-            </Section>
+            </Section>}
 
             <Section title="Advanced">
               <label className="flex flex-wrap items-center gap-2 text-[12.5px] text-ink-secondary">

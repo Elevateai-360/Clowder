@@ -58,6 +58,8 @@ interface Deps {
   openExternal: (url: string) => void;
   log: (line: string) => void;
   onChange: (status: AccountStatus) => void;
+  /** the signed-in user changed or signed out: drop anything cached for the old one */
+  onUserChange?: () => void;
 }
 
 let deps: Deps | null = null;
@@ -117,6 +119,9 @@ async function avatarData(src: unknown): Promise<string | undefined> {
 }
 
 async function setUser(user: User | null): Promise<void> {
+  const changed = (saved.user?.id ?? null) !== (user?.id ?? null);
+  // cleared before and after: the session is already the new user's while the avatar loads
+  if (changed) deps?.onUserChange?.();
   if (!user) {
     saved.user = null;
   } else {
@@ -131,6 +136,7 @@ async function setUser(user: User | null): Promise<void> {
     };
   }
   save();
+  if (changed) deps?.onUserChange?.();
   emit();
 }
 
@@ -164,7 +170,10 @@ export function initAccount(d: Deps): void {
   client.auth.onAuthStateChange((event, session) => {
     d.log(`account: ${event}${session?.user ? ` (${session.user.id})` : ""}`);
     // signed out here, elsewhere, or the account is gone: back to the sign-in screen
-    if (event === "SIGNED_OUT") void setUser(null);
+    if (event === "SIGNED_OUT") {
+      deps?.onUserChange?.();
+      void setUser(null);
+    }
     else if ((event === "SIGNED_IN" || event === "USER_UPDATED") && session?.user) void setUser(session.user);
   });
   // a stored user with no session left (e.g. the file was copied from another computer)
@@ -274,6 +283,7 @@ export async function signOut(): Promise<AccountStatus> {
     deps?.log(`account: sign-out call failed (cleared locally anyway): ${String(error)}`);
   }
   saved = { storage: {}, user: null };
+  deps?.onUserChange?.();
   save();
   lastError = undefined;
   emit();

@@ -1,19 +1,21 @@
-import { ArrowDownLeft, CheckCircle2, CircleHelp, Gift, Inbox, Loader2, Maximize2, MessageSquare, Minimize2, ShieldAlert, UserPlus, X } from "lucide-react";
+import { ArrowDownLeft, Anchor, CheckCircle2, CircleHelp, Gift, Inbox, Loader2, Maximize2, MessageSquare, Minimize2, ShieldAlert, UserPlus, X } from "lucide-react";
 import { useState } from "react";
-import { selectThread } from "../state/actions";
+import { selectThread, toast } from "../state/actions";
 import { useInbox, type InboxItem } from "../state/selectors";
 import { setUi, useApp } from "../state/store";
 import { acceptShare, declineShare } from "../state/sharing";
+import { respondCrewInvite } from "../state/crew";
+import type { InviteToMe } from "../lib/crew";
 import type { ReceivedShare } from "../desktop";
 import { CatAvatar } from "./CatAvatar";
 import { ago } from "./ThreadTree";
 
 export function InboxPanel({ sheet }: { sheet: boolean }) {
-  const { needs, replies, finished, shares } = useInbox();
+  const { needs, replies, finished, shares, crewInvites } = useInbox();
   const bots = useApp((s) => s.bots);
   const [wide, setWide] = useState(false);
   const nameOf = (id: string) => bots.find((b) => b.id === id);
-  const empty = !needs.length && !replies.length && !shares.length;
+  const empty = !needs.length && !replies.length && !shares.length && !crewInvites.length;
 
   return (
     <aside
@@ -46,6 +48,15 @@ export function InboxPanel({ sheet }: { sheet: boolean }) {
           </div>
         )}
 
+        {crewInvites.length > 0 && (
+          <Section title="Crew invites">
+            <div className="space-y-2 px-0.5">
+              {crewInvites.map((inv, i) => (
+                <CrewInviteCard key={inv.id} invite={inv} index={i} />
+              ))}
+            </div>
+          </Section>
+        )}
         {shares.length > 0 && (
           <Section title="Shared with you">
             <div className="space-y-2 px-0.5">
@@ -132,6 +143,51 @@ function ItemRow({ item, index, bot }: { item: InboxItem; index: number; bot?: i
 
 const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
 const cleanError = (e: unknown) => (e instanceof Error ? e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, "") : "Something went wrong.");
+
+/** An invite to join a crew: Join / Decline. */
+function CrewInviteCard({ invite, index }: { invite: InviteToMe; index: number }) {
+  const [busy, setBusy] = useState<"join" | "decline" | null>(null);
+  const from = invite.captainName || invite.captainEmail || "A captain";
+  const sent = ago(Date.parse(invite.createdAt));
+  const run = async (kind: "join" | "decline") => {
+    setBusy(kind);
+    try {
+      const ok = await respondCrewInvite(invite.id, kind === "join");
+      if (ok) toast(kind === "join" ? `You joined ${invite.crewName}.` : `Declined the invite to ${invite.crewName}.`);
+    } finally {
+      setBusy(null);
+    }
+  };
+  return (
+    <div style={{ animationDelay: `${index * 25}ms` }} className="animate-rise-in rounded-[12px] bg-accent/[0.07] p-3 ring-1 ring-accent/25">
+      <div className="flex items-start gap-2.5">
+        <span className="mt-0.5 grid size-7 shrink-0 place-items-center rounded-full bg-accent/15 text-accent">
+          <Anchor size={14} />
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="block text-[12.5px] leading-5 text-ink">
+            <span className="font-medium">{from}</span> invited you to the crew <span className="font-medium">{invite.crewName}</span>
+          </span>
+          <span className="block text-[11px] text-ink-tertiary">{sent === "now" ? "just now" : `${sent} ago`}</span>
+        </span>
+      </div>
+      <div className="mt-2.5 flex items-center gap-1.5">
+        <button
+          type="button"
+          disabled={!!busy}
+          onClick={() => void run("join")}
+          className="flex h-7 items-center gap-1.5 rounded-[7px] bg-accent px-2.5 text-[11.5px] font-medium text-accent-ink transition hover:brightness-110 disabled:opacity-50"
+        >
+          {busy === "join" && <Loader2 size={12} className="animate-spin" />}
+          {busy === "join" ? "Joining…" : "Join"}
+        </button>
+        <button type="button" disabled={!!busy} onClick={() => void run("decline")} className="h-7 rounded-[7px] px-2.5 text-[11.5px] text-ink-secondary ring-1 ring-white/[0.1] transition hover:text-ink disabled:opacity-50">
+          {busy === "decline" ? "Declining…" : "Decline"}
+        </button>
+      </div>
+    </div>
+  );
+}
 
 /** An agent a teammate shared: what's in it, and Add / Decline. */
 function SharedCard({ share, index }: { share: ReceivedShare; index: number }) {

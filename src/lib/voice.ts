@@ -1,6 +1,6 @@
 /**
  * Voice in the page: replies read aloud with the system's own voices (free,
- * offline), and speech to text through a connected OpenAI or Groq account
+ * offline), and speech to text through OpenRouter (Fish Audio), OpenAI or Groq
  * (Whisper) in the desktop app, or the browser's recognizer in a browser.
  */
 import { getState } from "../state/store";
@@ -55,9 +55,9 @@ export function isSpeaking(): boolean {
 
 /* --------------------------------------------------------------- listen */
 
-/** A connected account that can transcribe (OpenAI or Groq, with a key). */
+/** The first enabled account with a key that supports transcription. */
 export function sttConnection(): ProviderConnection | undefined {
-  return getState().connections.find((c) => c.enabled && c.hasKey && (c.kind === "groq" || c.kind === "openai"));
+  return getState().connections.find((c) => c.enabled && c.hasKey && (c.kind === "openrouter" || c.kind === "groq" || c.kind === "openai"));
 }
 
 export function canTranscribe(): boolean {
@@ -133,7 +133,7 @@ async function toBase64(blob: Blob): Promise<string> {
 export async function transcribe(blob: Blob): Promise<string> {
   const api = window.desktop?.voice;
   const connection = sttConnection();
-  if (!api || !connection) throw new Error("Speech to text needs a connected OpenAI or Groq account (Settings → AI).");
+  if (!api || !connection) throw new Error("Speech to text needs a connected OpenRouter, OpenAI or Groq account (Settings → AI).");
   return api.transcribe(connection, await toBase64(blob), blob.type, (navigator.language || "en").slice(0, 2));
 }
 
@@ -160,7 +160,7 @@ const BrowserSpeech = (window as unknown as { SpeechRecognition?: new () => Reco
 
 export const canListen = () => canTranscribe() || !!BrowserSpeech;
 
-/** Hear one thing said: Whisper when an account can transcribe, else the browser's recognizer. */
+/** Hear one thing said: provider transcription when connected, else the browser's recognizer. */
 export function listenOnce(): { result: Promise<string>; stop: () => void } {
   if (canTranscribe()) {
     let rec: Recording | null = null;

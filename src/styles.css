@@ -657,3 +657,29 @@ html.reduce-motion *::after {
   background-color: rgba(245, 165, 36, 0.85);
   color: #000;
 }
+
+/* "Finish paying in your browser…" arrives with the panel-reveal recipe (transitions.dev), shortened for a row */
+:root {
+  --pay-wait-dur: 180ms;
+  --pay-wait-ease: cubic-bezier(0.22, 1, 0.36, 1);
+}
+.pay-wait {
+  animation: pay-wait-in var(--pay-wait-dur) var(--pay-wait-ease) both;
+}
+@keyframes pay-wait-in {
+  from {
+    transform: translateY(6px);
+    opacity: 0;
+    filter: blur(2px);
+  }
+  to {
+    transform: translateY(0);
+    opacity: 1;
+    filter: blur(0);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .pay-wait {
+    animation: none;
+  }
+}

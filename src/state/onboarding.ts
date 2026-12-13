@@ -8,7 +8,8 @@
 import { dateInput, describeSchedule, joinDateTime, nextRunAfter } from "../lib/schedule";
 import type { StarterPack } from "../lib/starterPacks";
 import type { Automation } from "../types";
-import { append, createBot, newThread, setPrefs, uid, updateBot } from "./actions";
+import { firstTaskFromPacks, firstTaskReady } from "../lib/firstTask";
+import { append, createBot, newThread, selectThread, sendUserMessage, setPrefs, uid, updateBot } from "./actions";
 import { getState, setState } from "./store";
 
 export interface SetupChoice {
@@ -98,6 +99,10 @@ export function applySetup(choice: SetupChoice): SetupResult {
 
   // a short note from the Chief: what exists now, and what to try first
   const s = getState();
+  if (!s.prefs.firstTask) {
+    const firstTask = firstTaskFromPacks(choice.packs, s.bots);
+    if (firstTask) setPrefs({ firstTask });
+  }
   const chief = s.bots.find((b) => b.chief) ?? s.bots[0];
   if (chief && choice.packs.length) {
     const threadId = s.activeThreadByBot[chief.id] ?? newThread(chief.id, { title: "Getting started", open: false });
@@ -117,4 +122,23 @@ export function applySetup(choice: SetupChoice): SetupResult {
     append(threadId, { id: uid("m"), author: "bot", at: Date.now(), body: { kind: "text", text: lines.join("\n") } });
   }
   return created;
+}
+
+/** Start once, in a new thread. Provider setup and retries preserve the user's draft. */
+export async function startFirstTask(): Promise<void> {
+  const s = getState();
+  const task = s.prefs.firstTask;
+  if (!task) return;
+  if (task.threadId && s.threads[task.threadId]) {
+    selectThread(task.threadId);
+    return;
+  }
+  const bot = s.bots.find((b) => b.id === task.botId);
+  if (!firstTaskReady(bot, s.connections)) throw new Error(bot?.paused ? "Resume this agent before starting your task." : "Connect an AI provider and choose a model for this agent first.");
+  const prompt = task.prompt.trim();
+  if (!prompt) throw new Error("Describe the task you want help with first.");
+  const threadId = newThread(task.botId, { title: "Your first task", firstTask: true });
+  setPrefs({ firstTask: { ...task, prompt, threadId } });
+  selectThread(threadId);
+  await sendUserMessage(prompt);
 }

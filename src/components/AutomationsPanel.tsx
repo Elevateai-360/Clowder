@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { AlertTriangle, ArrowLeft, ArrowUpRight, CalendarDays, List, Loader2, Play, Plus, Timer, Zap } from "lucide-react";
-import { dateInput, describeSchedule, formatAgo, formatWhen, joinDateTime, nextRunAfter, parseAutomation } from "../lib/schedule";
+import { dateInput, formatAgo, formatWhen, joinDateTime, parseAutomation } from "../lib/schedule";
+import { describeTrigger, isScheduled, isTaskStatus, nextAutomationRun } from "../lib/taskTriggers";
 import { closeSheet, runRoutine, selectThread, syncKeepAwake, toast } from "../state/actions";
 import { getState, setState, setUi, useApp } from "../state/store";
 import type { Automation } from "../types";
@@ -90,7 +91,7 @@ export function AutomationsPanel() {
         ) : (
           <div className="mx-auto min-h-0 w-full max-w-[760px] flex-1 space-y-2 overflow-y-auto">
             <p className="px-1 pb-1 text-[12px] leading-5 text-ink-tertiary">
-              Automations run while Clowder is open on this computer. If it's closed when one is due, it runs when you open Clowder again (within 12 hours).
+              Automations run while Clowder is open. Scheduled runs catch up within 12 hours; task triggers respond to new status changes while the app is open.
               {window.desktop?.device ? " To run them while this computer is off, set up a cloud desktop in Settings → Devices." : ""}
             </p>
             {automations.length === 0 && <Empty onNew={() => setEditor({})} />}
@@ -137,7 +138,7 @@ function Row({ automation: a, index, onEdit }: { automation: Automation; index: 
       : a.lastRun
         ? `checked ${formatAgo(a.lastRun)}${a.lastOutcome ? `, ${a.lastOutcome.summary}` : ""}`
         : "hasn't run yet",
-    a.enabled && !live ? `next: ${formatWhen(a.nextRun)}` : null,
+    a.enabled && !live ? isScheduled(a) ? `next: ${formatWhen(a.nextRun)}` : "waiting for an event" : null,
     a.type === "goal" ? "goal" : null,
     a.postTo === "main" ? "posts to main thread" : null,
   ].filter(Boolean);
@@ -159,7 +160,7 @@ function Row({ automation: a, index, onEdit }: { automation: Automation; index: 
         <span className="min-w-0 flex-1">
           <span className="block truncate text-[14px] font-medium text-ink">{a.name}</span>
           <span className="block truncate text-[12.5px] text-ink-secondary">
-            {a.trigger === "webhook" ? "When another app calls its webhook" : describeSchedule(a.schedule)}, {bot?.name ?? "a missing bot"} — {a.prompt}
+            {describeTrigger(a)}, {bot?.name ?? "a missing bot"} — {a.prompt}
           </span>
           <span className="mt-0.5 block truncate text-[11.5px] text-ink-tertiary">{status.join(" · ")}</span>
         </span>
@@ -196,8 +197,12 @@ function Row({ automation: a, index, onEdit }: { automation: Automation; index: 
           label={`${a.name} on`}
           checked={a.enabled}
           onChange={(next) => {
-            const nextRun = nextRunAfter(a.schedule, Date.now());
-            if (next && a.trigger !== "webhook" && a.schedule.kind === "once" && nextRun <= Date.now()) {
+            if (next && a.trigger === "task-status" && !isTaskStatus(a.taskStatus)) {
+              toast("Edit this automation to choose a task status first");
+              return;
+            }
+            const nextRun = nextAutomationRun(a, Date.now());
+            if (next && isScheduled(a) && a.schedule.kind === "once" && nextRun <= Date.now()) {
               toast("That one-off time has passed — edit it to pick a new time");
               return;
             }
@@ -216,7 +221,7 @@ function Empty({ onNew }: { onNew: () => void }) {
       <span className="grid size-11 place-items-center rounded-[13px] bg-accent/15 text-accent">
         <Zap size={20} />
       </span>
-      <p className="mt-3 text-[15px] font-medium text-ink">Nothing scheduled yet</p>
+      <p className="mt-3 text-[15px] font-medium text-ink">No automations yet</p>
       <p className="mt-1 max-w-[360px] text-[12.5px] leading-5 text-ink-secondary">
         Tell a bot what to do and when — a morning brief, a check every 15 minutes, a weekly recap.
       </p>

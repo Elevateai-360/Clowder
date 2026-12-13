@@ -17,8 +17,10 @@ import {
   X,
 } from "lucide-react";
 import { testConnection } from "../lib/llm";
-import { CHATGPT_BASE_URL, DEMO_MODEL, PRESETS, PROVIDER_TAGS, START_HERE, modelRef, prettyModelName, presetFor, setupSteps, splitModelRef, type ProviderPreset } from "../lib/providers";
+import { CHATGPT_BASE_URL, CREDITS_OUT_MESSAGE, CREDITS_VAULT_ID, DEMO_MODEL, PRESETS, PROVIDER_TAGS, START_HERE, modelRef, prettyModelName, presetFor, setupSteps, splitModelRef, type ProviderPreset } from "../lib/providers";
 import type { ChatGPTStatus } from "../host/chatgpt";
+import { creditsAvailable, type CreditsStatus } from "../lib/crew";
+import { getCrewPlan, useCrewPlan } from "../state/crew";
 import { previewKey, removeKey, storeKey, vaultStatus } from "../lib/vault";
 import { addConnection, removeConnection, setPrefs, toast, uid, updateConnection } from "../state/actions";
 import { getState, setState, setUi, useApp } from "../state/store";
@@ -30,10 +32,11 @@ type View = { kind: "list" } | { kind: "catalog" } | { kind: "configure"; preset
 
 export function ProvidersWindow({ onClose }: { onClose: () => void }) {
   const connections = useApp((s) => s.connections);
+  const credits = creditsAvailable(useCrewPlan());
   const [view, setView] = useState<View>(() => {
     // opened from the welcome flow straight at one provider
     const wanted = getState().ui.providerPreset;
-    const preset = wanted ? PRESETS.find((p) => p.kind === wanted) : undefined;
+    const preset = wanted ? PRESETS.find((p) => p.kind === wanted && (p.kind !== "credits" || creditsAvailable(getCrewPlan()))) : undefined;
     if (preset) return { kind: "configure", preset };
     return connections.length ? { kind: "detail", id: connections[0]!.id } : { kind: "catalog" };
   });
@@ -114,11 +117,14 @@ export function ProvidersWindow({ onClose }: { onClose: () => void }) {
         </nav>
 
         <div className="min-w-0 flex-1">
-          {view.kind === "catalog" && <Catalog onPick={(preset) => setView({ kind: "configure", preset })} />}
+          {view.kind === "catalog" && <Catalog credits={credits} onPick={(preset) => setView({ kind: "configure", preset })} />}
+          {view.kind === "configure" && view.preset.kind === "credits" && (
+            <CreditsConnect onBack={() => setView({ kind: "catalog" })} onDone={(id) => setView({ kind: "detail", id })} />
+          )}
           {view.kind === "configure" && view.preset.signIn && (
             <ChatGPTConnect onBack={() => setView({ kind: "catalog" })} onDone={(id) => setView({ kind: "detail", id })} />
           )}
-          {view.kind === "configure" && !view.preset.signIn && (
+          {view.kind === "configure" && !view.preset.signIn && view.preset.kind !== "credits" && (
             <Configure
               preset={view.preset}
               onBack={() => setView({ kind: "catalog" })}
@@ -146,9 +152,10 @@ function StatusDot({ connection }: { connection: ProviderConnection }) {
 
 /* ----------------------------------------------------------------- catalog */
 
-function Catalog({ onPick }: { onPick: (preset: ProviderPreset) => void }) {
+function Catalog({ credits, onPick }: { credits: boolean; onPick: (preset: ProviderPreset) => void }) {
   const [query, setQuery] = useState("");
-  const visible = PRESETS.filter((p) => `${p.name} ${p.blurb}`.toLowerCase().includes(query.trim().toLowerCase()));
+  // Clowder credits are listed only for a paid crew
+  const visible = PRESETS.filter((p) => (credits || p.kind !== "credits") && `${p.name} ${p.blurb}`.toLowerCase().includes(query.trim().toLowerCase()));
   const tone: Record<string, string> = {
     best: "bg-[#d97757]/20 text-[#f0a689]",
     free: "bg-[#3ecf8e]/15 text-[#7ee2b8]",
@@ -210,7 +217,7 @@ function Catalog({ onPick }: { onPick: (preset: ProviderPreset) => void }) {
                 )}
               </span>
               <span className="mt-0.5 block text-[11.5px] leading-4 text-ink-secondary">{preset.blurb}</span>
-              <span className="mt-1.5 block text-[10.5px] text-ink-tertiary">{preset.signIn ? "Sign in · no key" : preset.needsKey ? "API key" : "No key · local"}</span>
+              <span className="mt-1.5 block text-[10.5px] text-ink-tertiary">{preset.signIn ? "Sign in · no key" : preset.kind === "credits" ? "Prepaid · no key" : preset.needsKey ? "API key" : "No key · local"}</span>
             </span>
           </button>
         ))}
@@ -409,7 +416,7 @@ function Detail({ connection, onRemoved }: { connection: ProviderConnection; onR
 
   const retest = async () => {
     setBusy("test");
-    const result = connection.kind === "chatgpt" ? await testPlan() : await testConnection(connection);
+    const result = connection.kind === "chatgpt" ? await testPlan() : connection.kind === "credits" ? await testCredits() : await testConnection(connection);
     updateConnection(connection.id, {
       lastTest: { ok: result.ok, at: Date.now(), message: result.message },
       ...(result.ok && result.models?.length ? { models: result.models } : {}),
@@ -460,6 +467,8 @@ function Detail({ connection, onRemoved }: { connection: ProviderConnection; onR
       <div className="mt-4 grid gap-3 lg:grid-cols-2">
         {connection.kind === "chatgpt" ? (
           <ChatGPTAccount connection={connection} busy={busy === "test"} onRetest={() => void retest()} />
+        ) : connection.kind === "credits" ? (
+          <CreditsAccount busy={busy === "test"} onRetest={() => void retest()} />
         ) : (
         <Card title="Connection">
           <Field label="Base URL" hint={connection.hasKey ? "The key only goes to this address. Pointing it at another site means entering the key again." : undefined}>
@@ -604,6 +613,18 @@ async function testPlan(): Promise<{ ok: boolean; message: string; models?: Mode
   try {
     const models = await api.models();
     return { ok: true, message: `Using your ChatGPT plan · ${models.length} model${models.length === 1 ? "" : "s"}`, models };
+  } catch (error) {
+    return { ok: false, message: error instanceof Error ? error.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, "") : String(error) };
+  }
+}
+
+/** Clowder credits are tested in the main process, which holds the crew's key. */
+async function testCredits(): Promise<{ ok: boolean; message: string; models?: ModelEntry[] }> {
+  const api = window.desktop?.credits;
+  if (!api) return { ok: false, message: "Clowder credits work in the desktop app." };
+  try {
+    const models = await api.test();
+    return { ok: true, message: `Using your crew's credits · ${models.length} model${models.length === 1 ? "" : "s"}`, models };
   } catch (error) {
     return { ok: false, message: error instanceof Error ? error.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, "") : String(error) };
   }
@@ -761,6 +782,144 @@ function ChatGPTConnect({ onBack, onDone }: { onBack: () => void; onDone: (id: s
     </div>
   );
 }
+
+/** Clowder credits: one connection with the fixed id "credits", added without a key. */
+function CreditsConnect({ onBack, onDone }: { onBack: () => void; onDone: (id: string) => void }) {
+  const preset = presetFor("credits")!;
+  const existing = useApp((s) => s.connections.some((c) => c.id === CREDITS_VAULT_ID));
+  const [out, setOut] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState<string | null>(null);
+  const [statusError, setStatusError] = useState<string | null>(null);
+
+  // a second "add" shows the one already there
+  useEffect(() => {
+    if (existing) onDone(CREDITS_VAULT_ID);
+  }, [existing, onDone]);
+
+  useEffect(() => {
+    let live = true;
+    void window.desktop?.credits
+      ?.status()
+      // the crew's credits and this person's own both count
+      .then((s) => live && setOut(creditsLeft(s) <= 0))
+      .catch((e) => live && setStatusError(creditsError(e)));
+    return () => {
+      live = false;
+    };
+  }, []);
+
+  const use = async () => {
+    setBusy(true);
+    setFailure(null);
+    const result = await testCredits();
+    setBusy(false);
+    if (!result.ok) {
+      setFailure(result.message);
+      return;
+    }
+    const models = result.models ?? [];
+    if (!getState().connections.some((c) => c.id === CREDITS_VAULT_ID)) {
+      addConnection({ id: CREDITS_VAULT_ID, kind: "credits", name: preset.name, baseUrl: preset.baseUrl, models, enabled: true, hasKey: false, createdAt: Date.now(), lastTest: { ok: true, at: Date.now(), message: result.message } });
+    }
+    offerSwitch(CREDITS_VAULT_ID, models);
+    toast("Clowder credits connected");
+    onDone(CREDITS_VAULT_ID);
+  };
+
+  return (
+    <div className="animate-rise-in p-4">
+      <button type="button" onClick={onBack} className="mb-3 flex items-center gap-1 text-[12px] text-ink-tertiary hover:text-ink">
+        <ArrowLeft size={13} /> All providers
+      </button>
+      <div className="flex items-center gap-3">
+        <span className="grid size-11 place-items-center rounded-[12px] bg-white/[0.05] text-[20px] font-semibold" style={{ color: preset.color }}>
+          {preset.glyph}
+        </span>
+        <div>
+          <h3 className="text-[16px] font-medium text-ink">Use Clowder credits</h3>
+          <p className="text-[12.5px] text-ink-secondary">{preset.blurb}</p>
+        </div>
+      </div>
+      <div className="mt-5 max-w-[520px] space-y-3.5">
+        {out && (
+          <p role="status" className="rounded-[10px] bg-[#f5a524]/[0.08] p-3 text-[12.5px] text-ink-secondary ring-1 ring-[#f5a524]/25">
+            {CREDITS_OUT_MESSAGE}
+          </p>
+        )}
+        {statusError && !out && !failure && (
+          <p role="alert" className="break-words rounded-[10px] bg-[#f5a524]/[0.08] p-3 text-[12.5px] text-ink-secondary ring-1 ring-[#f5a524]/25">
+            {statusError}
+          </p>
+        )}
+        {failure && (
+          <div className="animate-pop-in rounded-[10px] bg-[#ff6b62]/[0.08] p-3 ring-1 ring-[#ff6b62]/25">
+            <p className="text-[12.5px] font-medium text-[#ffb1ab]">Couldn't use Clowder credits</p>
+            <p className="mt-0.5 break-words text-[12px] text-ink-secondary">{failure}</p>
+          </div>
+        )}
+        <button
+          type="button"
+          disabled={busy || out}
+          onClick={() => void use()}
+          className="flex h-9 items-center gap-2 rounded-[9px] bg-accent px-4 text-[13px] font-medium text-accent-ink transition hover:brightness-110 disabled:bg-white/[0.07] disabled:text-ink-tertiary"
+        >
+          {busy ? <Loader2 size={14} className="animate-spin" /> : <Check size={14} strokeWidth={2.4} />}
+          {busy ? "Checking…" : "Use credits"}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/** Read-only card for Clowder credits: no address or key to edit. */
+function CreditsAccount({ busy, onRetest }: { busy: boolean; onRetest: () => void }) {
+  const [line, setLine] = useState("Checking your credits…");
+  useEffect(() => {
+    let live = true;
+    const api = window.desktop?.credits;
+    if (!api) {
+      setLine("Clowder credits work in the desktop app.");
+      return;
+    }
+    api
+      .status()
+      .then((s) => live && setLine(creditsLine(s)))
+      .catch((e) => live && setLine(creditsError(e)));
+    return () => {
+      live = false;
+    };
+  }, []);
+  return (
+    <Card title="Clowder credits">
+      <p className="text-[12.5px] text-ink">{line}</p>
+      <p className="text-[11.5px] text-ink-tertiary">Your crew's credits first, then any you bought yourself. There is no API key to manage here.</p>
+      <button
+        type="button"
+        onClick={onRetest}
+        disabled={busy}
+        className="flex h-8 items-center gap-2 rounded-[8px] bg-white/[0.06] px-3 text-[12.5px] text-ink transition hover:bg-white/[0.1] disabled:opacity-50"
+      >
+        <RefreshCw size={13} className={busy ? "animate-spin" : ""} />
+        {busy ? "Testing…" : "Test & refresh models"}
+      </button>
+    </Card>
+  );
+}
+
+const creditsDollars = (cents: number) => `$${(Math.max(0, Number.isFinite(cents) ? cents : 0) / 100).toFixed(2)}`;
+const hasCrewCredits = (s: CreditsStatus) => typeof s.remainingCents === "number" || typeof s.balanceCents === "number";
+/** Everything this person can spend: the crew's credits plus their own. */
+const creditsLeft = (s: CreditsStatus) => Math.max(0, s.remainingCents ?? 0) + Math.max(0, s.own?.remainingCents ?? 0);
+/** One line for a crew's credits, one's own, or both. */
+function creditsLine(s: CreditsStatus): string {
+  const crew = hasCrewCredits(s) ? `${creditsDollars(s.remainingCents ?? 0)} left of your crew's credits` : null;
+  if (crew && s.own) return `${crew} · ${creditsDollars(s.own.remainingCents)} of your own`;
+  if (crew) return crew;
+  if (s.own) return `${creditsDollars(s.own.remainingCents)} left of your own credits`;
+  return `${creditsDollars(0)} left`;
+}
+const creditsError = (e: unknown) => (e instanceof Error ? e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, "") : "Couldn't load your credits.");
 
 function BackgroundSwitch({ checked, onChange }: { checked: boolean; onChange: (v: boolean) => void }) {
   return (

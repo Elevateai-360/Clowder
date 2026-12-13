@@ -12,8 +12,10 @@
  */
 import fs from "node:fs";
 import path from "node:path";
+import { setTimeout as pause } from "node:timers/promises";
 import { callTool, forgetSession, listTools, type McpTool } from "../lib/mcp";
 import type { McpServer } from "../types";
+import { APP_TOOLKITS as SLUGS } from "../lib/appConnections";
 
 const BASE = "https://backend.composio.dev/api/v3.1";
 export const COMPOSIO_ORIGIN = "https://backend.composio.dev";
@@ -30,25 +32,6 @@ export const CONNECT_VAULT_ID = "composio-connect";
 /** one person per install; the same key on another device sees the same connections */
 const USER_ID = "clowder";
 
-/** Clowder's app ids → Composio toolkit slugs to try, in order. */
-const SLUGS: Record<string, string[]> = {
-  gmail: ["gmail"],
-  calendar: ["googlecalendar", "google_calendar"],
-  drive: ["googledrive", "google_drive"],
-  slack: ["slack"],
-  notion: ["notion"],
-  github: ["github"],
-  linear: ["linear"],
-  supabase: ["supabase"],
-  firecrawl: ["firecrawl"],
-  serpapi: ["serpapi"],
-  exa: ["exa"],
-  snowflake: ["snowflake"],
-  pdl: ["peopledatalabs", "people_data_labs"],
-  x: ["twitter", "x"],
-  hubspot: ["hubspot"],
-};
-
 export interface AppAccount {
   appId: string;
   slug: string;
@@ -62,6 +45,10 @@ export interface AppsStatus {
   mode?: "platform" | "connect";
   accounts: AppAccount[];
   connecting: string[];
+  /** The browser launch completed; account authorization is still pending. */
+  awaitingSignIn?: string[];
+  /** App ids with an unexpired sign-in link held only in the main process. */
+  signInLinks?: string[];
   error?: string;
 }
 
@@ -74,7 +61,7 @@ export interface ComposioDeps {
   dir: string;
   getKey: () => string;
   getConsumerKey: () => string;
-  openExternal: (url: string) => void;
+  openExternal: (url: string) => void | Promise<void>;
   emit: (status: AppsStatus) => void;
   audit: (summary: string) => void;
   log: (line: string) => void;
@@ -85,6 +72,10 @@ let cache: Cache = { slugs: {}, authConfigs: {} };
 let accounts: AppAccount[] = [];
 let lastError: string | undefined;
 const connecting = new Map<string, AbortController>();
+const awaitingSignIn = new Set<string>();
+const signInLinks = new Map<string, { url: string; expiresAt: number }>();
+const REQUEST_TIMEOUT = 30_000;
+const SIGN_IN_TIMEOUT = 5 * 60_000;
 let session: { key: string; url: string; at: number } | null = null;
 
 const cacheFile = () => path.join(deps.dir, "composio.json");
@@ -116,7 +107,7 @@ function connectServer(key = deps.getConsumerKey()): McpServer {
 export async function testConsumerKey(key: string): Promise<void> {
   const probe = { ...connectServer(key), id: "composio-probe" };
   try {
-    const tools = await listTools(probe);
+    const tools = await listTools(probe, AbortSignal.timeout(REQUEST_TIMEOUT));
     if (!tools.length) throw new Error("Composio Connect answered but offered no tools.");
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
@@ -126,8 +117,8 @@ export async function testConsumerKey(key: string): Promise<void> {
   }
 }
 
-async function manageTool(): Promise<McpTool> {
-  const tools = await listTools(connectServer());
+async function manageTool(signal?: AbortSignal): Promise<McpTool> {
+  const tools = await listTools(connectServer(), signal);
   const tool = tools.find((t) => t.name === "COMPOSIO_MANAGE_CONNECTIONS");
   if (!tool) throw new Error("Composio Connect didn't offer its connection tool.");
   return tool;
@@ -141,12 +132,61 @@ async function manageTool(): Promise<McpTool> {
 type ManageOp = { name: string; action: "add" | "list" | "remove"; account_id?: string };
 
 async function manage(ops: ManageOp[], signal?: AbortSignal): Promise<{ text: string; isError: boolean }> {
-  const tool = await manageTool();
-  return callTool(connectServer(), tool.name, { toolkits: ops }, signal);
+  const bounded = signal ?? AbortSignal.timeout(REQUEST_TIMEOUT);
+  const tool = await manageTool(bounded);
+  return callTool(connectServer(), tool.name, { toolkits: ops }, bounded);
 }
 
 const URL_RE = /https:\/\/[^\s"'<>)\]\\]+/g;
 let loggedListShape = false;
+
+/** Bound even operations (such as browser launch) that don't accept an AbortSignal. */
+function abortable<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const aborted = () => reject(signal.reason ?? new Error("Cancelled."));
+    if (signal.aborted) aborted();
+    else signal.addEventListener("abort", aborted, { once: true });
+    work.then((value) => { signal.removeEventListener("abort", aborted); resolve(value); }, (error) => { signal.removeEventListener("abort", aborted); reject(error); });
+  });
+}
+
+async function request<T>(signal: AbortSignal, work: (bounded: AbortSignal) => Promise<T>): Promise<T> {
+  signal.throwIfAborted();
+  const bounded = AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT)]);
+  bounded.throwIfAborted();
+  try { return await abortable(work(bounded), bounded); }
+  catch (error) {
+    if (!signal.aborted && bounded.aborted) throw new Error("Composio didn't respond within 30 seconds. Try connecting again.");
+    throw error;
+  }
+}
+
+export function signInLink(appId: string): string {
+  const link = signInLinks.get(appId);
+  if (!link || link.expiresAt <= Date.now()) throw new Error("This sign-in link expired. Click Connect to get a new one.");
+  return link.url;
+}
+
+export async function openSignIn(appId: string): Promise<void> {
+  const url = signInLink(appId);
+  await abortable(Promise.resolve(deps.openExternal(url)), AbortSignal.timeout(REQUEST_TIMEOUT));
+}
+
+async function launchSignIn(appId: string, url: string, signal: AbortSignal): Promise<void> {
+  signal.throwIfAborted();
+  if (new URL(url).protocol !== "https:") throw new Error("Composio returned an unexpected sign-in link.");
+  signInLinks.set(appId, { url, expiresAt: Date.now() + SIGN_IN_TIMEOUT });
+  publish();
+  try { await request(signal, async () => { await deps.openExternal(url); }); }
+  catch (error) {
+    if (signal.aborted) throw error;
+    throw new Error("Couldn't open your browser. Use Open sign-in page or Copy sign-in link on the card.");
+  }
+  signal.throwIfAborted();
+  awaitingSignIn.add(appId);
+  publish();
+  deps.audit(`Opened sign-in for ${appId} in the browser`);
+}
 
 /** Active accounts for one toolkit, from a "list" answer (JSON, or text as a fallback). */
 async function listToolkit(appId: string, slug: string, signal?: AbortSignal): Promise<AppAccount[]> {
@@ -154,9 +194,9 @@ async function listToolkit(appId: string, slug: string, signal?: AbortSignal): P
   if (!loggedListShape) {
     loggedListShape = true;
     // shape only, to keep the parser honest; account ids and aliases, no secrets
-    deps.log(`composio: list answer for ${slug}: ${result.text.replace(/\s+/g, " ").slice(0, 600)}`);
+    deps.log(`composio: received account status for ${slug}`);
   }
-  if (result.isError) return [];
+  if (result.isError) throw new Error(`Composio couldn't check the ${appId} connection. Try again.`);
   const found: AppAccount[] = [];
   const walk = (v: unknown): void => {
     if (Array.isArray(v)) return v.forEach(walk);
@@ -180,20 +220,20 @@ async function listToolkit(appId: string, slug: string, signal?: AbortSignal): P
 async function connectViaConnect(appId: string, signal: AbortSignal): Promise<void> {
   const slug = SLUGS[appId]?.[0];
   if (!slug) throw new Error("Clowder doesn't know how to connect that app yet.");
-  const result = await manage([{ name: slug, action: "add" }], signal);
+  const result = await request(signal, (bounded) => manage([{ name: slug, action: "add" }], bounded));
   const links = result.text.match(URL_RE) ?? [];
   const link = links.find((u) => /composio|oauth|auth|connect|accounts\.google|github\.com\/login/i.test(u)) ?? links[0];
   if (!link) {
-    deps.log(`composio: no sign-in link for ${slug}: ${result.text.slice(0, 600)}`);
-    throw new Error(result.isError ? `Composio: ${result.text.slice(0, 200)}` : "Composio didn't return a sign-in link.");
+    deps.log(`composio: no HTTPS sign-in link returned for ${slug}`);
+    throw new Error("Composio didn't return a sign-in link. Try connecting again.");
   }
-  deps.openExternal(link);
-  deps.audit(`Opened sign-in for ${slug} in the browser`);
+  await launchSignIn(appId, link, signal);
   const deadline = Date.now() + 5 * 60_000;
   while (Date.now() < deadline) {
-    await new Promise((r) => setTimeout(r, 3_000));
+    await pause(3_000, undefined, { signal });
     if (signal.aborted) throw new Error("Cancelled.");
-    const mine = await listToolkit(appId, slug, signal).catch(() => []);
+    const mine = await request(signal, (bounded) => listToolkit(appId, slug, bounded));
+    signal.throwIfAborted();
     if (mine.length) {
       accounts = [...accounts.filter((a) => a.appId !== appId), ...mine.slice(0, 1)];
       deps.audit(`Connected ${slug} through Composio Connect`);
@@ -250,6 +290,8 @@ export function status(): AppsStatus {
     mode: usingConnect() ? "connect" : deps.getKey() ? "platform" : undefined,
     accounts,
     connecting: [...connecting.keys()],
+    awaitingSignIn: [...awaitingSignIn],
+    signInLinks: [...signInLinks.entries()].filter(([, link]) => link.expiresAt > Date.now()).map(([id]) => id),
     error: lastError,
   };
 }
@@ -272,7 +314,7 @@ async function api<T>(method: string, route: string, body?: unknown, key = deps.
     method,
     headers: { "x-api-key": key, "content-type": "application/json", accept: "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
-    signal,
+    signal: signal ?? AbortSignal.timeout(REQUEST_TIMEOUT),
     redirect: "error",
   });
   const text = await res.text();
@@ -307,6 +349,9 @@ export async function testKey(key: string): Promise<void> {
 
 /** Forget cached ids that belonged to another Composio project. */
 export function resetForNewKey(): void {
+  for (const controller of connecting.values()) controller.abort();
+  awaitingSignIn.clear();
+  signInLinks.clear();
   cache = { slugs: {}, authConfigs: {} };
   accounts = [];
   session = null;
@@ -316,14 +361,14 @@ export function resetForNewKey(): void {
 
 /* -------------------------------------------------------------- accounts */
 
-async function slugFor(appId: string): Promise<string> {
+async function slugFor(appId: string, signal?: AbortSignal): Promise<string> {
   const cached = cache.slugs[appId];
   if (cached) return cached;
   const candidates = SLUGS[appId];
   if (!candidates) throw new Error("Clowder doesn't know how to connect that app yet.");
   for (const slug of candidates) {
     try {
-      await api("GET", `/toolkits/${encodeURIComponent(slug)}`);
+      await api("GET", `/toolkits/${encodeURIComponent(slug)}`, undefined, undefined, signal);
       cache.slugs[appId] = slug;
       saveCache();
       return slug;
@@ -377,18 +422,18 @@ export async function refresh(): Promise<AppsStatus> {
   return status();
 }
 
-async function authConfigFor(slug: string): Promise<string> {
+async function authConfigFor(slug: string, signal?: AbortSignal): Promise<string> {
   const cached = cache.authConfigs[slug];
   if (cached) return cached;
   const existing = itemsOf<{ id: string; toolkit?: { slug?: string }; status?: string }>(
-    await api("GET", `/auth_configs?toolkit_slug=${encodeURIComponent(slug)}`),
+    await api("GET", `/auth_configs?toolkit_slug=${encodeURIComponent(slug)}`, undefined, undefined, signal),
   ).find((c) => c.toolkit?.slug === slug && c.status !== "DISABLED");
   let id = existing?.id;
   if (!id) {
     const created = await api<{ auth_config?: { id?: string } }>("POST", "/auth_configs", {
       toolkit: { slug },
       auth_config: { type: "use_composio_managed_auth", credentials: {} },
-    });
+    }, undefined, signal);
     id = created.auth_config?.id;
     if (!id) throw new Error("Composio didn't return an auth config.");
   }
@@ -402,70 +447,71 @@ async function authConfigFor(slug: string): Promise<string> {
  * (up to 5 minutes) for the account to turn ACTIVE.
  */
 export async function connect(appId: string): Promise<AppsStatus> {
+  if (!Object.hasOwn(SLUGS, appId)) throw new Error("Clowder doesn't know how to connect that app yet.");
   if (connecting.has(appId)) return status();
   const controller = new AbortController();
+  const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(SIGN_IN_TIMEOUT)]);
   connecting.set(appId, controller);
+  signInLinks.delete(appId);
   lastError = undefined;
   publish();
-  if (usingConnect()) {
-    try {
-      await connectViaConnect(appId, controller.signal);
-      return status();
-    } catch (error) {
-      lastError = controller.signal.aborted ? undefined : error instanceof Error ? error.message : String(error);
-      if (lastError) deps.log(`composio: connect ${appId} failed: ${lastError}`);
-      return status();
-    } finally {
-      connecting.delete(appId);
-      publish();
-    }
-  }
   try {
-    const slug = await slugFor(appId);
-    const authConfigId = await authConfigFor(slug);
-    const link = await api<{ redirect_url?: string; connected_account_id?: string }>("POST", "/connected_accounts/link", {
+    await abortable(usingConnect() ? connectViaConnect(appId, signal) : connectPlatform(appId, signal), signal);
+  } catch (error) {
+    lastError = controller.signal.aborted ? undefined : signal.aborted ? "Sign-in timed out. Click Connect to try again." : error instanceof Error ? error.message : String(error);
+    if (lastError) deps.log(`composio: connect ${appId} failed: ${lastError}`);
+  } finally {
+    if (connecting.get(appId) === controller) connecting.delete(appId);
+    awaitingSignIn.delete(appId);
+    if (accounts.some((a) => a.appId === appId && a.status === "ACTIVE")) signInLinks.delete(appId);
+    publish();
+  }
+  return status();
+}
+
+async function connectPlatform(appId: string, signal: AbortSignal): Promise<void> {
+    const slug = await request(signal, (bounded) => slugFor(appId, bounded));
+    const authConfigId = await request(signal, (bounded) => authConfigFor(slug, bounded));
+    const link = await request(signal, (bounded) => api<{ redirect_url?: string; connected_account_id?: string }>("POST", "/connected_accounts/link", {
       auth_config_id: authConfigId,
       user_id: USER_ID,
-    });
+    }, undefined, bounded));
     if (!link.redirect_url || !link.connected_account_id) throw new Error("Composio didn't return a sign-in link.");
+    const accountId = link.connected_account_id;
     const url = new URL(link.redirect_url);
     if (url.protocol !== "https:") throw new Error("Composio returned an unexpected sign-in link.");
-    deps.openExternal(url.toString());
-    deps.audit(`Opened sign-in for ${slug} in the browser`);
+    await launchSignIn(appId, url.toString(), signal);
 
     const deadline = Date.now() + 5 * 60_000;
     while (Date.now() < deadline) {
-      await new Promise((r) => setTimeout(r, 2_000));
-      if (controller.signal.aborted) throw new Error("Cancelled.");
-      const account = await api<{ status?: string; status_reason?: string }>(
+      await pause(2_000, undefined, { signal });
+      signal.throwIfAborted();
+      const account = await request(signal, (bounded) => api<{ status?: string; status_reason?: string }>(
         "GET",
-        `/connected_accounts/${encodeURIComponent(link.connected_account_id)}`,
+        `/connected_accounts/${encodeURIComponent(accountId)}`,
         undefined,
         undefined,
-        controller.signal,
-      );
+        bounded,
+      ));
+      signal.throwIfAborted();
       if (account.status === "ACTIVE") {
         deps.audit(`Connected ${slug} through Composio`);
         session = null;
-        return await refresh();
+        await refresh();
+        return;
       }
       if (account.status && !["INITIALIZING", "INITIATED"].includes(account.status)) {
         throw new Error(`Sign-in ended: ${account.status_reason || account.status.toLowerCase()}.`);
       }
     }
     throw new Error("Sign-in timed out. Try again when you're ready.");
-  } catch (error) {
-    lastError = controller.signal.aborted ? undefined : error instanceof Error ? error.message : String(error);
-    if (lastError) deps.log(`composio: connect ${appId} failed: ${lastError}`);
-    return status();
-  } finally {
-    connecting.delete(appId);
-    publish();
-  }
 }
 
 export function cancelConnect(appId: string): void {
   connecting.get(appId)?.abort();
+  signInLinks.delete(appId);
+  awaitingSignIn.delete(appId);
+  publish();
 }
 
 export async function disconnect(appId: string): Promise<AppsStatus> {

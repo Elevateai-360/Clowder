@@ -9,19 +9,27 @@
  */
 import { useSyncExternalStore } from "react";
 import { planImport } from "../lib/agentImport";
-import type { ReceivedShare } from "../desktop";
-import { selectBot, selectThread, setPrefs, toast, uid } from "./actions";
-import { getState, setState } from "./store";
+import { setCreditsMarkup } from "../lib/pricing";
+import type { AccountStatus, ReceivedShare } from "../desktop";
+import { setPrefs, toast, uid } from "./actions";
+import { installPlannedAgent } from "./installAgent";
+import { clearCrewPlan, refreshCrewPlan } from "./crew";
+import { resetPaymentState } from "../components/PaymentWaiting";
+import { pollCrewAgents, resetCrewAgents, setCrewUser } from "./crewAgents";
+import { clearLibrary, refreshLibrary } from "./library";
+import { getState } from "./store";
 
 const POLL_MS = 5 * 60_000;
+/** crew agents are polled more often: a crewmate's change should show up within a minute */
+const CREW_AGENTS_MS = 60_000;
 let received: ReceivedShare[] = [];
 const listeners = new Set<() => void>();
 const emit = () => listeners.forEach((l) => l());
 let started = false;
 let inFlight: Promise<void> | null = null;
+/** bumped by every new refresh and by an account change, so only the latest answer lands */
+let generation = 0;
 const seen = new Set<string>();
-
-const cleanError = (e: unknown) => (e instanceof Error ? e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, "") : "Something went wrong.");
 
 /** Shares waiting for an answer, plus accepted ones not added on this computer yet. */
 export function waitingShares(list: ReceivedShare[] = received): ReceivedShare[] {
@@ -42,9 +50,12 @@ export function useReceivedShares(): ReceivedShare[] {
 export function refreshReceived(): Promise<void> {
   const api = window.desktop?.share;
   if (!api) return Promise.resolve();
-  inFlight ??= api
+  if (inFlight) return inFlight;
+  const mine = ++generation;
+  const run = api
     .listReceived()
     .then((list) => {
+      if (mine !== generation) return; // a newer refresh or an account change came after this one
       const fresh = waitingShares(list).filter((s) => !seen.has(s.id));
       // say so once per share, not on the first load after launch
       if (started && fresh.length)
@@ -55,22 +66,71 @@ export function refreshReceived(): Promise<void> {
     })
     .catch(() => undefined) // offline or signed out: keep what we had
     .finally(() => {
-      inFlight = null;
-      started = true;
+      if (inFlight === run) inFlight = null;
+      if (mine === generation) started = true;
     });
-  return inFlight;
+  inFlight = run;
+  return run;
+}
+
+/** Another account (or none): forget the last one's shares, and drop any answer still on its way. */
+function resetReceived(): void {
+  generation++;
+  inFlight = null;
+  seen.clear();
+  started = false;
+  if (!received.length) return;
+  received = [];
+  emit();
 }
 
 /** Check now, every few minutes, and whenever the window comes back into focus. */
 export function startShareWatch(): () => void {
   if (!window.desktop?.share || window.desktop.worker) return () => undefined;
-  void refreshReceived();
-  const timer = window.setInterval(() => void refreshReceived(), POLL_MS);
-  const onFocus = () => void refreshReceived();
+  const refresh = () => {
+    void refreshReceived();
+    // the plan is read first (the main process still decides pause or break from a fresh one)
+    void refreshCrewPlan().then(() => pollCrewAgents());
+    void refreshLibrary();
+  };
+  refresh();
+  const timer = window.setInterval(refresh, POLL_MS);
+  const crewTimer = window.setInterval(() => void pollCrewAgents(), CREW_AGENTS_MS);
+  const onFocus = refresh;
   window.addEventListener("focus", onFocus);
+  // signing in, out or into another account: start over for that account
+  let userId: string | null | undefined;
+  const follow = (status: AccountStatus) => {
+    const next = status.user?.id ?? null;
+    if (userId === undefined) {
+      setCrewUser(next);
+      userId = next; // first answer: the launch refresh above already covers it
+      return;
+    }
+    if (next === userId) return;
+    userId = next;
+    setCrewUser(next);
+    // forget the last account's shares, plan and library before asking for this one's
+    resetReceived();
+    clearCrewPlan();
+    resetPaymentState();
+    clearLibrary();
+    resetCrewAgents();
+    if (next) refresh();
+  };
+  const account = window.desktop.account;
+  void account?.status().then(follow).catch(() => undefined);
+  const offAccount = account?.onChange(follow);
+  // Clowder credits are priced with the crew's markup, which the host hears from the server
+  const credits = window.desktop.credits;
+  void credits?.markup().then((m) => { if (typeof m === "number") setCreditsMarkup(m); }).catch(() => undefined);
+  const offMarkup = credits?.onMarkup(setCreditsMarkup);
   return () => {
     window.clearInterval(timer);
+    window.clearInterval(crewTimer);
     window.removeEventListener("focus", onFocus);
+    offAccount?.();
+    offMarkup?.();
   };
 }
 
@@ -83,79 +143,31 @@ export async function declineShare(share: ReceivedShare): Promise<void> {
 
 /** Add a shared agent to the team. Resolves to the new agent's id. */
 export async function acceptShare(share: ReceivedShare): Promise<string> {
-  const desktop = window.desktop;
-  const api = desktop?.share;
+  const api = window.desktop?.share;
   if (!api) throw new Error("Adding shared agents needs the desktop app.");
   if ((getState().prefs.importedShares ?? []).includes(share.id)) throw new Error("You already added this agent.");
 
   const { snapshot } = await api.open(share.id);
   const plan = planImport(getState(), snapshot, uid);
-  const notes = [...plan.notes];
-
-  // its files need a home: the user picks (or makes) a folder; skipping leaves them out
-  let folder: string | null = null;
-  const fileCount = snapshot.files?.length ?? 0;
-  if (fileCount) {
-    toast(`Pick a folder for the ${fileCount} file${fileCount === 1 ? "" : "s"} ${plan.bot.name} made`);
-    folder = (await desktop?.files?.pickFor(plan.bot.id).catch(() => null)) ?? null;
-    if (!folder) notes.push(`Its ${fileCount} file${fileCount === 1 ? " was" : "s were"} left out because no folder was picked.`);
-  }
-
-  // accept first: if it was taken back in the meantime, nothing is added
-  try {
-    await api.respond(share.id, "accepted");
-  } catch (e) {
-    if (folder) void desktop?.files?.clearFor(plan.bot.id);
-    throw e;
-  }
-
-  // its memory arrives tidied, so no upkeep pass (a model call on this user's account) right away
-  const bot = { ...plan.bot, lastUpkeep: Date.now(), ...(folder ? { workingFolder: folder } : {}) };
-  const now = Date.now();
-  setState((s) => ({
-    bots: [...s.bots, bot],
-    threads: { ...s.threads, ...Object.fromEntries(plan.threads.map((t) => [t.id, t])) },
-    // its past work is history, not new replies for the Inbox
-    seen: { ...s.seen, ...Object.fromEntries(plan.threads.map((t) => [t.id, now])) },
-    automations: [...s.automations, ...plan.automations],
-    skills: [...s.skills, ...plan.newSkills],
-  }));
-  setPrefs({ importedShares: [...(getState().prefs.importedShares ?? []), share.id].slice(-500) });
-
-  try {
-    const local = await api.writeLocal(share.id, bot.id);
-    if (local.keptYours) notes.push(`${local.keptYours} file${local.keptYours === 1 ? " that was" : "s that were"} already in that folder ${local.keptYours === 1 ? "was" : "were"} left as ${local.keptYours === 1 ? "it was" : "they were"}.`);
-  } catch (e) {
-    notes.push(`Its memory, lessons and files couldn't be saved: ${cleanError(e)}`);
-  }
-
-  // a first thread that says where it came from and what changed
   const from = share.owner_name ? `${share.owner_name} (${share.owner_email})` : share.owner_email;
-  const welcomeId = uid("t");
-  const lines = [
-    `${bot.name} was shared with you by ${from}.`,
-    "",
-    "It's your own copy now: its settings, instructions, skills and past work came with it, and nothing you do here goes back to them.",
-    ...(notes.length ? ["", "What changed to fit your Clowder:", ...notes.map((n) => `• ${n}`)] : []),
-  ];
-  setState((s) => ({
-    threads: {
-      ...s.threads,
-      [welcomeId]: {
-        id: welcomeId,
-        botId: bot.id,
-        title: `Shared by ${share.owner_name || share.owner_email}`,
-        at: Date.now(),
-        status: "active",
-        messages: [{ id: uid("m"), author: "system", at: Date.now(), body: { kind: "text", text: lines.join("\n") } }],
-      },
+  return installPlannedAgent({
+    plan,
+    fileCount: snapshot.files?.length ?? 0,
+    // accept first: if it was taken back in the meantime, nothing is added
+    confirm: () => api.respond(share.id, "accepted"),
+    onAdded: () => setPrefs({ importedShares: [...(getState().prefs.importedShares ?? []), share.id].slice(-500) }),
+    writeLocal: (botId) => api.writeLocal(share.id, botId),
+    welcome: {
+      title: `Shared by ${share.owner_name || share.owner_email}`,
+      intro: (bot) => [
+        `${bot.name} was shared with you by ${from}.`,
+        "",
+        "It's your own copy now: its settings, instructions, skills and past work came with it, and nothing you do here goes back to them.",
+      ],
     },
-  }));
-
-  received = received.filter((s) => s.id !== share.id);
-  emit();
-  selectBot(bot.id);
-  selectThread(welcomeId);
-  toast(`${bot.name} joined your team`);
-  return bot.id;
+    onDone: () => {
+      received = received.filter((s) => s.id !== share.id);
+      emit();
+    },
+  });
 }

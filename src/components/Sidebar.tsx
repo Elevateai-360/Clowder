@@ -1,7 +1,9 @@
 import { useMemo, useRef, useState } from "react";
 import { PinnedSidebar } from "./PinnedPages";
-import { ChevronDown, Crown, Hamburger, Inbox, ListChecks, Network, Plus, Rocket, Search, SquarePen, X, Zap } from "lucide-react";
+import { ChevronDown, Crown, Hamburger, Inbox, Library, ListChecks, Network, Plus, Rocket, Search, SquarePen, X, Zap } from "lucide-react";
+import { updatesAvailable } from "../lib/library";
 import { newThread, openSheet, selectBot, toast } from "../state/actions";
+import { useLibrary, useLibraryAvailable } from "../state/library";
 import { useActiveThread, useInbox } from "../state/selectors";
 import { setUi, useApp } from "../state/store";
 import { CatAvatar } from "./CatAvatar";
@@ -164,6 +166,15 @@ export function Sidebar({ onContextMenu, showTrafficLights = true, macInset = fa
                     <span className={`max-w-full truncate px-1 text-[12px] leading-4 ${active ? "text-ink" : "text-ink-secondary group-hover:text-ink"}`}>
                       {bot.name}
                     </span>
+                    {bot.crewAgent && (
+                      <span
+                        className={`max-w-full truncate rounded-full px-1.5 text-[9.5px] font-medium leading-[14px] ${
+                          bot.crewAgent.paused ? "bg-[#f5a524]/15 text-[#f5a524]" : "bg-white/[0.07] text-ink-tertiary"
+                        }`}
+                      >
+                        {bot.crewAgent.paused ? "Crew paused" : "Crew"}
+                      </span>
+                    )}
                   </button>
                 </li>
               );
@@ -266,13 +277,19 @@ function QuickLinks() {
 
 function Tools() {
   const sheet = useApp((s) => s.ui.sheet);
+  const bots = useApp((s) => s.bots);
+  const library = useLibrary();
+  const paid = useLibraryAvailable();
   const [open, setOpen] = useState(true);
+  const updates = paid ? updatesAvailable(library, bots) : 0;
   const tools = [
-    { id: "tasks", label: "Tasks", icon: ListChecks },
-    { id: "automations", label: "Automations", icon: Zap },
-    { id: "team", label: "Team map", icon: Network },
-    { id: "published", label: "Published apps", icon: Rocket },
-    { id: "skills", label: "Skill Burgers", icon: Hamburger },
+    { id: "tasks", label: "Tasks", icon: ListChecks, count: 0 },
+    { id: "automations", label: "Automations", icon: Zap, count: 0 },
+    { id: "team", label: "Team map", icon: Network, count: 0 },
+    { id: "published", label: "Published apps", icon: Rocket, count: 0 },
+    { id: "skills", label: "Skill Burgers", icon: Hamburger, count: 0 },
+    // paid crews only; the count is copies with a newer version on the shelf
+    ...(paid ? [{ id: "library", label: "Crew library", icon: Library, count: updates } as const] : []),
   ] as const;
   return (
     <section className="shrink-0 border-t border-white/[0.05] px-2.5 pt-2">
@@ -286,12 +303,13 @@ function Tools() {
       </button>
       <div className="collapsible" data-open={open}>
         <div>
-          {tools.map(({ id, label, icon: Icon }) => {
+          {tools.map(({ id, label, icon: Icon, count }) => {
             const active = sheet === id;
             return (
               <button
                 key={id}
                 type="button"
+                aria-label={count ? `${label}, ${count} update${count === 1 ? "" : "s"} available` : undefined}
                 aria-current={active ? "page" : undefined}
                 onClick={() => openSheet(id)}
                 className={`flex h-8 w-full items-center gap-2.5 rounded-[9px] px-2 text-left text-[13px] transition ${
@@ -299,7 +317,8 @@ function Tools() {
                 }`}
               >
                 <Icon size={14} className={active ? "text-accent" : ""} />
-                {label}
+                <span className="flex-1 truncate">{label}</span>
+                {count > 0 && <span className="text-[11px] tabular-nums text-ink-tertiary">{count}</span>}
               </button>
             );
           })}
