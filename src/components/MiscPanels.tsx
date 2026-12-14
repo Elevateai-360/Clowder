@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { AudioLines, Radar, Rocket, Sparkles, Video } from "lucide-react";
+import { AudioLines, MousePointer2, Radar, Rocket, Sparkles, Video } from "lucide-react";
 import { markAnnouncementsSeen } from "../lib/announcements";
 import { closeSheet, openSheet } from "../state/actions";
 import { Sheet } from "./Sheet";
@@ -21,6 +21,7 @@ export function PublishedApps() {
 }
 
 const NEWS = [
+  { icon: MousePointer2, title: "Cat-paw cursors", text: "A full set of paw cursors for pointing, clicking, typing, dragging and resizing, in white on dark mode and dark on light. Turn it off under Settings → Appearance." },
   { icon: Video, title: "Meetings", text: "Join a Meet, Zoom or Teams call and record it on this computer. Clowder transcribes it locally and writes a summary with decisions, open questions and action items you can add to your Tasks." },
   { icon: AudioLines, title: "Private transcription", text: "After a one-time setup, meetings are transcribed on your own computer, so the audio never leaves it and no API balance is needed. You can also paste a transcript instead." },
   { icon: Radar, title: "Automations that watch for changes", text: "Run an agent when a matching Gmail message arrives, a calendar event changes, something happens in a GitHub repo, or a file in its folder changes." },

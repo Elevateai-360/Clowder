@@ -279,9 +279,10 @@ function Row({
         </button>
       )}
 
-      {!label && <span className="shrink-0 text-[10.5px] tabular-nums text-ink-tertiary group-hover:hidden">{ago(thread.at)}</span>}
+      {!label && <span className={`shrink-0 text-[10.5px] tabular-nums text-ink-tertiary ${menu ? "hidden" : "group-hover:hidden"}`}>{ago(thread.at)}</span>}
 
-      <div ref={menuRef} className="relative hidden shrink-0 items-center group-hover:flex">
+      {/* stays shown while the menu is open, so moving the pointer off the row doesn't close it */}
+      <div ref={menuRef} className={`relative shrink-0 items-center ${menu ? "flex" : "hidden group-hover:flex"}`}>
         <button
           type="button"
           title="New sub-thread"

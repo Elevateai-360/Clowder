@@ -1,0 +1,848 @@
+{
+  "name": "Invoker Cat Cursor Pack",
+  "sizes": [
+    32,
+    64,
+    96
+  ],
+  "themes": {
+    "dark": {
+      "default": {
+        "fallback": "default",
+        "files": {
+          "32": {
+            "path": "dark/32/default.png",
+            "hotspot": [
+              15,
+              4
+            ]
+          },
+          "64": {
+            "path": "dark/64/default.png",
+            "hotspot": [
+              30,
+              8
+            ]
+          },
+          "96": {
+            "path": "dark/96/default.png",
+            "hotspot": [
+              46,
+              12
+            ]
+          }
+        }
+      },
+      "pointer": {
+        "fallback": "pointer",
+        "files": {
+          "32": {
+            "path": "dark/32/pointer.png",
+            "hotspot": [
+              6,
+              4
+            ]
+          },
+          "64": {
+            "path": "dark/64/pointer.png",
+            "hotspot": [
+              11,
+              7
+            ]
+          },
+          "96": {
+            "path": "dark/96/pointer.png",
+            "hotspot": [
+              17,
+              11
+            ]
+          }
+        }
+      },
+      "help": {
+        "fallback": "help",
+        "files": {
+          "32": {
+            "path": "dark/32/help.png",
+            "hotspot": [
+              4,
+              4
+            ]
+          },
+          "64": {
+            "path": "dark/64/help.png",
+            "hotspot": [
+              9,
+              9
+            ]
+          },
+          "96": {
+            "path": "dark/96/help.png",
+            "hotspot": [
+              13,
+              13
+            ]
+          }
+        }
+      },
+      "wait": {
+        "fallback": "wait",
+        "files": {
+          "32": {
+            "path": "dark/32/wait.png",
+            "hotspot": [
+              14,
+              12
+            ]
+          },
+          "64": {
+            "path": "dark/64/wait.png",
+            "hotspot": [
+              28,
+              25
+            ]
+          },
+          "96": {
+            "path": "dark/96/wait.png",
+            "hotspot": [
+              42,
+              38
+            ]
+          }
+        }
+      },
+      "progress": {
+        "fallback": "progress",
+        "files": {
+          "32": {
+            "path": "dark/32/progress.png",
+            "hotspot": [
+              10,
+              7
+            ]
+          },
+          "64": {
+            "path": "dark/64/progress.png",
+            "hotspot": [
+              20,
+              16
+            ]
+          },
+          "96": {
+            "path": "dark/96/progress.png",
+            "hotspot": [
+              31,
+              24
+            ]
+          }
+        }
+      },
+      "drag": {
+        "fallback": "grab",
+        "files": {
+          "32": {
+            "path": "dark/32/drag.png",
+            "hotspot": [
+              11,
+              6
+            ]
+          },
+          "64": {
+            "path": "dark/64/drag.png",
+            "hotspot": [
+              22,
+              12
+            ]
+          },
+          "96": {
+            "path": "dark/96/drag.png",
+            "hotspot": [
+              33,
+              18
+            ]
+          }
+        }
+      },
+      "move": {
+        "fallback": "move",
+        "files": {
+          "32": {
+            "path": "dark/32/move.png",
+            "hotspot": [
+              16,
+              16
+            ]
+          },
+          "64": {
+            "path": "dark/64/move.png",
+            "hotspot": [
+              32,
+              32
+            ]
+          },
+          "96": {
+            "path": "dark/96/move.png",
+            "hotspot": [
+              47,
+              48
+            ]
+          }
+        }
+      },
+      "not-allowed": {
+        "fallback": "not-allowed",
+        "files": {
+          "32": {
+            "path": "dark/32/not-allowed.png",
+            "hotspot": [
+              11,
+              5
+            ]
+          },
+          "64": {
+            "path": "dark/64/not-allowed.png",
+            "hotspot": [
+              22,
+              10
+            ]
+          },
+          "96": {
+            "path": "dark/96/not-allowed.png",
+            "hotspot": [
+              34,
+              14
+            ]
+          }
+        }
+      },
+      "nwse-resize": {
+        "fallback": "nwse-resize",
+        "files": {
+          "32": {
+            "path": "dark/32/nwse-resize.png",
+            "hotspot": [
+              21,
+              10
+            ]
+          },
+          "64": {
+            "path": "dark/64/nwse-resize.png",
+            "hotspot": [
+              44,
+              20
+            ]
+          },
+          "96": {
+            "path": "dark/96/nwse-resize.png",
+            "hotspot": [
+              66,
+              30
+            ]
+          }
+        }
+      },
+      "ns-resize": {
+        "fallback": "ns-resize",
+        "files": {
+          "32": {
+            "path": "dark/32/ns-resize.png",
+            "hotspot": [
+              16,
+              16
+            ]
+          },
+          "64": {
+            "path": "dark/64/ns-resize.png",
+            "hotspot": [
+              32,
+              32
+            ]
+          },
+          "96": {
+            "path": "dark/96/ns-resize.png",
+            "hotspot": [
+              47,
+              48
+            ]
+          }
+        }
+      },
+      "ew-resize": {
+        "fallback": "ew-resize",
+        "files": {
+          "32": {
+            "path": "dark/32/ew-resize.png",
+            "hotspot": [
+              17,
+              6
+            ]
+          },
+          "64": {
+            "path": "dark/64/ew-resize.png",
+            "hotspot": [
+              34,
+              13
+            ]
+          },
+          "96": {
+            "path": "dark/96/ew-resize.png",
+            "hotspot": [
+              52,
+              21
+            ]
+          }
+        }
+      },
+      "nesw-resize": {
+        "fallback": "nesw-resize",
+        "files": {
+          "32": {
+            "path": "dark/32/nesw-resize.png",
+            "hotspot": [
+              21,
+              9
+            ]
+          },
+          "64": {
+            "path": "dark/64/nesw-resize.png",
+            "hotspot": [
+              43,
+              19
+            ]
+          },
+          "96": {
+            "path": "dark/96/nesw-resize.png",
+            "hotspot": [
+              65,
+              28
+            ]
+          }
+        }
+      },
+      "text": {
+        "fallback": "text",
+        "files": {
+          "32": {
+            "path": "dark/32/text.png",
+            "hotspot": [
+              25,
+              20
+            ]
+          },
+          "64": {
+            "path": "dark/64/text.png",
+            "hotspot": [
+              51,
+              40
+            ]
+          },
+          "96": {
+            "path": "dark/96/text.png",
+            "hotspot": [
+              78,
+              61
+            ]
+          }
+        }
+      },
+      "crosshair": {
+        "fallback": "crosshair",
+        "files": {
+          "32": {
+            "path": "dark/32/crosshair.png",
+            "hotspot": [
+              16,
+              15
+            ]
+          },
+          "64": {
+            "path": "dark/64/crosshair.png",
+            "hotspot": [
+              32,
+              32
+            ]
+          },
+          "96": {
+            "path": "dark/96/crosshair.png",
+            "hotspot": [
+              48,
+              47
+            ]
+          }
+        }
+      },
+      "location": {
+        "fallback": "crosshair",
+        "files": {
+          "32": {
+            "path": "dark/32/location.png",
+            "hotspot": [
+              25,
+              26
+            ]
+          },
+          "64": {
+            "path": "dark/64/location.png",
+            "hotspot": [
+              51,
+              52
+            ]
+          },
+          "96": {
+            "path": "dark/96/location.png",
+            "hotspot": [
+              77,
+              79
+            ]
+          }
+        }
+      },
+      "select-area": {
+        "fallback": "crosshair",
+        "files": {
+          "32": {
+            "path": "dark/32/select-area.png",
+            "hotspot": [
+              16,
+              6
+            ]
+          },
+          "64": {
+            "path": "dark/64/select-area.png",
+            "hotspot": [
+              31,
+              12
+            ]
+          },
+          "96": {
+            "path": "dark/96/select-area.png",
+            "hotspot": [
+              47,
+              18
+            ]
+          }
+        }
+      }
+    },
+    "light": {
+      "default": {
+        "fallback": "default",
+        "files": {
+          "32": {
+            "path": "light/32/default.png",
+            "hotspot": [
+              15,
+              4
+            ]
+          },
+          "64": {
+            "path": "light/64/default.png",
+            "hotspot": [
+              31,
+              8
+            ]
+          },
+          "96": {
+            "path": "light/96/default.png",
+            "hotspot": [
+              46,
+              12
+            ]
+          }
+        }
+      },
+      "pointer": {
+        "fallback": "pointer",
+        "files": {
+          "32": {
+            "path": "light/32/pointer.png",
+            "hotspot": [
+              5,
+              4
+            ]
+          },
+          "64": {
+            "path": "light/64/pointer.png",
+            "hotspot": [
+              12,
+              7
+            ]
+          },
+          "96": {
+            "path": "light/96/pointer.png",
+            "hotspot": [
+              18,
+              11
+            ]
+          }
+        }
+      },
+      "help": {
+        "fallback": "help",
+        "files": {
+          "32": {
+            "path": "light/32/help.png",
+            "hotspot": [
+              4,
+              4
+            ]
+          },
+          "64": {
+            "path": "light/64/help.png",
+            "hotspot": [
+              9,
+              8
+            ]
+          },
+          "96": {
+            "path": "light/96/help.png",
+            "hotspot": [
+              13,
+              12
+            ]
+          }
+        }
+      },
+      "wait": {
+        "fallback": "wait",
+        "files": {
+          "32": {
+            "path": "light/32/wait.png",
+            "hotspot": [
+              14,
+              12
+            ]
+          },
+          "64": {
+            "path": "light/64/wait.png",
+            "hotspot": [
+              28,
+              25
+            ]
+          },
+          "96": {
+            "path": "light/96/wait.png",
+            "hotspot": [
+              42,
+              38
+            ]
+          }
+        }
+      },
+      "progress": {
+        "fallback": "progress",
+        "files": {
+          "32": {
+            "path": "light/32/progress.png",
+            "hotspot": [
+              10,
+              8
+            ]
+          },
+          "64": {
+            "path": "light/64/progress.png",
+            "hotspot": [
+              20,
+              16
+            ]
+          },
+          "96": {
+            "path": "light/96/progress.png",
+            "hotspot": [
+              31,
+              25
+            ]
+          }
+        }
+      },
+      "drag": {
+        "fallback": "grab",
+        "files": {
+          "32": {
+            "path": "light/32/drag.png",
+            "hotspot": [
+              10,
+              6
+            ]
+          },
+          "64": {
+            "path": "light/64/drag.png",
+            "hotspot": [
+              21,
+              12
+            ]
+          },
+          "96": {
+            "path": "light/96/drag.png",
+            "hotspot": [
+              31,
+              18
+            ]
+          }
+        }
+      },
+      "move": {
+        "fallback": "move",
+        "files": {
+          "32": {
+            "path": "light/32/move.png",
+            "hotspot": [
+              16,
+              16
+            ]
+          },
+          "64": {
+            "path": "light/64/move.png",
+            "hotspot": [
+              32,
+              32
+            ]
+          },
+          "96": {
+            "path": "light/96/move.png",
+            "hotspot": [
+              48,
+              48
+            ]
+          }
+        }
+      },
+      "not-allowed": {
+        "fallback": "not-allowed",
+        "files": {
+          "32": {
+            "path": "light/32/not-allowed.png",
+            "hotspot": [
+              11,
+              6
+            ]
+          },
+          "64": {
+            "path": "light/64/not-allowed.png",
+            "hotspot": [
+              22,
+              10
+            ]
+          },
+          "96": {
+            "path": "light/96/not-allowed.png",
+            "hotspot": [
+              33,
+              16
+            ]
+          }
+        }
+      },
+      "nwse-resize": {
+        "fallback": "nwse-resize",
+        "files": {
+          "32": {
+            "path": "light/32/nwse-resize.png",
+            "hotspot": [
+              21,
+              9
+            ]
+          },
+          "64": {
+            "path": "light/64/nwse-resize.png",
+            "hotspot": [
+              43,
+              19
+            ]
+          },
+          "96": {
+            "path": "light/96/nwse-resize.png",
+            "hotspot": [
+              65,
+              28
+            ]
+          }
+        }
+      },
+      "ns-resize": {
+        "fallback": "ns-resize",
+        "files": {
+          "32": {
+            "path": "light/32/ns-resize.png",
+            "hotspot": [
+              16,
+              16
+            ]
+          },
+          "64": {
+            "path": "light/64/ns-resize.png",
+            "hotspot": [
+              31,
+              32
+            ]
+          },
+          "96": {
+            "path": "light/96/ns-resize.png",
+            "hotspot": [
+              47,
+              48
+            ]
+          }
+        }
+      },
+      "ew-resize": {
+        "fallback": "ew-resize",
+        "files": {
+          "32": {
+            "path": "light/32/ew-resize.png",
+            "hotspot": [
+              16,
+              7
+            ]
+          },
+          "64": {
+            "path": "light/64/ew-resize.png",
+            "hotspot": [
+              34,
+              13
+            ]
+          },
+          "96": {
+            "path": "light/96/ew-resize.png",
+            "hotspot": [
+              51,
+              20
+            ]
+          }
+        }
+      },
+      "nesw-resize": {
+        "fallback": "nesw-resize",
+        "files": {
+          "32": {
+            "path": "light/32/nesw-resize.png",
+            "hotspot": [
+              21,
+              9
+            ]
+          },
+          "64": {
+            "path": "light/64/nesw-resize.png",
+            "hotspot": [
+              44,
+              19
+            ]
+          },
+          "96": {
+            "path": "light/96/nesw-resize.png",
+            "hotspot": [
+              66,
+              28
+            ]
+          }
+        }
+      },
+      "text": {
+        "fallback": "text",
+        "files": {
+          "32": {
+            "path": "light/32/text.png",
+            "hotspot": [
+              26,
+              20
+            ]
+          },
+          "64": {
+            "path": "light/64/text.png",
+            "hotspot": [
+              52,
+              40
+            ]
+          },
+          "96": {
+            "path": "light/96/text.png",
+            "hotspot": [
+              79,
+              61
+            ]
+          }
+        }
+      },
+      "crosshair": {
+        "fallback": "crosshair",
+        "files": {
+          "32": {
+            "path": "light/32/crosshair.png",
+            "hotspot": [
+              16,
+              16
+            ]
+          },
+          "64": {
+            "path": "light/64/crosshair.png",
+            "hotspot": [
+              32,
+              31
+            ]
+          },
+          "96": {
+            "path": "light/96/crosshair.png",
+            "hotspot": [
+              48,
+              47
+            ]
+          }
+        }
+      },
+      "location": {
+        "fallback": "crosshair",
+        "files": {
+          "32": {
+            "path": "light/32/location.png",
+            "hotspot": [
+              25,
+              26
+            ]
+          },
+          "64": {
+            "path": "light/64/location.png",
+            "hotspot": [
+              51,
+              53
+            ]
+          },
+          "96": {
+            "path": "light/96/location.png",
+            "hotspot": [
+              77,
+              80
+            ]
+          }
+        }
+      },
+      "select-area": {
+        "fallback": "crosshair",
+        "files": {
+          "32": {
+            "path": "light/32/select-area.png",
+            "hotspot": [
+              16,
+              6
+            ]
+          },
+          "64": {
+            "path": "light/64/select-area.png",
+            "hotspot": [
+              32,
+              12
+            ]
+          },
+          "96": {
+            "path": "light/96/select-area.png",
+            "hotspot": [
+              48,
+              18
+            ]
+          }
+        }
+      }
+    }
+  },
+  "hotspot_units": "pixels from top-left; suggested, not runtime tested",
+  "source": "Extracted from generated dual-theme sheet; alpha reconstructed; static PNGs."
+}

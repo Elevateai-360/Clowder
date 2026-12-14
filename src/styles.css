@@ -762,35 +762,65 @@ html.reduce-motion *::after {
   animation-duration: 1ms;
 }
 
-/* Clowder cursor (lib/cursor.ts sets --cursor-arrow / --cursor-hand and the html.app-cursor class).
-   Unlayered, so it wins over Tailwind's cursor utilities; specific cursors are restated after it. */
+/* Clowder cursor: the cat-paw set (lib/cursor.ts sets --cur-dark-* / --cur-light-* and the html.app-cursor class).
+   Contrast: dark mode uses the light (white) paws, light mode the dark paws. Unlayered, so it wins over Tailwind's cursor utilities;
+   specific cursors are restated after the general ones. */
+html.app-cursor {
+  --cur-default: var(--cur-light-default);
+  --cur-pointer: var(--cur-light-pointer);
+  --cur-help: var(--cur-light-help);
+  --cur-wait: var(--cur-light-wait);
+  --cur-progress: var(--cur-light-progress);
+  --cur-drag: var(--cur-light-drag);
+  --cur-move: var(--cur-light-move);
+  --cur-not-allowed: var(--cur-light-not-allowed);
+  --cur-nwse-resize: var(--cur-light-nwse-resize);
+  --cur-nesw-resize: var(--cur-light-nesw-resize);
+  --cur-ns-resize: var(--cur-light-ns-resize);
+  --cur-ew-resize: var(--cur-light-ew-resize);
+  --cur-text: var(--cur-light-text);
+  --cur-crosshair: var(--cur-light-crosshair);
+}
+html.app-cursor.light {
+  --cur-default: var(--cur-dark-default);
+  --cur-pointer: var(--cur-dark-pointer);
+  --cur-help: var(--cur-dark-help);
+  --cur-wait: var(--cur-dark-wait);
+  --cur-progress: var(--cur-dark-progress);
+  --cur-drag: var(--cur-dark-drag);
+  --cur-move: var(--cur-dark-move);
+  --cur-not-allowed: var(--cur-dark-not-allowed);
+  --cur-nwse-resize: var(--cur-dark-nwse-resize);
+  --cur-nesw-resize: var(--cur-dark-nesw-resize);
+  --cur-ns-resize: var(--cur-dark-ns-resize);
+  --cur-ew-resize: var(--cur-dark-ew-resize);
+  --cur-text: var(--cur-dark-text);
+  --cur-crosshair: var(--cur-dark-crosshair);
+}
 html.app-cursor,
-html.app-cursor body {
-  cursor: var(--cursor-arrow, default);
+html.app-cursor body,
+html.app-cursor .cursor-default {
+  cursor: var(--cur-default, default);
 }
 html.app-cursor :is(a[href], button, summary, label[for], select, [role="button"], [role="option"], [role="menuitem"], [role="tab"], [role="switch"], [role="checkbox"], [role="radio"], .cursor-pointer) {
-  cursor: var(--cursor-hand, pointer);
-}
-html.app-cursor .cursor-default {
-  cursor: var(--cursor-arrow, default);
+  cursor: var(--cur-pointer, pointer);
 }
 html.app-cursor :is(input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="button"], [type="submit"], [type="file"]), textarea, [contenteditable=""], [contenteditable="true"], .cursor-text) {
-  cursor: text;
+  cursor: var(--cur-text, text);
 }
-html.app-cursor .cursor-grab { cursor: grab; }
-html.app-cursor .cursor-grabbing { cursor: grabbing; }
-html.app-cursor .cursor-move { cursor: move; }
-html.app-cursor .cursor-col-resize { cursor: col-resize; }
-html.app-cursor .cursor-row-resize { cursor: row-resize; }
-html.app-cursor .cursor-ew-resize { cursor: ew-resize; }
-html.app-cursor .cursor-ns-resize { cursor: ns-resize; }
-html.app-cursor .cursor-crosshair { cursor: crosshair; }
-html.app-cursor .cursor-help { cursor: help; }
-html.app-cursor .cursor-wait { cursor: wait; }
-html.app-cursor .cursor-progress { cursor: progress; }
+html.app-cursor :is(.cursor-grab, .cursor-grabbing) { cursor: var(--cur-drag, grab); }
+html.app-cursor .cursor-move { cursor: var(--cur-move, move); }
+html.app-cursor :is(.cursor-col-resize, .cursor-ew-resize) { cursor: var(--cur-ew-resize, ew-resize); }
+html.app-cursor :is(.cursor-row-resize, .cursor-ns-resize) { cursor: var(--cur-ns-resize, ns-resize); }
+html.app-cursor .cursor-nwse-resize { cursor: var(--cur-nwse-resize, nwse-resize); }
+html.app-cursor .cursor-nesw-resize { cursor: var(--cur-nesw-resize, nesw-resize); }
+html.app-cursor .cursor-crosshair { cursor: var(--cur-crosshair, crosshair); }
+html.app-cursor .cursor-help { cursor: var(--cur-help, help); }
+html.app-cursor .cursor-wait { cursor: var(--cur-wait, wait); }
+html.app-cursor .cursor-progress { cursor: var(--cur-progress, progress); }
 html.app-cursor .cursor-zoom-in { cursor: zoom-in; }
 html.app-cursor.app-cursor :is(:disabled, [aria-disabled="true"], .cursor-not-allowed) {
-  cursor: not-allowed;
+  cursor: var(--cur-not-allowed, not-allowed);
 }
 
 /* Primary buttons: a lit top edge, an accent glow and a soft press. Switch tracks are left alone. */
@@ -862,4 +892,48 @@ html.app-cursor.app-cursor :is(:disabled, [aria-disabled="true"], .cursor-not-al
 }
 .reduce-motion .upgrade-btn::after {
   animation: none;
+}
+
+/* transitions.dev: modal open / close (06-modal), used by the in-app confirm dialog */
+:root {
+  --modal-open-dur: 250ms;
+  --modal-close-dur: 150ms;
+  --modal-scale: 0.96;
+  --modal-scale-close: 0.96;
+  --modal-ease: cubic-bezier(0.22, 1, 0.36, 1);
+}
+.t-modal {
+  transform-origin: center;
+  transform: scale(var(--modal-scale));
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    transform var(--modal-open-dur) var(--modal-ease),
+    opacity   var(--modal-open-dur) var(--modal-ease);
+  will-change: transform, opacity;
+}
+.t-modal.is-open {
+  transform: scale(1);
+  opacity: 1;
+  pointer-events: auto;
+}
+.t-modal.is-closing {
+  transform: scale(var(--modal-scale-close));
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    transform var(--modal-close-dur) var(--modal-ease),
+    opacity   var(--modal-close-dur) var(--modal-ease);
+}
+.t-confirm-scrim {
+  opacity: 0;
+  transition: opacity var(--modal-close-dur) var(--modal-ease);
+}
+.t-confirm-scrim.is-open {
+  opacity: 1;
+  transition-duration: var(--modal-open-dur);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .t-modal, .t-confirm-scrim { transition: none !important; }
 }

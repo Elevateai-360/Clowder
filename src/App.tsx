@@ -1,5 +1,6 @@
 import { FindBar } from "./components/ThreadMenu";
 import { MeetingCaptureBanner, MeetingsPanel, recoverMeetingCapture } from "./components/MeetingsPanel";
+import { ConfirmHost } from "./components/ConfirmDialog";
 import { stopMeetingCapture } from "./lib/meetingCapture";
 import { PinnedPageSheet } from "./components/PinnedPages";
 import { resetLook } from "./components/ThemesSection";
@@ -370,6 +371,7 @@ export default function App() {
       {ui.profileOpen && <ProfileMenu />}
 
       <UpdateModal />
+      <ConfirmHost />
 
       {ui.canvas && (
         <Suspense fallback={null}>

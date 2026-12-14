@@ -1,4 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
+import { confirmDialog } from "./ConfirmDialog";
 import { ArrowLeft, Check, ChevronRight, Download, ExternalLink, Mic, Plus, Square, Trash2, Video } from "lucide-react";
 import { closeSheet, openSheet, selectThread, stopThread, toast } from "../state/actions";
 import { useApp } from "../state/store";
@@ -288,7 +289,7 @@ function MeetingDetails({ meeting: m, onDelete }: { meeting: Meeting; onDelete: 
     {error && <p role="alert" className="px-1 text-[12px] text-danger">{error}</p>}
     <footer className="flex flex-wrap items-center justify-between gap-2 px-1 pt-1">
       <button type="button" className={button} disabled={!hasTranscript || dirty} onClick={() => { const blob = new Blob([meetingNotes(m)], { type: "text/markdown;charset=utf-8" }); const url = URL.createObjectURL(blob), a = document.createElement("a"); a.href = url; a.download = `${m.title.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 80)}.md`; a.click(); window.setTimeout(() => URL.revokeObjectURL(url), 30_000); }}><Download size={13} /> Export notes</button>
-      <button type="button" disabled={busy || recording || m.transcribing || runBusy} className="inline-flex h-8 items-center gap-1.5 rounded-[9px] px-3 text-[12.5px] text-danger transition hover:bg-danger/10 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent" onClick={() => { if (window.confirm("Delete this meeting's local audio, transcript and summary? Summary conversations and created Tasks are kept.")) void act(async () => { await api.remove(m.id); onDelete(); }); }}><Trash2 size={13} /> Delete meeting</button>
+      <button type="button" disabled={busy || recording || m.transcribing || runBusy} className="inline-flex h-8 items-center gap-1.5 rounded-[9px] px-3 text-[12.5px] text-danger transition hover:bg-danger/10 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent" onClick={async () => { if (await confirmDialog({ title: `Delete "${m.title}"?`, body: "Its recording, transcript and summary are erased from this computer. The summary conversation and any Tasks you added stay.", confirmLabel: "Delete meeting", danger: true })) void act(async () => { await api.remove(m.id); onDelete(); }); }}><Trash2 size={13} /> Delete meeting</button>
     </footer>
   </div>;
 }
