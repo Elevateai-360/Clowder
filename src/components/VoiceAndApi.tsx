@@ -7,6 +7,7 @@ import type { Bot } from "../types";
 import type { BotApiStatus } from "../desktop";
 import { Switch } from "./Sheet";
 
+import { Select } from "./Select";
 const box = "rounded-[12px] bg-white/[0.03] p-3 ring-1 ring-white/[0.06]";
 const select = "h-8 w-full rounded-[8px] bg-field px-2 text-[12.5px] text-ink outline-none ring-1 ring-white/[0.07]";
 const smallBtn = "h-8 rounded-[8px] px-3 text-[12px] text-ink ring-1 ring-white/[0.1] transition hover:bg-white/[0.06] disabled:opacity-40";
@@ -42,14 +43,14 @@ export function AgentVoice({ voice, speakReplies, onVoice, onSpeak }: { voice: s
         <Switch label="Read replies aloud" checked={speakReplies} onChange={onSpeak} />
       </label>
       <div className="flex items-center gap-2">
-        <select value={voice} onChange={(e) => onVoice(e.target.value)} aria-label="Voice" className={select}>
+        <Select value={voice} onChange={(e) => onVoice(e.target.value)} aria-label="Voice" className={select}>
           <option value="">System default voice</option>
           {list.map((v) => (
             <option key={v.name} value={v.name}>
               {v.name} ({v.lang})
             </option>
           ))}
-        </select>
+        </Select>
         <button type="button" onClick={() => void speak("Hi, this is how I sound.", voice || undefined)} className={smallBtn}>
           Try
         </button>

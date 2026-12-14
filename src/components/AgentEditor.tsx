@@ -15,6 +15,7 @@ import { AgentApiKey, AgentVoice } from "./VoiceAndApi";
 import { LearnedSection } from "./LearnedSection";
 import { CrewShareRow, EDIT_REFUSED_NOTE, useCrewAgentRights } from "./CrewAgentBits";
 
+import { Select } from "./Select";
 const COLORS: [string, string][] = [
   ["#ff7a85", "#e8434f"],
   ["#5ce68a", "#1c9d4e"],
@@ -247,7 +248,7 @@ export function AgentEditor() {
         </Shared>
         {(showMore || runsOn !== "model") && (
         <Field label="Runs on" hint="A model, or a CLI agent on this computer.">
-          <select
+          <Select
             value={runsOn}
             onChange={(e) => {
               setRunsOn(e.target.value);
@@ -260,17 +261,17 @@ export function AgentEditor() {
               <option key={id} value={id}>CLI agent · {p.name}</option>
             ))}
             <option value="custom">CLI agent · custom command</option>
-          </select>
+          </Select>
         </Field>
         )}
         {runsOn === "model" ? (
           <>
             <Field label="Model">
-              <select value={model} onChange={(e) => setModel(e.target.value)} className={input}>
+              <Select value={model} onChange={(e) => setModel(e.target.value)} className={input}>
                 {options.map((o) => (
                   <option key={o.value} value={o.value}>{o.label}</option>
                 ))}
-              </select>
+              </Select>
             </Field>
             {showMore && (
               <Field label="Backup models" hint="Tried in order when the model is at its limit or down">
@@ -361,7 +362,7 @@ export function AgentEditor() {
             <span className="block text-[12.5px] text-ink">Browser logins</span>
             <span className="block text-[11.5px] leading-4 text-ink-tertiary">The team's shared sign-ins, its own, or a profile from Settings → Desktops & browser.</span>
           </span>
-          <select
+          <Select
             value={browserChoice}
             onChange={(e) => setBrowserChoice(e.target.value)}
             aria-label="Browser logins"
@@ -374,7 +375,7 @@ export function AgentEditor() {
                 {p.name}
               </option>
             ))}
-          </select>
+          </Select>
         </label>
 
         <Shared locked={locked}>

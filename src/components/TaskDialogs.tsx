@@ -27,6 +27,7 @@ import { CatAvatar } from "./CatAvatar";
 import { Switch } from "./Sheet";
 import { Owner, StatusPill } from "./TasksPage";
 
+import { Select } from "./Select";
 /* ---------------------------------------------------------------- shell */
 
 function Modal({ label, width, onClose, children }: { label: string; width: string; onClose: () => void; children: ReactNode }) {
@@ -70,7 +71,7 @@ function Prop({ label, children }: { label: string; children: ReactNode }) {
 function BotSelect({ value, onChange, allowNone, allowUser, label, exclude }: { value: string; onChange: (v: string) => void; allowNone?: string; allowUser?: boolean; label: string; exclude?: string }) {
   const bots = useApp((s) => s.bots);
   return (
-    <select value={value} onChange={(e) => onChange(e.target.value)} aria-label={label} className={select}>
+    <Select value={value} onChange={(e) => onChange(e.target.value)} aria-label={label} className={select}>
       {allowNone !== undefined && <option value="">{allowNone}</option>}
       {allowUser && <option value="user">You</option>}
       {bots
@@ -81,7 +82,7 @@ function BotSelect({ value, onChange, allowNone, allowUser, label, exclude }: { 
             {b.paused ? " (paused)" : ""}
           </option>
         ))}
-    </select>
+    </Select>
   );
 }
 
@@ -89,7 +90,7 @@ function GoalSelect({ value, onChange, inherited }: { value: string; onChange: (
   const goals = useApp((s) => s.goals);
   const from = inherited ? goals.find((g) => g.id === inherited) : undefined;
   return (
-    <select value={value} onChange={(e) => onChange(e.target.value)} aria-label="Goal" className={select}>
+    <Select value={value} onChange={(e) => onChange(e.target.value)} aria-label="Goal" className={select}>
       <option value="">{from ? `Same as its parent: ${from.title}` : "No goal"}</option>
       {goals
         .filter((g) => g.status === "active" || g.id === value)
@@ -98,7 +99,7 @@ function GoalSelect({ value, onChange, inherited }: { value: string; onChange: (
             {g.title}
           </option>
         ))}
-    </select>
+    </Select>
   );
 }
 
@@ -120,7 +121,7 @@ function BlockerPicker({ task, value, onChange }: { task?: Task; value: string[]
         );
       })}
       {options.length > 0 && (
-        <select
+        <Select
           value=""
           onChange={(e) => e.target.value && onChange([...value, e.target.value])}
           aria-label="Add a blocker"
@@ -132,7 +133,7 @@ function BlockerPicker({ task, value, onChange }: { task?: Task; value: string[]
               {t.key} {t.title}
             </option>
           ))}
-        </select>
+        </Select>
       )}
       {!value.length && !options.length && <span className="text-ink-tertiary">Nothing</span>}
     </div>
@@ -267,13 +268,13 @@ export function TaskDetail({ taskId, onClose, onOpen, onAddSubtask }: { taskId: 
             <BotSelect label="Reviewer" value={task.reviewerId ?? ""} allowNone="No agent review" exclude={task.ownerId} onChange={(v) => updateTask(task.id, { reviewerId: v || undefined })} />
           </Prop>
           <Prop label="Runs on">
-            <select value={task.runOn ?? "any"} onChange={(e) => updateTask(task.id, { runOn: e.target.value as RunOn })} aria-label="Where it runs" className={select}>
+            <Select value={task.runOn ?? "any"} onChange={(e) => updateTask(task.id, { runOn: e.target.value as RunOn })} aria-label="Where it runs" className={select}>
               {(["any", "pc", "cloud"] as const).map((k) => (
                 <option key={k} value={k}>
                   {RUN_ON_LABEL[k]}
                 </option>
               ))}
-            </select>
+            </Select>
           </Prop>
           <Prop label="You approve">
             <Switch label="You approve before done" checked={!!task.approver} onChange={(v) => updateTask(task.id, { approver: v })} />

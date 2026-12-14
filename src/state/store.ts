@@ -29,6 +29,7 @@ export type SheetId =
   | "settings"
   | "apps"
   | "automations"
+  | "meetings"
   | "skills"
   | "team"
   | "published"

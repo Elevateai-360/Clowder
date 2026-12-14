@@ -8,6 +8,7 @@ import { acceptTeachingTest, editTeaching, finishTeachingWithoutSchedule, genera
 import { useApp } from "../state/store";
 import type { Schedule, TeachingSkill } from "../types";
 
+import { Select } from "./Select";
 const field = "mt-1 block w-full min-w-0 rounded-[9px] bg-field px-3 py-2 text-[13px] leading-5 text-ink outline-none ring-1 ring-white/[0.08] focus:ring-accent/50 disabled:opacity-50";
 const button = "inline-flex min-h-8 items-center justify-center gap-1.5 rounded-[8px] px-3 py-1.5 text-[12px] font-medium focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-40";
 const primary = `${button} bg-accent text-accent-ink hover:brightness-110`;
@@ -61,20 +62,20 @@ export function TeachingFlow({ onClose }: { onClose: () => void }) {
       {w.phase === "teach" && <div className="space-y-3">
         <label className={label}>Workflow name<input aria-label="Workflow name" maxLength={80} value={w.name} disabled={busy} onChange={(e) => act(() => editTeaching({ name: e.target.value }))} placeholder="e.g. Prepare my weekly project update" className={field} /></label>
         <label className={label}>Agent
-          <select aria-label="Teaching agent" value={w.botId} disabled={busy} onChange={(e) => act(() => editTeaching({ botId: e.target.value }))} className={field}>
+          <Select aria-label="Teaching agent" value={w.botId} disabled={busy} onChange={(e) => act(() => editTeaching({ botId: e.target.value }))} className={field}>
             {(!bot || bot.engine) && <option value={w.botId}>Choose an agent using an AI provider</option>}
             {s.bots.filter((b) => !b.hidden && !b.engine).map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
-          </select>
+          </Select>
         </label>
         <label className={label}>Use a completed conversation (optional)
-          <select aria-label="Example conversation" value={w.sourceThreadId ?? ""} disabled={busy} onChange={(e) => {
+          <Select aria-label="Example conversation" value={w.sourceThreadId ?? ""} disabled={busy} onChange={(e) => {
             const thread = s.threads[e.target.value];
             act(() => editTeaching(thread ? { sourceThreadId: thread.id, demonstration: demonstrationFrom(thread), name: w.name || thread.title.slice(0, 80) } : { sourceThreadId: undefined }));
           }} className={field}>
             <option value="">Describe the steps yourself</option>
             {Object.values(s.threads).filter((t) => t.botId === w.botId && !t.teaching && firstTaskPhase({ threadId: t.id }, t, !!s.running[t.id], s.answers, s.dismissed, s.apps.filter((a) => a.connected).map((a) => a.id)) === "review")
               .sort((a, b) => b.at - a.at).slice(0, 50).map((t) => <option key={t.id} value={t.id}>{t.title}</option>)}
-          </select>
+          </Select>
         </label>
         <label className={label}>Walkthrough<textarea aria-label="Walkthrough" maxLength={12000} value={w.demonstration} disabled={busy} onChange={(e) => act(() => editTeaching({ demonstration: e.target.value }))} rows={5} placeholder="Describe the inputs, the steps you follow, the result you expect, and anything the agent should check or ask you to approve." className={`${field} resize-y`} /></label>
         <p className="text-[11.5px] leading-5 text-ink-tertiary">Conversation examples use recent text only. Edit the walkthrough to include any missing steps. Your draft stays saved when you close this guide.</p>
@@ -122,7 +123,7 @@ export function TeachingFlow({ onClose }: { onClose: () => void }) {
         <p className="text-[13px] font-medium text-ink"><Check size={14} className="mr-1 inline text-accent" /> Tested skill saved</p>
         <p className="text-[12px] leading-5 text-ink-secondary">Schedule the same instructions and request with {bot?.name ?? "your agent"}. Each run uses a snapshot of the version you approved. You can also keep the skill without a schedule.</p>
         <div className="grid gap-3 sm:grid-cols-3">
-          <label className={label}>Repeats<select aria-label="Repeat workflow" value={w.schedule.kind} onChange={(e) => act(() => editTeaching({ schedule: { ...w.schedule, kind: e.target.value as Schedule["kind"], day: new Date(w.schedule.start ?? Date.now()).getDay() } }))} className={field}><option value="daily">Every day</option><option value="weekdays">Weekdays</option><option value="weekly">Every week</option><option value="once">Once</option></select></label>
+          <label className={label}>Repeats<Select aria-label="Repeat workflow" value={w.schedule.kind} onChange={(e) => act(() => editTeaching({ schedule: { ...w.schedule, kind: e.target.value as Schedule["kind"], day: new Date(w.schedule.start ?? Date.now()).getDay() } }))} className={field}><option value="daily">Every day</option><option value="weekdays">Weekdays</option><option value="weekly">Every week</option><option value="once">Once</option></Select></label>
           <label className={label}>Start date<input aria-label="Workflow start date" type="date" value={dateInput(w.schedule.start ?? Date.now())} onChange={(e) => { if (e.target.value) { const start = joinDateTime(e.target.value, w.schedule.time); act(() => editTeaching({ schedule: { ...w.schedule, start, day: new Date(start).getDay() } })); } }} className={field} /></label>
           <label className={label}>Time<input aria-label="Workflow run time" type="time" value={w.schedule.time || timeInput(Date.now())} onChange={(e) => { if (e.target.value) act(() => editTeaching({ schedule: { ...w.schedule, time: e.target.value, start: joinDateTime(dateInput(w.schedule.start ?? Date.now()), e.target.value) } })); }} className={field} /></label>
         </div>

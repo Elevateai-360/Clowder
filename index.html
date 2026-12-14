@@ -9,8 +9,86 @@
     <meta name="apple-mobile-web-app-title" content="Clowder" />
     <title>Clowder</title>
     <link rel="icon" type="image/png" href="./icon.png" />
+    <!--
+      Boot splash: the mascot wakes up while Clowder starts.
+      First frame (no script yet; the packaged CSP allows no inline scripts):
+      the cat asleep, inlined by the clowder-boot-cat Vite plugin. Then
+      src/lib/boot.ts opens its eyes at 3s, rotates tips, and plays a happy hop
+      before fading the splash at 9s. The status and tip show after 400ms.
+    -->
+    <style>
+      html, body { margin: 0; height: 100%; background: #070707; }
+      #boot {
+        position: fixed; inset: 0; z-index: 2147483000;
+        display: grid; place-items: center; place-content: center;
+        background: #070707;
+        font-family: "Geist Variable", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+        transition: opacity 150ms cubic-bezier(0.22, 1, 0.36, 1);
+      }
+      #boot.is-hiding { opacity: 0; pointer-events: none; }
+      #boot .boot-cat {
+        position: relative; width: 140px; height: 140px;
+        opacity: 0; animation: boot-in 250ms cubic-bezier(0.22, 1, 0.36, 1) 60ms forwards;
+      }
+      /* one layer per mood; boot.ts cross-fades them (transitions.dev icon swap) */
+      #boot .boot-layer { position: absolute; inset: 0; }
+      #boot .boot-layer.is-in { animation: boot-swap-in 250ms ease-in-out both; }
+      #boot .boot-layer.is-out { animation: boot-swap-out 150ms ease-in-out forwards; }
+      #boot .boot-status { position: relative; margin-top: 18px; height: 18px; width: 420px; text-align: center; font-size: 12.5px; }
+      #boot .boot-status span {
+        position: absolute; inset: 0; white-space: nowrap; opacity: 0;
+        color: transparent;
+        background: linear-gradient(90deg, #6e6e6e 0%, #6e6e6e 40%, #d4d4d4 50%, #6e6e6e 60%, #6e6e6e 100%);
+        background-size: 200% 100%;
+        -webkit-background-clip: text; background-clip: text;
+      }
+      /* the live status: shows at 400ms, steps aside at 10s for the "still starting" line */
+      #boot .boot-now {
+        animation: boot-shimmer 1.6s linear infinite, boot-in 250ms cubic-bezier(0.22, 1, 0.36, 1) 400ms forwards,
+          boot-out 150ms ease-out 10s forwards;
+      }
+      #boot .boot-slow {
+        animation: boot-shimmer 1.6s linear infinite, boot-in 250ms cubic-bezier(0.22, 1, 0.36, 1) 10.1s forwards;
+      }
+      #boot .boot-tip {
+        margin: 10px 0 0; max-width: 420px; min-height: 18px; text-align: center;
+        font-size: 12px; line-height: 18px; color: #6e6e6e;
+        opacity: 0; animation: boot-in 250ms cubic-bezier(0.22, 1, 0.36, 1) 480ms forwards;
+      }
+      #boot .boot-tip b { font-weight: 500; color: #a1a1a1; }
+      #boot .boot-tip kbd {
+        font: inherit; font-size: 11px; color: #a1a1a1; padding: 1px 5px; border-radius: 4px;
+        background: rgba(255, 255, 255, 0.05); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+      }
+      /* ready: the hop plays; keep the live line, drop the slow-start one */
+      #boot.is-ready .boot-now { animation: boot-shimmer 1.6s linear infinite; opacity: 1; }
+      #boot.is-ready .boot-slow { display: none; }
+      @keyframes boot-in { from { opacity: 0; transform: translateY(4px); filter: blur(2px); } to { opacity: 1; transform: none; filter: none; } }
+      @keyframes boot-out { from { opacity: 1; } to { opacity: 0; } }
+      @keyframes boot-swap-in { from { opacity: 0; transform: scale(0.96); filter: blur(2px); } to { opacity: 1; transform: none; filter: none; } }
+      @keyframes boot-swap-out { from { opacity: 1; transform: none; filter: none; } to { opacity: 0; transform: scale(0.96); filter: blur(2px); } }
+      @keyframes boot-shimmer { from { background-position: 100% 0; } to { background-position: -100% 0; } }
+      @keyframes boot-show { to { opacity: 1; } }
+      @media (prefers-reduced-motion: reduce) {
+        #boot { transition: none; }
+        #boot .boot-cat, #boot .boot-tip { animation: none; opacity: 1; }
+        #boot .boot-layer.is-in, #boot .boot-layer.is-out { animation: none; }
+        #boot .boot-layer.is-out { opacity: 0; }
+        #boot .boot-status span { color: #8a8a8a; background: none; }
+        #boot .boot-now { animation: boot-show 0s linear 400ms forwards, boot-out 0s linear 10s forwards; }
+        #boot .boot-slow { animation: boot-show 0s linear 10s forwards; }
+      }
+    </style>
   </head>
   <body>
+    <div id="boot" role="status" aria-live="polite">
+      <div class="boot-cat" id="boot-cat"><!--boot-cat--></div>
+      <div class="boot-status">
+        <span class="boot-now" id="boot-now">Waking up your crew…</span>
+        <span class="boot-slow">Still starting. This is taking longer than usual…</span>
+      </div>
+      <p class="boot-tip" id="boot-tip"></p>
+    </div>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

@@ -106,6 +106,7 @@ export async function callTool(
   name: string,
   args: Record<string, unknown>,
   signal?: AbortSignal,
+  textLimit = 50_000,
 ): Promise<{ text: string; isError: boolean }> {
   const result = (await call(server, "tools/call", { name, arguments: args }, signal)) as {
     content?: { type: string; text?: string; data?: string; mimeType?: string }[];
@@ -116,7 +117,7 @@ export async function callTool(
     c.type === "text" ? (c.text ?? "") : `[${c.type}${c.mimeType ? ` ${c.mimeType}` : ""} omitted]`,
   );
   if (!parts.length && result.structuredContent) parts.push(JSON.stringify(result.structuredContent));
-  return { text: parts.join("\n").slice(0, 50_000), isError: !!result.isError };
+  return { text: parts.join("\n").slice(0, Math.max(1, Math.min(textLimit, 2_000_000))), isError: !!result.isError };
 }
 
 export function forgetSession(serverId: string): void {

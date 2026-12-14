@@ -1,4 +1,6 @@
 import { FindBar } from "./components/ThreadMenu";
+import { MeetingCaptureBanner, MeetingsPanel, recoverMeetingCapture } from "./components/MeetingsPanel";
+import { stopMeetingCapture } from "./lib/meetingCapture";
 import { PinnedPageSheet } from "./components/PinnedPages";
 import { resetLook } from "./components/ThemesSection";
 import { applyTheme, findTheme } from "./lib/themes";
@@ -8,11 +10,13 @@ import { answerRecall } from "./state/learning";
 import { startCloudLoop } from "./state/cloud";
 import { WorkerScreen } from "./components/CloudDesktop";
 import { Welcome } from "./components/Welcome";
+import { useAppCursor } from "./lib/cursor";
 import { FirstTaskGuide } from "./components/FirstTaskGuide";
 import { applyAppStatus } from "./state/appConnections";
 import { answerWorkspaceQueries } from "./lib/workspaceData";
 import { lazy, Suspense, useEffect, useState } from "react";
 import { useMediaQuery } from "./hooks";
+import { bootDone, isBooting, whenRevealed } from "./lib/boot";
 import { AgentEditor } from "./components/AgentEditor";
 import { CrewRemoveDialog } from "./components/CrewAgentBits";
 import { AppsPanel } from "./components/AppsPanel";
@@ -89,6 +93,24 @@ export default function App() {
     selectBot(getState().activeBotId);
   }, []);
 
+  // first render after a cold start: the boot mascot hops, the splash fades and
+  // the panes stagger in (src/lib/boot.ts); the classes come off once that has played
+  const [booting, setBooting] = useState(isBooting);
+  useEffect(() => {
+    bootDone();
+    let t: number | undefined;
+    let live = true;
+    void whenRevealed().then(() => {
+      if (live) t = window.setTimeout(() => setBooting(false), 1000);
+    });
+    return () => {
+      live = false;
+      window.clearTimeout(t);
+    };
+  }, []);
+
+  useAppCursor();
+
   useEffect(() => {
     document.documentElement.style.setProperty("--color-accent", accent);
     document.documentElement.classList.toggle("reduce-motion", reduceMotion);
@@ -144,6 +166,9 @@ export default function App() {
     else setPrefs({ onboarded: true });
   }, []);
   useEffect(() => startScheduler(), []);
+  useEffect(() => startExternalEvents(), []);
+  useEffect(() => { void recoverMeetingCapture(); }, []);
+  useEffect(() => window.desktop?.meetings?.onRequestStop(() => { void stopMeetingCapture().finally(() => window.desktop?.close()); }), []);
   // agents teammates shared with this account
   useEffect(() => startShareWatch(), []);
   // a cloud desktop also picks up tasks left waiting while no desktop is awake
@@ -285,10 +310,11 @@ export default function App() {
       {drawsFrameBar && (
         <WindowFrameBar sidebarOpen={ui.sidebarOpen} onToggleSidebar={() => setUi({ sidebarOpen: !ui.sidebarOpen })} />
       )}
+      <MeetingCaptureBanner />
 
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <div
-          className={`hidden h-full overflow-hidden transition-[width] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] lg:flex ${ui.sidebarOpen ? "w-[300px]" : "w-0"}`}
+          className={`hidden h-full overflow-hidden transition-[width] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] lg:flex ${ui.sidebarOpen ? "w-[300px]" : "w-0"} ${booting ? "boot-in" : ""}`}
         >
           {sidebar}
         </div>
@@ -302,11 +328,13 @@ export default function App() {
 
         {ui.sheet === "automations" ? (
           <AutomationsPanel />
+        ) : ui.sheet === "meetings" ? (
+          <MeetingsPanel />
         ) : ui.sheet === "tasks" ? (
           <TasksPage />
         ) : (
           <>
-            <main className="flex min-w-0 flex-1 flex-col bg-canvas">
+            <main className={`flex min-w-0 flex-1 flex-col bg-canvas ${booting ? "boot-stagger" : ""}`}>
               <ChatHeader bot={bot} activeThread={thread} />
               <FirstTaskGuide />
               <div key={thread?.id ?? bot.id} className="flex min-h-0 flex-1 animate-fade-in flex-col">
@@ -365,3 +393,4 @@ export default function App() {
     </div>
   );
 }
+import { startExternalEvents } from "./state/externalEvents";

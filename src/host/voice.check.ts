@@ -49,6 +49,8 @@ async function main() {
     assert.equal(calls.length, count, "invalid requests must not upload audio");
     status = 429;
     await assert.rejects(transcribe(connection("openrouter"), audio, "audio/webm"), /Transcription failed \(429\)/);
+    status = 402;
+    await assert.rejects(transcribe(connection("openrouter"), audio, "audio/webm"), /funded account/);
 
     // Exercise the renderer's real provider selection and IPC handoff without a microphone.
     const handoffs: unknown[][] = [];

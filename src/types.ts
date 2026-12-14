@@ -211,6 +211,8 @@ export interface Message {
   at: number;
   /** true while tokens are still arriving */
   streaming?: boolean;
+  /** teammates' replies passed back to the agent that asked; their hand-off cards already show them, so the chat shows one line */
+  relay?: boolean;
   /** "connectionId::modelId" that wrote this reply */
   model?: string;
   /** tools the agent used while writing this reply */
@@ -239,6 +241,8 @@ export interface QueuedItem {
   fromBotId?: string;
   /** delegation depth the turn runs at (0 = may delegate) */
   depth: number;
+  /** teammates' replies to hand-off cards (see Message.relay) */
+  relay?: boolean;
 }
 
 export interface Thread {
@@ -267,6 +271,7 @@ export interface Thread {
   firstTask?: boolean;
   /** Teaching conversations stay separate from ordinary chat learning. */
   teaching?: "draft" | "test";
+  meeting?: string;
   /** started on the cloud desktop */
   cloud?: boolean;
 }
@@ -371,14 +376,22 @@ export interface Automation {
   /** the goal this routine serves */
   goalId?: string;
   /** what starts a run; omitted means schedule for older saved routines */
-  trigger?: "schedule" | "webhook" | "task-status";
+  trigger?: "schedule" | "webhook" | "task-status" | "external";
   /** destination status for task-status triggers */
   taskStatus?: TaskStatus;
+  externalWatch?: ExternalWatch;
   /** when its agent last learned from a run of it */
   lastLearned?: number;
   /** which device runs it */
   runOn?: RunOn;
 }
+
+export type ExternalWatch = (
+  | { kind: "gmail"; query: string; accountId?: string }
+  | { kind: "calendar"; calendarId: string; query: string; accountId?: string }
+  | { kind: "github"; owner: string; repo: string; event: "all" | "pull-request-opened" | "issue-opened" | "push"; accountId?: string }
+  | { kind: "file"; path: string; deviceId?: string }
+) & { armedAt?: number };
 
 /* ---------------------------------------------------------------- tasks */
 
@@ -386,6 +399,7 @@ export type TaskStatus = "todo" | "in_progress" | "blocked" | "in_review" | "don
 
 /** One piece of owned work: an agent (or you) is accountable for getting it to done. */
 export interface Task {
+  meetingSource?: { meetingId: string; replyId: string; actionIndex: number };
   /** which device works on it */
   runOn?: RunOn;
   id: string;
@@ -562,6 +576,8 @@ export interface Prefs {
   firstTask?: FirstTask | null;
   accent: string;
   reduceMotion: boolean;
+  /** Clowder's own mouse cursor inside the window; false keeps the system's (default on) */
+  cursor?: boolean;
   advanced: boolean;
   displayName: string;
   sidebarColor: string | null;

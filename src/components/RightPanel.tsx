@@ -158,12 +158,12 @@ function ScreenTab({ bot }: { bot: Bot }) {
                 disabled={p.soon || ((p.id === "pc" || p.id === "private") && window.desktop?.platform !== "win32")}
                 onClick={() => updateBot(bot.id, { workplace: p.id })}
                 aria-pressed={active}
-                className={`lift flex min-h-[62px] flex-col items-center justify-center gap-1 rounded-[10px] px-1 py-2 text-center ring-1 transition ${
+                className={`lift flex items-center justify-center gap-1 rounded-[10px] px-1 py-2 text-center ring-1 transition ${p.id === "off" ? "col-span-3 min-h-[36px] flex-row gap-1.5" : "min-h-[62px] flex-col"} ${
                   active ? "bg-accent/12 text-ink ring-accent/60" : p.soon ? "cursor-not-allowed bg-black/10 text-ink-tertiary opacity-50 ring-white/[0.03]" : "bg-black/20 text-ink-secondary ring-white/[0.05] hover:bg-white/[0.04] hover:text-ink"
                 }`}
               >
                 <Icon size={15} strokeWidth={1.8} className={active ? "text-accent" : ""} />
-                <span className="text-[11.5px] font-medium leading-4">{p.label}</span>
+                <span className="text-[11.5px] font-medium leading-4">{p.id === "off" ? "Off · chat only" : p.label}</span>
                 {p.sub && <span className="text-[9.5px] leading-3 text-ink-tertiary">{p.sub}</span>}
               </button>
             );
@@ -193,12 +193,12 @@ function ScreenTab({ bot }: { bot: Bot }) {
       <section className="rounded-[14px] bg-surface p-3.5">
         <div className="flex items-center gap-2">
           <Timer size={15} strokeWidth={1.9} className="text-ink-secondary" />
-          <h3 className="text-[14px] font-medium text-ink">Routines</h3>
+          <h3 className="text-[14px] font-medium text-ink">Automations</h3>
           <span className="ml-auto text-[11.5px] text-ink-tertiary">{automations.filter((a) => a.enabled).length} on</span>
         </div>
         <p className="mt-1 text-[12px] leading-5 text-ink-secondary">Recurring tasks agents run on a schedule.</p>
         <button type="button" onClick={() => openSheet("automations")} className="mt-2.5 h-8 w-full rounded-[8px] bg-white/[0.05] text-[12.5px] text-ink transition hover:bg-white/[0.09]">
-          Manage routines
+          Manage automations
         </button>
       </section>
     </div>

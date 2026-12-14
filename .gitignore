@@ -8,6 +8,7 @@ out/
 .DS_Store
 .env
 .env.*
+!.env.example
 # built from src/host by scripts/build-host.mjs
 electron/host.cjs
 tsconfig.tsbuildinfo
@@ -15,3 +16,7 @@ tsconfig.tsbuildinfo
 /node
 /npm
 /tombot@*
+
+# Paddle live API key and webhook secret (local only)
+.paddle-live-key
+.paddle-live-webhook-secret

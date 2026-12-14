@@ -26,7 +26,7 @@ export function sttModel(kind: string): string | null {
   return null;
 }
 
-export async function transcribe(connection: ProviderConnection, audioBase64: string, mime: string, language?: string): Promise<string> {
+export async function transcribe(connection: ProviderConnection, audioBase64: string, mime: string, language?: string, signal?: AbortSignal): Promise<string> {
   if (!deps) throw new Error("Voice isn't ready.");
   const model = sttModel(connection?.kind);
   if (!model || !connection.hasKey) throw new Error("Speech to text needs a connected OpenRouter, OpenAI or Groq account (Settings → AI).");
@@ -46,8 +46,13 @@ export async function transcribe(connection: ProviderConnection, audioBase64: st
     body: form,
     // a request carrying a key never follows a redirect
     redirect: "error",
+    signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(90_000)]) : undefined,
   });
-  if (!res.ok) throw new Error(`Transcription failed (${res.status}).`);
+  if (!res.ok) {
+    if (res.status === 402) throw new Error(`${connection.kind === "openrouter" ? "OpenRouter requires a funded account for audio requests, including free transcription models." : "The transcription provider requires account credit for audio."} Check the provider's credits or choose another speech provider.`);
+    if (res.status === 401 || res.status === 403) throw new Error("The speech provider rejected access. Check its API key and audio permissions in AI providers.");
+    throw new Error(`Transcription failed (${res.status}).`);
+  }
   const json = (await res.json()) as { text?: string };
   return String(json.text ?? "").trim();
 }

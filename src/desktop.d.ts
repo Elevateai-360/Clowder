@@ -20,6 +20,7 @@ import type { TailnetPeer, TailscaleStatus } from "./host/tailscale";
 import type { CrewAgentPoll, McpServer, ModelEntry, ProviderConnection } from "./types";
 import type { ChatGPTStatus } from "./host/chatgpt";
 import type { AppsStatus } from "./host/composio";
+import type { ExternalBatch, ExternalWatchStatus } from "./lib/externalEvents";
 import type { ServiceKey as ServiceKeyInfo } from "./host/serviceKeys";
 
 export {};
@@ -195,6 +196,38 @@ declare global {
       platform: "darwin" | "win32" | "linux" | "browser";
       /** this copy is a cloud desktop (headless worker) */
       worker?: boolean;
+      meetings?: {
+        localSpeechStatus(): Promise<import("./lib/localSpeech").LocalSpeechStatus>;
+        setupLocalSpeech(): Promise<import("./lib/localSpeech").LocalSpeechStatus>;
+        cancelLocalSpeechSetup(): Promise<void>;
+        list(): Promise<import("./lib/meetings").Meeting[]>;
+        get(id: string): Promise<import("./lib/meetings").Meeting>;
+        create(title: string, url: string): Promise<import("./lib/meetings").Meeting>;
+        recover(except?: string): Promise<void>;
+        armCapture(computerAudio: boolean): Promise<void>;
+        captureDone(): Promise<void>;
+        onRequestStop(fn: () => void): () => void;
+        begin(id: string): Promise<import("./lib/meetings").Meeting>;
+        append(id: string, index: number, start: number, end: number, audio: string, mime: string): Promise<import("./lib/meetings").Meeting>;
+        finish(id: string, interrupted?: boolean): Promise<import("./lib/meetings").Meeting>;
+        setTranscript(id: string, text: string): Promise<import("./lib/meetings").Meeting>;
+        transcribe(id: string, connectionId: string, language?: string): Promise<import("./lib/meetings").Meeting>;
+        cancelTranscription(id: string): Promise<void>;
+        summaryRun(id: string, revision: number, threadId: string): Promise<import("./lib/meetings").Meeting>;
+        saveSummary(id: string, revision: number, threadId: string, replyId: string, value?: import("./lib/meetings").MeetingSummary, error?: string): Promise<import("./lib/meetings").Meeting>;
+        remove(id: string): Promise<void>;
+        open(url: string): Promise<void>;
+        onChanged(fn: () => void): () => void;
+      };
+      events?: {
+        test(watch: import("./types").ExternalWatch): Promise<{ ok: boolean; message: string }>;
+        check(id: string, sig: string): Promise<ExternalWatchStatus>;
+        begin(id: string, sig: string, batch: string, ids: string[]): Promise<ExternalBatch | null>;
+        link(id: string, sig: string, batch: string, thread: string): Promise<void>;
+        complete(id: string, sig: string, batch: string, error?: string): Promise<void>;
+        resume(id: string, sig: string): Promise<void>;
+        reset(id: string): Promise<void>;
+      };
       device?: {
         self: () => Promise<DeviceSelf>;
         list: () => Promise<DeviceRow[]>;

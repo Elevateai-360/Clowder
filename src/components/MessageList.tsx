@@ -120,7 +120,9 @@ export function MessageList({ thread, bot }: { thread?: Thread; bot: Bot }) {
           {messages.map((message, i) => {
             const prev = messages[i - 1];
             const showStamp = !prev || message.at - prev.at > GAP_MS;
-            const tight = prev && prev.author === message.author && !showStamp;
+            // a teammate's message under the owner's (or vice versa) needs its own author line
+            const speaker = (m: Message) => (m.author === "bot" ? (m.botId ?? thread!.botId) : m.author);
+            const tight = prev && speaker(prev) === speaker(message) && !showStamp;
             return (
               <div key={message.id} className={`contents`}>
                 {showStamp && <p className="pb-1 pt-2 text-center text-[11.5px] text-ink-tertiary">{stamp(message.at)}</p>}
@@ -202,6 +204,34 @@ function BranchChips({ threads, label }: { threads: Thread[]; label?: string }) 
   );
 }
 
+/** One quiet line for replies passed back to the asking agent; the full text is a click away. */
+function RelayNote({ text, to }: { text: string; to: string }) {
+  const [open, setOpen] = useState(false);
+  const names = [...new Set([...text.matchAll(/\*\*(.+?)\*\* (?:replied|couldn't answer)/g)].map((m) => m[1]!))];
+  const who = !names.length ? "Replies" : names.length === 1 ? `${names[0]}'s reply` : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}'s replies`;
+  return (
+    <div className="animate-msg-in pl-[30px]">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        aria-expanded={open}
+        className="flex items-center gap-1.5 rounded-md py-0.5 text-[12px] text-ink-tertiary transition-colors hover:text-ink-secondary"
+      >
+        <CornerDownRight size={12} />
+        <span>{who} went back to {to}</span>
+        <span className="text-ink-tertiary/70">· {open ? "Hide" : "Show"}</span>
+      </button>
+      <div className="collapsible" data-open={open}>
+        <div>
+          <div className="mt-1.5 border-l border-white/[0.08] pl-3 text-[13.5px] text-ink-secondary">
+            <Markdown text={text} className="md-compact" />
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function Row({ message, thread, bot, grouped }: { message: Message; thread: Thread; bot: Bot; grouped: boolean }) {
   const answers = useApp((s) => s.answers);
   const dismissed = useApp((s) => s.dismissed);
@@ -240,6 +270,11 @@ function Row({ message, thread, bot, grouped }: { message: Message; thread: Thre
         <span className="whitespace-pre-wrap">{body.text}</span>
       </p>
     );
+  }
+
+  // teammates' replies handed back to this agent: the hand-off cards above already hold them
+  if (message.author === "bot" && body.kind === "text" && (message.relay || body.text.startsWith("Replies to your question"))) {
+    return <RelayNote text={body.text} to={bot.name} />;
   }
 
   const mine = message.author === "user";

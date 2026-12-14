@@ -1,4 +1,6 @@
 import { useEffect, useState } from "react";
+import { externalSignature, parseExternalWatch } from "../lib/externalEvents";
+import { useExternalStatus } from "../state/externalEvents";
 import { AlertTriangle, ArrowLeft, ArrowUpRight, CalendarDays, List, Loader2, Play, Plus, Timer, Zap } from "lucide-react";
 import { dateInput, formatAgo, formatWhen, joinDateTime, parseAutomation } from "../lib/schedule";
 import { describeTrigger, isScheduled, isTaskStatus, nextAutomationRun } from "../lib/taskTriggers";
@@ -128,6 +130,7 @@ function Row({ automation: a, index, onEdit }: { automation: Automation; index: 
   const bot = useApp((s) => s.bots.find((b) => b.id === a.botId));
   const live = useApp((s) => !!(a.lastThreadId && s.running[a.lastThreadId]));
   const hasLog = useApp((s) => !!(a.lastThreadId && s.threads[a.lastThreadId]));
+  const watch = useExternalStatus(a.id);
 
   const failed = a.lastOutcome && !a.lastOutcome.ok;
   const dot = live ? "bg-accent animate-pulse" : !a.enabled ? "bg-white/25" : failed ? "bg-[#f5a524]" : "bg-[#3ecf8e]";
@@ -135,6 +138,8 @@ function Row({ automation: a, index, onEdit }: { automation: Automation; index: 
     a.enabled ? "On" : "Off",
     live
       ? "running now"
+      : a.enabled && a.trigger === "external" && watch
+        ? watch.error ?? (watch.phase === "watching" ? `watching${watch.lastCheck ? ` · checked ${formatAgo(watch.lastCheck)}` : ""}` : watch.phase)
       : a.lastRun
         ? `checked ${formatAgo(a.lastRun)}${a.lastOutcome ? `, ${a.lastOutcome.summary}` : ""}`
         : "hasn't run yet",
@@ -163,9 +168,13 @@ function Row({ automation: a, index, onEdit }: { automation: Automation; index: 
             {describeTrigger(a)}, {bot?.name ?? "a missing bot"} — {a.prompt}
           </span>
           <span className="mt-0.5 block truncate text-[11.5px] text-ink-tertiary">{status.join(" · ")}</span>
+          {a.enabled && watch?.error && <span role="status" className="mt-1 block whitespace-normal text-[11.5px] text-danger">{watch.error}</span>}
         </span>
       </button>
       <div className="flex items-center gap-1">
+        {a.enabled && watch?.phase === "attention" && <button type="button" title="Keep watching without repeating the interrupted run" className="rounded-[8px] px-2 py-1 text-[12px] text-ink-secondary hover:bg-white/[0.06]" onClick={async () => {
+          try { await window.desktop?.events?.resume(a.id, externalSignature(a)); } catch (e) { toast(e instanceof Error ? e.message : "Couldn't resume."); }
+        }}>Resume new events</button>}
         {hasLog && (
           <button
             type="button"
@@ -197,6 +206,9 @@ function Row({ automation: a, index, onEdit }: { automation: Automation; index: 
           label={`${a.name} on`}
           checked={a.enabled}
           onChange={(next) => {
+            if (next && a.trigger === "external") {
+              try { parseExternalWatch(a.externalWatch, true); } catch (e) { toast(e instanceof Error ? e.message : "Edit this watch first."); return; }
+            }
             if (next && a.trigger === "task-status" && !isTaskStatus(a.taskStatus)) {
               toast("Edit this automation to choose a task status first");
               return;
@@ -206,7 +218,7 @@ function Row({ automation: a, index, onEdit }: { automation: Automation; index: 
               toast("That one-off time has passed — edit it to pick a new time");
               return;
             }
-            setState((s) => ({ automations: s.automations.map((x) => (x.id === a.id ? { ...x, enabled: next, nextRun: next ? nextRun : x.nextRun } : x)) }));
+            setState((s) => ({ automations: s.automations.map((x) => (x.id === a.id ? { ...x, enabled: next, externalWatch: x.trigger === "external" && next && x.externalWatch ? { ...x.externalWatch, armedAt: Date.now() } : x.externalWatch, nextRun: next ? nextRun : x.nextRun } : x)) }));
             syncKeepAwake();
           }}
         />

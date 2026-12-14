@@ -4,6 +4,7 @@ import {
   BookOpen,
   Brain,
   CircleCheck,
+  ChevronDown,
   CircleX,
   Cpu,
   Globe,
@@ -56,6 +57,9 @@ const card = "rounded-[12px] bg-white/[0.03] p-3 ring-1 ring-white/[0.06]";
 const label = "mb-2 flex items-center gap-1.5 text-[10.5px] font-medium uppercase tracking-[0.08em] text-ink-tertiary";
 const chip = "inline-flex items-center gap-1 rounded-full bg-white/[0.06] px-2 py-0.5 text-[11px] text-ink-secondary";
 const btn = "h-7 rounded-[7px] px-2.5 text-[11.5px] text-ink ring-1 ring-white/[0.1] transition hover:bg-white/[0.06]";
+const primaryBtn = "h-7 rounded-[7px] bg-accent px-2.5 text-[11.5px] font-medium text-accent-ink transition hover:brightness-110";
+/** a section of the agent panel (one card, divided) */
+const section = "p-3.5";
 
 const BUSY = new Set(["working", "thinking", "review", "queued"]);
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
@@ -72,6 +76,7 @@ export function TeamMap() {
   const chief = visible.find((b) => b.chief);
   const [selected, setSelected] = useState<string | null>(chief?.id ?? visible[0]?.id ?? null);
   const [pair, setPair] = useState<{ from: string; to: string } | null>(null);
+  const [explain, setExplain] = useState(false);
 
   const since = RANGES.find((r) => r.id === range)!.since();
 
@@ -122,17 +127,28 @@ export function TeamMap() {
       width="max-w-[1160px]"
     >
       <div className="space-y-4 p-4">
-        <HowItWorks chief={chief} />
-
-        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-          <Stat icon={<Network size={13} />} value={visible.length} label="agents on the team" />
-          <Stat icon={<Loader2 size={13} className={busyCount ? "animate-spin" : ""} />} value={busyCount} label="working right now" />
-          <Stat icon={<MessagesSquare size={13} />} value={handoffs.length} label={`hand-offs · ${rangeLabel}`} />
-          <Stat
-            icon={<CircleCheck size={13} />}
-            value={handoffs.length ? `${Math.round((answered / handoffs.length) * 100)}%` : "–"}
-            label={live ? `answered · ${live} in progress` : "answered"}
-          />
+        {/* one compact strip: the numbers, and the how-it-works explainer folded away */}
+        <div className={`${card} animate-rise-in !p-0`}>
+          <div className="flex flex-wrap items-stretch">
+            <Stat icon={<Network size={13} />} value={visible.length} label="agents" />
+            <Stat icon={<Loader2 size={13} className={busyCount ? "animate-spin" : ""} />} value={busyCount} label="working now" live={busyCount > 0} />
+            <Stat icon={<MessagesSquare size={13} />} value={handoffs.length} label={`hand-offs · ${rangeLabel}`} />
+            <Stat
+              icon={<CircleCheck size={13} />}
+              value={handoffs.length ? `${Math.round((answered / handoffs.length) * 100)}%` : "–"}
+              label={live ? `answered · ${live} in progress` : "answered"}
+            />
+            <button
+              type="button"
+              aria-expanded={explain}
+              onClick={() => setExplain((v) => !v)}
+              className="ml-auto flex items-center gap-1.5 px-4 py-3 text-[12px] text-ink-secondary transition hover:text-ink"
+            >
+              <Lightbulb size={13} /> How the team works
+              <ChevronDown size={13} className={`transition-transform duration-200 ${explain ? "rotate-180" : ""}`} />
+            </button>
+          </div>
+          {explain && <HowItWorks chief={chief} />}
         </div>
 
         <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_340px]">
@@ -205,12 +221,13 @@ function HowItWorks({ chief }: { chief?: Bot }) {
     { icon: <Sparkles size={13} />, title: "Team learns", text: "Every agent sees what the others are up to. Shared lessons and playbooks reach everyone." },
   ];
   return (
-    <ol className="grid gap-2 sm:grid-cols-5">
+    <ol className="grid gap-x-4 gap-y-3 border-t border-white/[0.06] px-4 py-3.5 sm:grid-cols-5">
       {steps.map((s, i) => (
-        <li key={s.title} className={`${card} animate-tile-in`} style={{ animationDelay: `${i * 40}ms` }}>
-          <span className="mb-1.5 flex items-center gap-2 text-[12.5px] font-medium text-ink">
-            <span className="grid size-6 shrink-0 place-items-center rounded-full bg-accent/15 text-accent">{s.icon}</span>
+        <li key={s.title} className="relative animate-rise-in" style={{ animationDelay: `${i * 40}ms` }}>
+          <span className="mb-1 flex items-center gap-2 text-[12.5px] font-medium text-ink">
+            <span className="grid size-5 shrink-0 place-items-center rounded-full bg-accent/15 text-[10.5px] font-semibold text-accent">{i + 1}</span>
             {s.title}
+            {i < steps.length - 1 && <ArrowRight size={12} aria-hidden className="ml-auto hidden text-ink-tertiary/60 sm:block" />}
           </span>
           <span className="block text-[11.5px] leading-4 text-ink-tertiary">{s.text}</span>
         </li>
@@ -219,14 +236,14 @@ function HowItWorks({ chief }: { chief?: Bot }) {
   );
 }
 
-function Stat({ icon, value, label: text }: { icon: React.ReactNode; value: React.ReactNode; label: string }) {
+function Stat({ icon, value, label: text, live }: { icon: React.ReactNode; value: React.ReactNode; label: string; live?: boolean }) {
   return (
-    <div className={`${card} py-2.5`}>
-      <p className="flex items-center gap-1.5 text-[18px] font-medium tabular-nums text-ink">
-        <span className="text-ink-tertiary">{icon}</span>
-        {value}
-      </p>
-      <p className="text-[11px] text-ink-tertiary">{text}</p>
+    <div className="flex min-w-[120px] items-center gap-2.5 border-r border-white/[0.06] px-4 py-3 last-of-type:border-r-0">
+      <span className={live ? "text-emerald-400" : "text-ink-tertiary"}>{icon}</span>
+      <span className="min-w-0">
+        <span className="block text-[16px] font-semibold leading-5 tabular-nums text-ink">{value}</span>
+        <span className="block truncate text-[11px] text-ink-tertiary">{text}</span>
+      </span>
     </div>
   );
 }
@@ -563,12 +580,12 @@ function Inspector({ bot, handoffs, bots, onSelect }: { bot: Bot; handoffs: Hand
   const sharedByMe = learned ? learned.lessons.filter((l) => l.shared).length + learned.playbooks.filter((p) => p.shared).length : 0;
 
   return (
-    <aside className="space-y-3 lg:sticky lg:top-0 lg:self-start" aria-label={`${bot.name} details`}>
-      <div className={card}>
+    <aside className={`${card} animate-rise-in divide-y divide-white/[0.06] !p-0 lg:sticky lg:top-0 lg:max-h-[calc(100vh-180px)] lg:self-start lg:overflow-y-auto`} aria-label={`${bot.name} details`}>
+      <div className={section}>
         <div className="flex items-center gap-3">
-          <CatAvatar bot={bot} size={44} state={avatar} />
+          <CatAvatar bot={bot} size={48} state={avatar} />
           <div className="min-w-0 flex-1">
-            <p className="flex flex-wrap items-center gap-2 text-[14px] font-medium text-ink">
+            <p className="flex flex-wrap items-center gap-2 text-[15px] font-semibold text-ink">
               {bot.name}
               {bot.chief && !/chief of staff/i.test(bot.role) && <span className={`${chip} text-accent`}>Chief of Staff</span>}
             </p>
@@ -582,7 +599,7 @@ function Inspector({ bot, handoffs, bots, onSelect }: { bot: Bot; handoffs: Hand
         <div className="mt-3 flex gap-1.5">
           <button
             type="button"
-            className={btn}
+            className={primaryBtn}
             onClick={() => {
               selectBot(bot.id);
               closeSheet();
@@ -599,7 +616,7 @@ function Inspector({ bot, handoffs, bots, onSelect }: { bot: Bot; handoffs: Hand
         </div>
       </div>
 
-      <div className={card}>
+      <div className={section}>
         <p className={label}>
           <Cpu size={12} /> Brain
         </p>
@@ -614,7 +631,7 @@ function Inspector({ bot, handoffs, bots, onSelect }: { bot: Bot; handoffs: Hand
         <Row k="Workload" v={`${plural(openTasks, "open task")} · ${plural(routines, "routine")}`} />
       </div>
 
-      <div className={card}>
+      <div className={section}>
         <p className={label}>
           <Wrench size={12} /> Skills & tools
         </p>
@@ -636,7 +653,7 @@ function Inspector({ bot, handoffs, bots, onSelect }: { bot: Bot; handoffs: Hand
         </div>
       </div>
 
-      <div className={card}>
+      <div className={section}>
         <p className={label}>
           <Brain size={12} /> Memory & learning
         </p>
@@ -646,7 +663,7 @@ function Inspector({ bot, handoffs, bots, onSelect }: { bot: Bot; handoffs: Hand
           <p className="text-[11.5px] text-ink-tertiary">Keeps notes between conversations. The details need the desktop app.</p>
         ) : memory ? (
           <>
-            <Row k="Notes" v={`${memory.lines} lines (reads the first ${memory.loadLines})`} bar={Math.min(1, memory.lines / Math.max(memory.loadLines, 1))} />
+            <Row k="Notes" v={`${memory.lines} lines (reads the first ${memory.loadLines})`} bar={Math.min(1, memory.lines / Math.max(memory.loadLines, 1))} neutral />
             {memory.topics.length > 0 && (
               <div className="my-1.5 flex flex-wrap gap-1">
                 {memory.topics.slice(0, 10).map((t) => (
@@ -675,7 +692,7 @@ function Inspector({ bot, handoffs, bots, onSelect }: { bot: Bot; handoffs: Hand
         )}
       </div>
 
-      <div className={card}>
+      <div className={section}>
         <p className={label}>
           <Network size={12} /> Works with
         </p>
@@ -704,7 +721,7 @@ function Inspector({ bot, handoffs, bots, onSelect }: { bot: Bot; handoffs: Hand
       </div>
 
       {recent.length > 0 && (
-        <div className={card}>
+        <div className={section}>
           <p className={label}>
             <MessagesSquare size={12} /> Recent work
           </p>
@@ -736,7 +753,7 @@ function Inspector({ bot, handoffs, bots, onSelect }: { bot: Bot; handoffs: Hand
   );
 }
 
-function Row({ k, v, bar }: { k: string; v: string; bar?: number }) {
+function Row({ k, v, bar, neutral }: { k: string; v: string; bar?: number; neutral?: boolean }) {
   return (
     <div className="py-1">
       <div className="flex items-baseline justify-between gap-3 text-[12px]">
@@ -745,7 +762,7 @@ function Row({ k, v, bar }: { k: string; v: string; bar?: number }) {
       </div>
       {bar !== undefined && (
         <div className="mt-1 h-1 overflow-hidden rounded-full bg-white/[0.06]">
-          <div className={`h-full rounded-full ${bar > 0.9 ? "bg-danger" : bar > 0.7 ? "bg-amber-400" : "bg-accent"}`} style={{ width: `${bar * 100}%` }} />
+          <div className={`h-full rounded-full ${neutral ? "bg-white/35" : bar > 0.9 ? "bg-danger" : bar > 0.7 ? "bg-amber-400" : "bg-accent"}`} style={{ width: `${bar * 100}%` }} />
         </div>
       )}
     </div>

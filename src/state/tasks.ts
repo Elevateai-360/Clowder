@@ -37,6 +37,7 @@ export function isTaskWorking(id: string): boolean {
 /* ------------------------------------------------------------- create */
 
 export interface TaskInput {
+  meetingSource?: Task["meetingSource"];
   title: string;
   description?: string;
   ownerId: string;
@@ -51,6 +52,7 @@ export function createTask(input: TaskInput, opts: { start?: boolean; by?: strin
   const now = Date.now();
   const by = opts.by ?? "user";
   const t: Task = {
+    meetingSource: input.meetingSource,
     id: uid("task"),
     key: nextKey(getState().tasks),
     title: input.title.trim(),

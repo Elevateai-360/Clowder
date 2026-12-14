@@ -3,7 +3,7 @@
 //
 // Secrets: PADDLE_WEBHOOK_SECRET, PADDLE_API_KEY, PADDLE_ENV, PADDLE_PRICE_*, OPENROUTER_PROVISIONING_KEY,
 // optional CREDITS_MARKUP. Paddle can't send a Supabase JWT, so the gateway's JWT check is off
-// (config.toml); the signature is the check.
+// (config.toml); the signature is the check, behind an allowlist of Paddle's webhook IPs (ips.ts).
 
 import { createClient } from "jsr:@supabase/supabase-js@2";
 import { handleWebhook } from "./logic.ts";
@@ -11,6 +11,7 @@ import { paddleClient, paddleConfig } from "../_shared/paddle.ts";
 import { openrouterClient } from "../_shared/openrouter.ts";
 import { serviceKey } from "../_shared/supabase.ts";
 import { applyDb } from "../_shared/apply_db.ts";
+import { clientIp, ipAllowed, paddleIps } from "./ips.ts";
 
 function json(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
@@ -28,6 +29,18 @@ Deno.serve(async (req) => {
   const cfg = paddleConfig(env);
   const secret = (env("PADDLE_WEBHOOK_SECRET") ?? "").trim();
   if (!cfg || !secret) return json(503, { error: "Payments aren't set up yet." });
+
+  // Only Paddle's own addresses (fetched live from its /ips endpoint) may call this.
+  let paddleCidrs: string[];
+  try {
+    paddleCidrs = await paddleIps(cfg.apiBase, fetch, Date.now());
+  } catch (e) {
+    console.error("paddle-webhook: ip list", String(e));
+    return json(503, { error: "Try again in a moment." }); // Paddle retries
+  }
+  if (!ipAllowed(clientIp(req.headers.get("x-forwarded-for")), paddleCidrs)) {
+    return json(403, { error: "Forbidden." });
+  }
 
   const url = env("SUPABASE_URL");
   const key = serviceKey();

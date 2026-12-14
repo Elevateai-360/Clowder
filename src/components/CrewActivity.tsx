@@ -4,6 +4,7 @@ import type { CrewEvent, CrewMember } from "../lib/crew";
 import { describeEvent } from "../lib/crewActivity";
 import { ago } from "./ThreadTree";
 
+import { Select } from "./Select";
 const PAGE = 50;
 // Electron wraps a main-process error as "Error invoking remote method '…': Error: …".
 const cleanError = (e: unknown) =>
@@ -120,7 +121,7 @@ export function CrewActivity({ members, onBack }: { members: CrewMember[]; onBac
             Crew activity
           </h3>
         </div>
-        <select
+        <Select
           value={member}
           onChange={(e) => setMember(e.target.value)}
           aria-label="Filter by crewmate"
@@ -132,7 +133,7 @@ export function CrewActivity({ members, onBack }: { members: CrewMember[]; onBac
               {who(m)}
             </option>
           ))}
-        </select>
+        </Select>
       </div>
 
       {error && events.length === 0 ? (

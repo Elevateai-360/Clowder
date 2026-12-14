@@ -13,6 +13,7 @@ import {
 import { toast } from "../state/actions";
 import { useApp } from "../state/store";
 
+import { Select } from "./Select";
 const clean = (e: unknown) =>
   (e instanceof Error ? e.message : String(e)).replace(/^Error invoking remote method '[^']+': (Error: )?/, "");
 
@@ -279,7 +280,7 @@ export function PermissionsSection() {
         <label htmlFor="perm-agent" className="text-[12.5px] text-ink-secondary">
           Rules for
         </label>
-        <select
+        <Select
           id="perm-agent"
           value={agent}
           onChange={(e) => setAgent(e.target.value)}
@@ -291,7 +292,7 @@ export function PermissionsSection() {
               {b.name}
             </option>
           ))}
-        </select>
+        </Select>
         {agent !== "*" && <span className="text-[11.5px] text-ink-tertiary">overrides the "every agent" rules</span>}
       </div>
       <div className="mb-5 divide-y divide-white/[0.05] overflow-hidden rounded-[12px] bg-card ring-1 ring-white/[0.05]">

@@ -1,4 +1,4 @@
-const { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, powerMonitor, powerSaveBlocker, safeStorage, shell, Tray } = require("electron");
+const { app, BrowserWindow, clipboard, desktopCapturer, dialog, ipcMain, Menu, nativeImage, powerMonitor, powerSaveBlocker, safeStorage, shell, Tray } = require("electron");
 const fs = require("node:fs");
 const path = require("node:path");
 const { assertProfileWritable } = require("./profile-storage.cjs");
@@ -99,6 +99,7 @@ function chromeOptions() {
 }
 
 let mainWindow = null;
+const meetingCapture = require("./meeting-capture.cjs").installMeetingCapture({ ipcMain, desktopCapturer, powerSaveBlocker, getWindow: () => mainWindow });
 
 /* --------------------------------------------------------- always-on home */
 // This computer as the 24/7 home: opens at sign-in (hidden), stays awake while
@@ -240,6 +241,11 @@ async function createWindow() {
   });
   // always-on: closing the window keeps Clowder and its agents running in the tray
   win.on("close", (event) => {
+    if (meetingCapture.active(win.webContents)) {
+      event.preventDefault();
+      win.webContents.send("meetings:request-stop");
+      return;
+    }
     if (alwaysOn && !quitting) {
       event.preventDefault();
       win.hide();
@@ -296,11 +302,12 @@ async function createWindow() {
   const fromApp = (url) => !!url && (url.startsWith(DEV_URL) || url.startsWith("file://"));
   const ALLOWED_PERMISSIONS = new Set(["media", "clipboard-sanitized-write"]);
   win.webContents.session.setPermissionRequestHandler((_wc, permission, callback, details) => {
-    callback(fromApp(details && details.requestingUrl) && ALLOWED_PERMISSIONS.has(permission));
+    callback(fromApp(details && details.requestingUrl) && (ALLOWED_PERMISSIONS.has(permission) || permission === "display-capture" && meetingCapture.allowed(_wc)));
   });
   win.webContents.session.setPermissionCheckHandler((_wc, permission, requestingOrigin) =>
-    fromApp(requestingOrigin) && ALLOWED_PERMISSIONS.has(permission),
+    fromApp(requestingOrigin) && (ALLOWED_PERMISSIONS.has(permission) || permission === "display-capture" && meetingCapture.allowed(_wc)),
   );
+  meetingCapture.attach(win);
   win.webContents.on("will-navigate", (event, url) => {
     const ok = url.startsWith(DEV_URL) || url.startsWith("file://") || url.startsWith("data:");
     if (!ok) event.preventDefault();

@@ -1,15 +1,17 @@
 import type { Automation, Task, TaskStatus } from "../types";
 import { STATUS_LABEL } from "./tasks";
 import { describeSchedule, nextRunAfter } from "./schedule";
+import { describeExternal } from "./externalEvents";
 
 export const isScheduled = (a: Pick<Automation, "trigger">): boolean => !a.trigger || a.trigger === "schedule";
 export const isTaskStatus = (value: unknown): value is TaskStatus => typeof value === "string" && Object.hasOwn(STATUS_LABEL, value);
 
 /** Older synced clients don't recognize task-status; keep it out of their due-run queue too. */
 export const nextAutomationRun = (a: Pick<Automation, "trigger" | "schedule">, after: number): number =>
-  a.trigger === "task-status" ? Number.MAX_SAFE_INTEGER : nextRunAfter(a.schedule, after);
+  a.trigger === "task-status" || a.trigger === "external" ? Number.MAX_SAFE_INTEGER : nextRunAfter(a.schedule, after);
 
 export function describeTrigger(a: Automation): string {
+  if (a.trigger === "external") return describeExternal(a.externalWatch);
   if (a.trigger === "task-status") return isTaskStatus(a.taskStatus) ? `When a task moves to ${STATUS_LABEL[a.taskStatus]}` : "Choose a task status";
   return a.trigger === "webhook" ? "When another app calls its webhook" : describeSchedule(a.schedule);
 }

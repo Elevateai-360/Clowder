@@ -7,6 +7,7 @@ import { useApp } from "../state/store";
 import type { Bot, ProfileChange } from "../types";
 import { Switch } from "./Sheet";
 
+import { Select } from "./Select";
 /* ------------------------------------------------------- backup models */
 
 /** Models tried in order when the agent's own model is at its limit or down. */
@@ -37,7 +38,7 @@ export function BackupModels({ value, onChange, options, primary }: { value: str
         </div>
       ))}
       {free.length > 0 && (
-        <select
+        <Select
           value=""
           onChange={(e) => e.target.value && onChange([...value, e.target.value])}
           aria-label="Add a backup model"
@@ -49,7 +50,7 @@ export function BackupModels({ value, onChange, options, primary }: { value: str
               {o.label}
             </option>
           ))}
-        </select>
+        </Select>
       )}
     </div>
   );

@@ -4,6 +4,7 @@ import type { OrgoComputer, OrgoSize, OrgoStatus } from "../desktop";
 import { openSheet, toast } from "../state/actions";
 import { useApp } from "../state/store";
 
+import { Select } from "./Select";
 /* ------------------------------------------------------------ shared status */
 
 let status: OrgoStatus | null = null;
@@ -213,7 +214,7 @@ export function OrgoComputers() {
         <span className="text-[12.5px] font-medium text-ink">Orgo</span>
         <span className="text-[11.5px] text-ink-tertiary">{orgo.plan ? `${orgo.plan[0]!.toUpperCase()}${orgo.plan.slice(1)} plan` : "Connected"}</span>
         {orgo.workspaces.length > 1 && (
-          <select
+          <Select
             value={orgo.workspaceId ?? ""}
             onChange={(e) => run("workspace", () => api.setWorkspace(e.target.value))}
             aria-label="Orgo workspace"
@@ -224,7 +225,7 @@ export function OrgoComputers() {
                 {w.name}
               </option>
             ))}
-          </select>
+          </Select>
         )}
         <button type="button" className="ml-auto text-[11.5px] text-ink-tertiary hover:text-ink" onClick={() => void refreshOrgo()}>
           Refresh
@@ -305,13 +306,13 @@ export function OrgoComputers() {
                 maxLength={80}
                 className="h-8 min-w-0 flex-1 rounded-[8px] bg-field px-2.5 text-[12px] text-ink outline-none ring-1 ring-white/[0.08] focus:ring-white/25"
               />
-              <select value={size} onChange={(e) => setSize(e.target.value as OrgoSize)} aria-label="Size" className="h-8 rounded-[8px] bg-field px-2 text-[12px] text-ink ring-1 ring-white/[0.08]">
+              <Select value={size} onChange={(e) => setSize(e.target.value as OrgoSize)} aria-label="Size" className="h-8 rounded-[8px] bg-field px-2 text-[12px] text-ink ring-1 ring-white/[0.08]">
                 {SIZES.map((s) => (
                   <option key={s.id} value={s.id}>
                     {s.label}
                   </option>
                 ))}
-              </select>
+              </Select>
             </div>
             <div className="flex gap-1.5">
               <button
@@ -366,7 +367,7 @@ export function CloudComputerPicker({ value, onChange }: { value?: string; onCha
   return (
     <label className="flex items-center gap-2 text-[12px] text-ink-secondary">
       Computer
-      <select value={value ?? ""} onChange={(e) => onChange(e.target.value)} className="h-7 min-w-0 flex-1 rounded-[7px] bg-field px-2 text-[12px] text-ink ring-1 ring-white/[0.08]">
+      <Select value={value ?? ""} onChange={(e) => onChange(e.target.value)} className="h-7 min-w-0 flex-1 rounded-[7px] bg-field px-2 text-[12px] text-ink ring-1 ring-white/[0.08]">
         <option value="" disabled>
           Pick a computer
         </option>
@@ -375,7 +376,7 @@ export function CloudComputerPicker({ value, onChange }: { value?: string; onCha
             {c.name} ({statusLabel(c.status).text.replace("…", "")})
           </option>
         ))}
-      </select>
+      </Select>
     </label>
   );
 }

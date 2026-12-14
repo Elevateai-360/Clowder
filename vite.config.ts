@@ -3,6 +3,7 @@ import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { extname, join, relative } from "node:path";
+import { buildCatSvg, stateById } from "./cat-studio/cat-icons.js";
 
 const pkg = JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf8")) as { version: string };
 
@@ -37,6 +38,18 @@ function contentSecurityPolicy(): Plugin {
     transformIndexHtml: () => [
       { tag: "meta", attrs: { "http-equiv": "Content-Security-Policy", content: CSP }, injectTo: "head-prepend" },
     ],
+  };
+}
+
+/**
+ * The boot splash's first frame: the mascot asleep, inlined into index.html
+ * so it paints before any script runs (src/lib/boot.ts wakes it up).
+ */
+function bootCat(): Plugin {
+  return {
+    name: "clowder-boot-cat",
+    transformIndexHtml: (html) =>
+      html.replace("<!--boot-cat-->", `<div class="boot-layer">${buildCatSvg(stateById.sleeping, "bootsleep", { size: null })}</div>`),
   };
 }
 
@@ -95,7 +108,7 @@ export default defineConfig({
   },
   // relative asset paths so the built bundle also loads from file:// in Electron
   base: "./",
-  plugins: [react(), tailwindcss(), contentSecurityPolicy(), excalidrawAssets()],
+  plugins: [react(), tailwindcss(), contentSecurityPolicy(), excalidrawAssets(), bootCat()],
   build: {
     // Electron 38 runs a current Chromium, so no syntax lowering is needed.
     // With no transpile and no esbuild minify, Vite skips esbuild's chunk pass,

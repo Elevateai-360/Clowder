@@ -233,11 +233,10 @@ export function demoReply(state: AppState, bot: Bot, thread: Thread, allowDelega
 
   // second pass after teammates replied: combine
   if (answered.length) {
-    const bits = answered.map((m) => {
-      const b = m.body as Extract<Message["body"], { kind: "handoff" }>;
-      return `- **${nameOf(b.toBotId)}:** ${clip(flat(b.answer ?? ""), 260)}`;
-    });
-    return `Here's what the team came back with:\n\n${bits.join("\n")}\n\nWant me to turn this into a task list, or hand any of it back for a deeper pass?`;
+    // the answers are already in the hand-off cards above; name who replied instead of repeating them
+    const names = [...new Set(answered.map((m) => nameOf((m.body as Extract<Message["body"], { kind: "handoff" }>).toBotId)))];
+    const who = names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names[0];
+    return `${who} came back — ${names.length > 1 ? "their answers are" : "the answer is"} in the card${answered.length > 1 ? "s" : ""} above.\n\nWant me to turn this into a task list, or hand any of it back for a deeper pass?`;
   }
 
   // a teammate asked us something

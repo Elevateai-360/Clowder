@@ -48,20 +48,20 @@ export function SkillsPanel() {
   return (
     <Sheet title="Skill Burgers" subtitle="Reusable know-how. Give a skill to any agent and it becomes part of how that agent works." onClose={closeSheet} width="max-w-[860px]">
       <div className="p-4">
-        {!teachingOpen && <div className="mb-3 flex flex-wrap gap-2">
+        {!teachingOpen && <div className="mb-3 flex flex-wrap items-center gap-2">
           <button type="button" onClick={() => {
             const bot = bots.find((b) => b.chief && !b.hidden && !b.engine) ?? bots.find((b) => !b.hidden && !b.engine);
             startTeaching(bot?.id ?? "");
             setTeachingOpen(true);
             setEditing(null);
-          }} className="flex h-8 items-center gap-1.5 rounded-full bg-accent px-3.5 text-[12.5px] font-medium text-accent-ink hover:brightness-110">
-            <Sparkles size={13} /> {teaching && teaching.phase !== "done" ? "Continue teaching" : "Teach a workflow"}
+          }} className="flex h-8 items-center gap-1.5 rounded-full bg-white/[0.07] px-3.5 text-[12.5px] text-ink hover:bg-white/[0.11]">
+            <Sparkles size={13} className="text-accent" /> {teaching && teaching.phase !== "done" ? "Continue teaching" : "Teach a workflow"}
           </button>
-          <button type="button" onClick={() => setEditing({ id: uid("skill"), name: "", emoji: "🍔", description: "", instructions: "" })} className="flex h-8 items-center gap-1.5 rounded-full bg-accent px-3.5 text-[12.5px] font-medium text-accent-ink hover:brightness-110">
+          <button type="button" onClick={() => fileRef.current?.click()} className="flex h-8 items-center gap-1.5 rounded-full px-3 text-[12.5px] text-ink-secondary hover:bg-white/[0.07] hover:text-ink">
+            <Upload size={13} /> Import .md
+          </button>
+          <button type="button" onClick={() => setEditing({ id: uid("skill"), name: "", emoji: "🍔", description: "", instructions: "" })} className="ml-auto flex h-8 items-center gap-1.5 rounded-full bg-accent px-3.5 text-[12.5px] font-medium text-accent-ink hover:brightness-110">
             <Plus size={14} /> New skill
-          </button>
-          <button type="button" onClick={() => fileRef.current?.click()} className="flex h-8 items-center gap-1.5 rounded-full bg-white/[0.07] px-3.5 text-[12.5px] text-ink hover:bg-white/[0.11]">
-            <Upload size={13} /> Bring in my skills (.md)
           </button>
           <input ref={fileRef} type="file" accept=".md,.txt,text/markdown" multiple hidden onChange={(e) => { if (e.target.files?.length) void importFiles(e.target.files); e.target.value = ""; }} />
         </div>}
@@ -69,20 +69,28 @@ export function SkillsPanel() {
         {teachingOpen ? <TeachingFlow onClose={() => setTeachingOpen(false)} /> : <>
         {editing && <Editor skill={editing} onCancel={() => setEditing(null)} onSave={save} />}
 
+        {!skills.length && !editing && (
+          <div className="grid place-items-center rounded-[12px] px-6 py-12 text-center ring-1 ring-white/[0.05]">
+            <span className="text-[28px] leading-none">🍔</span>
+            <p className="mt-3 text-[14px] font-medium text-ink">No skills yet</p>
+            <p className="mt-1 max-w-[340px] text-[12.5px] leading-5 text-ink-secondary">Write one, import a .md file, or teach a workflow by doing it once. Then give it to any agent.</p>
+          </div>
+        )}
+
         <div className="grid gap-2 sm:grid-cols-2">
           {skills.map((skill, i) => {
             const holders = bots.filter((b) => b.skills.includes(skill.id));
             // a skill used by a crew agent this person may not change is the crew's: editing it here would be refused and undone
             const locked = holders.some((b) => !canEditBot(b));
             return (
-              <div key={skill.id} className="group animate-tile-in rounded-[12px] bg-card p-3.5 ring-1 ring-white/[0.05]" style={{ animationDelay: `${i * 30}ms` }}>
+              <div key={skill.id} className="group flex animate-tile-in flex-col rounded-[12px] bg-card p-3.5 ring-1 ring-white/[0.05]" style={{ animationDelay: `${i * 30}ms` }}>
                 <div className="flex items-start gap-2.5">
                   <span className="text-[22px] leading-none">{skill.emoji}</span>
                   <div className="min-w-0 flex-1">
                     <p className="text-[13.5px] font-medium text-ink">{skill.name}</p>
-                    <p className="text-[12px] leading-4 text-ink-secondary">{skill.description || "No description"}</p>
+                    <p className="mt-0.5 line-clamp-2 text-[12px] leading-[18px] text-ink-secondary">{skill.description || "No description"}</p>
                   </div>
-                  <button type="button" aria-label={`Edit ${skill.name}`} title={locked ? EDIT_REFUSED_NOTE : undefined} disabled={locked} onClick={() => setEditing(skill)} className="grid size-7 place-items-center rounded-md text-ink-tertiary opacity-0 transition group-hover:opacity-100 hover:bg-white/[0.07] hover:text-ink disabled:cursor-not-allowed disabled:group-hover:opacity-40 disabled:hover:bg-transparent disabled:hover:text-ink-tertiary">
+                  <button type="button" aria-label={`Edit ${skill.name}`} title={locked ? EDIT_REFUSED_NOTE : undefined} disabled={locked} onClick={() => setEditing(skill)} className="grid size-7 place-items-center rounded-md text-ink-tertiary opacity-0 transition group-hover:opacity-100 focus-visible:opacity-100 hover:bg-white/[0.07] hover:text-ink disabled:cursor-not-allowed disabled:group-hover:opacity-40 disabled:hover:bg-transparent disabled:hover:text-ink-tertiary">
                     <Pencil size={12.5} />
                   </button>
                   <button
@@ -94,12 +102,15 @@ export function SkillsPanel() {
                       deleteSkill(skill.id);
                       toast(`${skill.name} deleted`);
                     }}
-                    className="grid size-7 place-items-center rounded-md text-ink-tertiary opacity-0 transition group-hover:opacity-100 hover:bg-[#ff6b62]/12 hover:text-[#ff6b62] disabled:cursor-not-allowed disabled:group-hover:opacity-40 disabled:hover:bg-transparent disabled:hover:text-ink-tertiary"
+                    className="grid size-7 place-items-center rounded-md text-ink-tertiary opacity-0 transition group-hover:opacity-100 focus-visible:opacity-100 hover:bg-[#ff6b62]/12 hover:text-[#ff6b62] disabled:cursor-not-allowed disabled:group-hover:opacity-40 disabled:hover:bg-transparent disabled:hover:text-ink-tertiary"
                   >
                     <Trash2 size={12.5} />
                   </button>
                 </div>
-                <p className="mt-3 text-[10.5px] font-semibold uppercase tracking-[0.12em] text-ink-tertiary">Given to</p>
+                <div className="mt-auto flex items-baseline gap-1.5 pt-3">
+                  <p className="text-[10.5px] font-semibold uppercase tracking-[0.12em] text-ink-tertiary">Given to</p>
+                  <p className="min-w-0 truncate text-[11.5px] text-ink-secondary">{givenTo(holders.filter((b) => !b.hidden).map((b) => b.name))}</p>
+                </div>
                 <div className="mt-1.5 flex flex-wrap gap-1">
                   {bots.filter((b) => !b.hidden).map((b) => {
                     const on = holders.some((h) => h.id === b.id);
@@ -126,6 +137,13 @@ export function SkillsPanel() {
       </div>
     </Sheet>
   );
+}
+
+/** "No agent yet" · "Brody" · "Brody and Atlas" · "Brody, Atlas +2" */
+function givenTo(names: string[]): string {
+  if (!names.length) return "no agent yet · tap a cat";
+  if (names.length <= 2) return names.join(" and ");
+  return `${names.slice(0, 2).join(", ")} +${names.length - 2}`;
 }
 
 function Editor({ skill, onCancel, onSave }: { skill: Skill; onCancel: () => void; onSave: (s: Skill) => void }) {

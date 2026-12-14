@@ -1,4 +1,6 @@
-import { KeyRound, Network, Rocket, Split, Users } from "lucide-react";
+import { useEffect } from "react";
+import { AudioLines, Radar, Rocket, Sparkles, Video } from "lucide-react";
+import { markAnnouncementsSeen } from "../lib/announcements";
 import { closeSheet, openSheet } from "../state/actions";
 import { Sheet } from "./Sheet";
 
@@ -19,18 +21,19 @@ export function PublishedApps() {
 }
 
 const NEWS = [
-  { icon: Users, title: "Agents that talk to each other", text: "Every agent now sees what its teammates are working on, and can hand a question to one of them. Type @ in any chat to pull a teammate in yourself." },
-  { icon: Split, title: "Threads and sub-threads", text: "Each agent keeps its own threads. Branch any message into a sub-thread — it starts with the conversation it came from." },
-  { icon: KeyRound, title: "Bring your own AI provider", text: "Connect Anthropic, OpenAI, Gemini, OpenRouter, Groq, Mistral, a local Ollama or any OpenAI-compatible endpoint with your own key." },
-  { icon: Network, title: "Team map", text: "See the whole team and who has been asking whom." },
+  { icon: Video, title: "Meetings", text: "Join a Meet, Zoom or Teams call and record it on this computer. Clowder transcribes it locally and writes a summary with decisions, open questions and action items you can add to your Tasks." },
+  { icon: AudioLines, title: "Private transcription", text: "After a one-time setup, meetings are transcribed on your own computer, so the audio never leaves it and no API balance is needed. You can also paste a transcript instead." },
+  { icon: Radar, title: "Automations that watch for changes", text: "Run an agent when a matching Gmail message arrives, a calendar event changes, something happens in a GitHub repo, or a file in its folder changes." },
+  { icon: Sparkles, title: "A fresher look", text: "New dropdowns, a cleaner Settings sidebar, a compact Team screen, two-line Inbox previews and automation runs grouped in the thread list." },
 ];
 
 export function Announcements() {
+  useEffect(markAnnouncementsSeen, []);
   return (
-    <Sheet title="Announcements" subtitle={`What's new in Clowder ${__APP_VERSION__}`} onClose={closeSheet} width="max-w-[560px]">
-      <ul className="space-y-1 p-4">
+    <Sheet title="What's new" subtitle={`Clowder ${__APP_VERSION__}`} onClose={closeSheet} width="max-w-[560px]">
+      <ul className="px-3 py-2.5">
         {NEWS.map(({ icon: Icon, title, text }, i) => (
-          <li key={title} className="flex animate-rise-in gap-3 rounded-[12px] p-3 hover:bg-white/[0.03]" style={{ animationDelay: `${i * 60}ms` }}>
+          <li key={title} className="flex animate-rise-in gap-3 rounded-[12px] px-3 py-2.5 hover:bg-white/[0.03]" style={{ animationDelay: `${i * 40}ms` }}>
             <span className="grid size-9 shrink-0 place-items-center rounded-[10px] bg-accent/12 text-accent">
               <Icon size={16} />
             </span>
@@ -42,23 +45,28 @@ export function Announcements() {
         ))}
       </ul>
       <div className="flex justify-end border-t border-white/[0.06] p-3">
-        <button type="button" onClick={() => openSheet("providers")} className="h-8 rounded-[8px] bg-accent px-3.5 text-[12.5px] font-medium text-accent-ink hover:brightness-110">
-          Connect a provider
+        <button type="button" onClick={() => openSheet("meetings")} className="h-8 rounded-[8px] bg-accent px-3.5 text-[12.5px] font-medium text-accent-ink hover:brightness-110">
+          Open Meetings
         </button>
       </div>
     </Sheet>
   );
 }
 
-const SHORTCUTS = [
-  ["Enter", "Send"],
-  ["Shift + Enter", "New line"],
-  ["@", "Ask a teammate"],
-  ["Ctrl + ,", "Settings"],
-  ["Ctrl + K", "Search agents"],
-  ["Ctrl + Shift + N", "New thread"],
-  ["Esc", "Close menus and panels"],
-  ["/", "Search settings"],
+const MAC = /Mac/i.test(navigator.userAgent);
+const MOD = MAC ? "⌘" : "Ctrl";
+
+const SHORTCUTS: [string[], string][] = [
+  [["Enter"], "Send"],
+  [["Shift", "Enter"], "New line"],
+  [["@"], "Ask a teammate"],
+  [[MOD, "K"], "Search agents"],
+  [[MOD, "Shift", "N"], "New thread"],
+  [[MOD, "F"], "Find in thread"],
+  [[MOD, ","], "Settings"],
+  [["/"], "Search settings"],
+  [["Ctrl", MAC ? "⌥" : "Alt", "Shift", "R"], "Default look"],
+  [["Esc"], "Close menus and panels"],
 ];
 
 export function Help() {
@@ -69,9 +77,13 @@ export function Help() {
           <h3 className="mb-2 text-[12px] font-semibold uppercase tracking-[0.12em] text-ink-tertiary">Keyboard</h3>
           <ul className="space-y-1.5">
             {SHORTCUTS.map(([keys, label]) => (
-              <li key={keys} className="flex items-center justify-between text-[12.5px]">
+              <li key={label} className="flex items-center justify-between gap-3 text-[12.5px]">
                 <span className="text-ink-secondary">{label}</span>
-                <kbd className="rounded-[5px] border border-white/10 bg-white/[0.04] px-1.5 py-0.5 font-mono text-[11px] text-ink">{keys}</kbd>
+                <span className="flex shrink-0 items-center gap-1">
+                  {keys.map((k) => (
+                    <kbd key={k} className="grid h-[22px] min-w-[22px] place-items-center rounded-[5px] border border-white/10 bg-white/[0.04] px-1.5 text-[11px] font-medium text-ink">{k}</kbd>
+                  ))}
+                </span>
               </li>
             ))}
           </ul>

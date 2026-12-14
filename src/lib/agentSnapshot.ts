@@ -181,7 +181,9 @@ function cleanThread(t: Thread): Thread {
 
 function cleanAutomation(a: Automation): SharedAutomation {
   const { nextRun: _n, lastRun: _r, lastThreadId: _t, lastOutcome: _o, lastLearned: _l, goalId: _g, ...rest } = a;
-  return { ...structuredClone(rest), enabled: false };
+  const clean = structuredClone(rest);
+  if (clean.externalWatch) { delete clean.externalWatch.armedAt; if (clean.externalWatch.kind === "file") delete clean.externalWatch.deviceId; else delete clean.externalWatch.accountId; }
+  return { ...clean, enabled: false };
 }
 
 /** The page's half of a share. Secrets are scrubbed later, over the whole package. */

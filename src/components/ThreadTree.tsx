@@ -8,6 +8,8 @@ import {
   Pencil,
   RotateCcw,
   Split,
+  Timer,
+  Brain,
   Trash2,
 } from "lucide-react";
 import { useDismiss } from "../hooks";
@@ -37,6 +39,8 @@ export function ThreadTree({ botId, activeThreadId }: { botId: string; activeThr
   const running = useApp((s) => s.running);
   const bots = useApp((s) => s.bots);
 
+  const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({});
+
   const { roots, children } = useMemo(() => {
     const mine = Object.values(threads)
       .filter((t) => t.botId === botId)
@@ -54,11 +58,22 @@ export function ThreadTree({ botId, activeThreadId }: { botId: string; activeThr
     return { roots: top, children: kids };
   }, [threads, botId]);
 
+  // automation runs (and memory upkeep) pile up one thread per run: keep them out of the chats, one group per automation
+  const { chats, groups } = useMemo(() => {
+    const chatList: Thread[] = [];
+    const byTitle = new Map<string, Thread[]>();
+    for (const t of roots) {
+      if (isRun(t)) byTitle.set(t.title, [...(byTitle.get(t.title) ?? []), t]);
+      else chatList.push(t);
+    }
+    return { chats: chatList, groups: [...byTitle.entries()].map(([title, runs]) => ({ title, runs })) };
+  }, [roots]);
+
   if (!roots.length) {
     return <p className="px-3 py-3 text-[12.5px] text-ink-tertiary">No threads yet.</p>;
   }
 
-  const render = (thread: Thread, depth: number, index: number) => {
+  const render = (thread: Thread, depth: number, index: number, label?: string) => {
     const kids = children.get(thread.id) ?? [];
     const open = !thread.collapsed;
     return (
@@ -70,6 +85,7 @@ export function ThreadTree({ botId, activeThreadId }: { botId: string; activeThr
           open={open}
           active={thread.id === activeThreadId}
           running={!!running[thread.id]}
+          label={label}
           originName={
             thread.origin
               ? thread.origin.botId === "user"
@@ -87,7 +103,85 @@ export function ThreadTree({ botId, activeThreadId }: { botId: string; activeThr
     );
   };
 
-  return <ul className="space-y-px">{roots.map((t, i) => render(t, 0, i))}</ul>;
+  return (
+    <>
+      <ul className="space-y-px">{chats.map((t, i) => render(t, 0, i))}</ul>
+      {groups.length > 0 && (
+        <>
+          <p className={`px-2.5 pb-1 text-[10.5px] font-semibold uppercase tracking-[0.12em] text-ink-tertiary ${chats.length ? "pt-3" : "pt-0.5"}`}>Automation runs</p>
+          <ul className="space-y-px">
+            {groups.map(({ title, runs }, gi) => {
+              const holdsActive = runs.some((r) => r.id === activeThreadId || (children.get(r.id) ?? []).some((k) => k.id === activeThreadId));
+              const open = openGroups[title] ?? holdsActive;
+              const latest = runs[0]!;
+              const busy = runs.some((r) => running[r.id]);
+              const memory = title.startsWith("🧠");
+              const name = title.replace(/^(⏱|🧠)\uFE0F?\s*/u, "");
+              return (
+                <li key={title} className="animate-rise-in" style={{ animationDelay: `${Math.min(chats.length + gi, 8) * 22}ms` }}>
+                  <div
+                    className={`group relative flex h-8 items-center gap-1 rounded-[9px] pl-1.5 pr-2 text-[13px] transition-colors ${
+                      holdsActive && !open ? "bg-white/[0.08] text-ink" : "text-ink-secondary hover:bg-white/[0.045] hover:text-ink"
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setOpenGroups((g) => ({ ...g, [title]: !open }))}
+                      aria-expanded={open}
+                      aria-label={open ? `Hide ${name} runs` : `Show ${name} runs`}
+                      className={`grid size-4 shrink-0 place-items-center rounded text-ink-tertiary hover:text-ink ${runs.length > 1 ? "" : "invisible"}`}
+                    >
+                      <ChevronRight size={12} strokeWidth={2.4} className={`transition-transform duration-200 ${open ? "rotate-90" : ""}`} />
+                    </button>
+                    <span className="grid size-4 shrink-0 place-items-center">
+                      {busy ? (
+                        <span className="size-[7px] animate-pulse-dot rounded-full bg-accent" />
+                      ) : memory ? (
+                        <Brain size={12.5} strokeWidth={2} className="text-[#f0a3c0]" />
+                      ) : (
+                        <Timer size={12.5} strokeWidth={2} className="text-ink-tertiary" />
+                      )}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => (runs.length > 1 ? setOpenGroups((g) => ({ ...g, [title]: !open })) : selectThread(latest.id))}
+                      title={name}
+                      className="min-w-0 flex-1 truncate text-left"
+                    >
+                      {name}
+                    </button>
+                    {runs.length > 1 && (
+                      <span className="shrink-0 rounded-full bg-white/[0.06] px-1.5 text-[10.5px] tabular-nums text-ink-tertiary">{runs.length}</span>
+                    )}
+                    <span className="w-6 shrink-0 text-right text-[10.5px] tabular-nums text-ink-tertiary">{ago(latest.at)}</span>
+                  </div>
+                  {runs.length > 1 && (
+                    <div className="collapsible" data-open={open}>
+                      <ul className="space-y-px">{runs.map((r, i) => render(r, 1, i, runLabel(r.at)))}</ul>
+                    </div>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        </>
+      )}
+    </>
+  );
+}
+
+const isRun = (t: Thread) => t.title.startsWith("⏱") || t.title.startsWith("🧠");
+
+/** "Today 9:00 AM" · "Yesterday 9:00 AM" · "Mon, Dec 8" */
+function runLabel(at: number): string {
+  const d = new Date(at);
+  const day = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const time = d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  if (day === today) return `Today ${time}`;
+  if (day === today - 86_400_000) return `Yesterday ${time}`;
+  return d.toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" });
 }
 
 function Row({
@@ -97,6 +191,7 @@ function Row({
   open,
   active,
   running,
+  label,
   originName,
 }: {
   thread: Thread;
@@ -105,6 +200,8 @@ function Row({
   open: boolean;
   active: boolean;
   running: boolean;
+  /** shown instead of the title (automation runs show their date) */
+  label?: string;
   originName?: string;
 }) {
   const [menu, setMenu] = useState(false);
@@ -178,11 +275,11 @@ function Row({
           title={originName ? `Opened by ${originName}` : thread.title}
           className={`min-w-0 flex-1 truncate text-left ${finished && !active ? "text-ink-tertiary" : ""}`}
         >
-          {thread.title}
+          {label ?? thread.title}
         </button>
       )}
 
-      <span className="shrink-0 text-[10.5px] tabular-nums text-ink-tertiary group-hover:hidden">{ago(thread.at)}</span>
+      {!label && <span className="shrink-0 text-[10.5px] tabular-nums text-ink-tertiary group-hover:hidden">{ago(thread.at)}</span>}
 
       <div ref={menuRef} className="relative hidden shrink-0 items-center group-hover:flex">
         <button

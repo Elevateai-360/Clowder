@@ -3,6 +3,7 @@ import { Download } from "lucide-react";
 import { costFor, formatUsd } from "../lib/pricing";
 import { useApp } from "../state/store";
 
+import { Select } from "./Select";
 const DAY = 86_400_000;
 type Range = 7 | 30 | 90;
 type Measure = "spend" | "tokens";
@@ -88,11 +89,11 @@ export function SpendDashboard() {
   return (
     <div className="mb-5 space-y-3">
       <div className="flex flex-wrap items-center gap-2">
-        <select value={range} onChange={(e) => setRange(Number(e.target.value) as Range)} aria-label="Range" className="h-8 rounded-[8px] bg-field px-2 text-[12.5px] text-ink outline-none ring-1 ring-white/[0.07]">
+        <Select value={range} onChange={(e) => setRange(Number(e.target.value) as Range)} aria-label="Range" className="h-8 rounded-[8px] bg-field px-2 text-[12.5px] text-ink outline-none ring-1 ring-white/[0.07]">
           <option value={7}>Last 7 days</option>
           <option value={30}>Last 30 days</option>
           <option value={90}>Last 90 days</option>
-        </select>
+        </Select>
         <div className="inline-flex rounded-[8px] bg-white/[0.05] p-0.5">
           {(["spend", "tokens"] as const).map((m) => (
             <button key={m} type="button" aria-pressed={measure === m} onClick={() => setMeasure(m)} className={`h-7 rounded-[6px] px-2.5 text-[12px] capitalize transition ${measure === m ? "bg-white/[0.12] text-ink" : "text-ink-secondary hover:text-ink"}`}>

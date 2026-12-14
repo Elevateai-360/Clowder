@@ -91,6 +91,52 @@ export function initComposio(d: ComposioDeps): void {
 }
 
 const usingConnect = () => !!deps.getConsumerKey();
+const watchAccountsChecked = new WeakMap<AbortSignal, Set<string>>();
+
+/** Watch readers supply fixed GET endpoints. No credentials leave this process. */
+export async function readWatchApi(appId: string, accountId: string, endpoint: string, query: Record<string, string>, signal: AbortSignal): Promise<unknown> {
+  const url = new URL(endpoint);
+  const allowed = appId === "gmail" ? url.origin === "https://gmail.googleapis.com" && url.pathname.startsWith("/gmail/v1/users/me/messages")
+    : appId === "calendar" ? url.origin === "https://www.googleapis.com" && /^\/calendar\/v3\/calendars\/[^/]+\/events$/.test(url.pathname)
+    : appId === "github" && url.origin === "https://api.github.com" && /^\/repos\/[\w-]+\/[\w.-]+\/events$/.test(url.pathname);
+  if (!allowed || url.search || url.hash || url.username || url.password) throw Error("Unsupported watch endpoint.");
+  const slug = cache.slugs[appId] ?? SLUGS[appId]?.[0];
+  if (!slug) throw Error("Unsupported app.");
+  const parameters = Object.entries(query).map(([name, value]) => ({ name, value, type: "query" }));
+  let result: unknown;
+  if (usingConnect()) {
+    const checked = watchAccountsChecked.get(signal) ?? new Set<string>();
+    if (!checked.has(`${appId}:${accountId}`)) {
+      const active = await listToolkit(appId, slug, signal);
+      const ids = [...new Set(active.map((a) => a.accountId))];
+      if (ids.length !== 1 || ids[0] !== accountId) throw Error(`Reconnect ${appId} and edit this watch. Watches require one active account per app.`);
+      checked.add(`${appId}:${accountId}`); watchAccountsChecked.set(signal, checked);
+    }
+    const r = await callTool(connectServer(), "COMPOSIO_PROXY_EXECUTE", { toolkit_slug: slug, endpoint, method: "GET", parameters }, signal, 2_000_000);
+    if (r.isError) throw Error(`Couldn't read ${appId}. Check its connection and permissions.`);
+    try { result = JSON.parse(r.text); } catch { throw Error("The app returned an incomplete response. Try a narrower filter."); }
+  } else {
+    if (!accounts.some((a) => a.appId === appId && a.accountId === accountId && a.status === "ACTIVE")) throw Error(`Reconnect ${appId} and edit this watch.`);
+    result = await api("POST", "/tools/execute/proxy", { connected_account_id: accountId, user_id: USER_ID, endpoint, method: "GET", parameters }, undefined, signal);
+  }
+  return unwrapWatchResponse(result);
+}
+
+export function unwrapWatchResponse(input: unknown): unknown {
+  let value = input;
+  for (let i = 0; i < 5; i++) {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return value;
+    const r = value as Record<string, unknown>;
+    if (r.status === 401 || r.status_code === 401) throw Error("The app's sign-in has expired or was rejected. Reconnect it in Apps, then edit and save this watch.");
+    if (r.status === 403 || r.status_code === 403) throw Error("The app denied read access. Reconnect it with the required permissions, then edit and save this watch.");
+    if (r.successful === false || r.success === false || r.error || (typeof r.status === "number" && r.status >= 400) || (typeof r.status_code === "number" && r.status_code >= 400)) throw Error("The app rejected the read request. Check the connection and filter.");
+    if ("data" in r) value = r.data;
+    else if ("response_data" in r) value = r.response_data;
+    else return value;
+    if (typeof value === "string") { try { value = JSON.parse(value); } catch { throw Error("The app returned an unreadable response."); } }
+  }
+  throw Error("Unexpected app response.");
+}
 
 function connectServer(key = deps.getConsumerKey()): McpServer {
   return {

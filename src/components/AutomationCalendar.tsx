@@ -103,7 +103,7 @@ export function AutomationCalendar({ onOpen }: { onOpen: (req: EditorRequest) =>
       <aside className="hidden w-[220px] shrink-0 flex-col gap-4 md:flex">
         <MiniMonth value={anchor} today={now} onPick={(d) => setAnchor(d)} />
         <div className="flex min-h-0 flex-1 flex-col">
-          <p className="mb-2 px-1 text-[10.5px] font-semibold uppercase tracking-[0.12em] text-ink-tertiary">My bots</p>
+          <p className="mb-2 px-1 text-[10.5px] font-semibold uppercase tracking-[0.12em] text-ink-tertiary">Agents</p>
           <label className="mb-2 flex h-8 items-center gap-1.5 rounded-[8px] bg-field px-2.5 ring-1 ring-white/[0.06]">
             <Search size={12.5} className="text-ink-tertiary" />
             <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search" aria-label="Search bots" className="min-w-0 flex-1 bg-transparent text-[12.5px] text-ink outline-none placeholder:text-ink-tertiary" />
@@ -125,7 +125,7 @@ export function AutomationCalendar({ onOpen }: { onOpen: (req: EditorRequest) =>
               </div>
             ))}
           </div>
-          <p className="mt-2 px-1 text-[11px] leading-4 text-ink-tertiary">Drag a bot onto any time to schedule it.</p>
+          <p className="mt-2 px-1 text-[11px] leading-4 text-ink-tertiary">Drag an agent onto any time to schedule it.</p>
         </div>
       </aside>
 

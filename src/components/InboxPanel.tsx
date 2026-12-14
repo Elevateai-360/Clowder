@@ -16,6 +16,7 @@ export function InboxPanel({ sheet }: { sheet: boolean }) {
   const [wide, setWide] = useState(false);
   const nameOf = (id: string) => bots.find((b) => b.id === id);
   const empty = !needs.length && !replies.length && !shares.length && !crewInvites.length;
+  const total = needs.length + replies.length + shares.length + crewInvites.length;
 
   return (
     <aside
@@ -28,7 +29,10 @@ export function InboxPanel({ sheet }: { sheet: boolean }) {
     >
       <header className="flex h-[56px] shrink-0 items-center gap-2 px-4">
         <Inbox size={15} className="text-ink-secondary" />
-        <h2 className="flex-1 text-[14px] font-medium text-ink">Inbox</h2>
+        <h2 className="flex flex-1 items-center gap-2 text-[14px] font-medium text-ink">
+          Inbox
+          {total > 0 && <span className="rounded-full bg-white/[0.08] px-1.5 text-[11px] font-medium leading-[18px] tabular-nums text-ink-secondary">{total}</span>}
+        </h2>
         {!sheet && (
           <button type="button" onClick={() => setWide((v) => !v)} aria-label={wide ? "Narrow inbox" : "Widen inbox"} className="grid size-8 place-items-center rounded-lg text-ink-tertiary hover:bg-white/[0.06] hover:text-ink">
             {wide ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
@@ -49,7 +53,7 @@ export function InboxPanel({ sheet }: { sheet: boolean }) {
         )}
 
         {crewInvites.length > 0 && (
-          <Section title="Crew invites">
+          <Section title="Crew invites" count={crewInvites.length}>
             <div className="space-y-2 px-0.5">
               {crewInvites.map((inv, i) => (
                 <CrewInviteCard key={inv.id} invite={inv} index={i} />
@@ -58,7 +62,7 @@ export function InboxPanel({ sheet }: { sheet: boolean }) {
           </Section>
         )}
         {shares.length > 0 && (
-          <Section title="Shared with you">
+          <Section title="Shared with you" count={shares.length}>
             <div className="space-y-2 px-0.5">
               {shares.map((sh, i) => (
                 <SharedCard key={sh.id} share={sh} index={i} />
@@ -67,21 +71,21 @@ export function InboxPanel({ sheet }: { sheet: boolean }) {
           </Section>
         )}
         {needs.length > 0 && (
-          <Section title="Needs you">
+          <Section title="Needs you" count={needs.length} tone="attention">
             {needs.map((item, i) => (
               <ItemRow key={item.message.id} item={item} index={i} bot={nameOf(item.thread.botId)} />
             ))}
           </Section>
         )}
         {replies.length > 0 && (
-          <Section title="New replies">
+          <Section title="New replies" count={replies.length}>
             {replies.map((item, i) => (
               <ItemRow key={item.message.id} item={item} index={i} bot={nameOf(item.thread.botId)} />
             ))}
           </Section>
         )}
         {finished.length > 0 && (
-          <Section title="Finished">
+          <Section title="Finished" count={finished.length}>
             {finished.map((t, i) => {
               const bot = nameOf(t.botId);
               return (
@@ -107,35 +111,73 @@ export function InboxPanel({ sheet }: { sheet: boolean }) {
   );
 }
 
-function Section({ title, children }: { title: string; children: React.ReactNode }) {
+function Section({ title, count, tone, children }: { title: string; count?: number; tone?: "attention"; children: React.ReactNode }) {
   return (
-    <section className="mt-2">
-      <p className="px-2.5 pb-1 text-[10.5px] font-semibold uppercase tracking-[0.12em] text-ink-tertiary">{title}</p>
+    <section className="mt-3 first:mt-1">
+      <p className={`flex items-center gap-1.5 px-2.5 pb-1.5 text-[10.5px] font-semibold uppercase tracking-[0.12em] ${tone === "attention" ? "text-[#f5a524]" : "text-ink-tertiary"}`}>
+        {tone === "attention" && <span aria-hidden className="size-1.5 rounded-full bg-[#f5a524]" />}
+        {title}
+        {count !== undefined && <span className="font-medium tabular-nums opacity-70">{count}</span>}
+      </p>
       <div className="space-y-0.5">{children}</div>
     </section>
   );
+}
+
+/**
+ * A short, readable preview. Agents sometimes reply with JSON (meeting
+ * summaries), optionally fenced or prefixed with "json": show its overview
+ * instead of the raw object. Markdown marks and line breaks are flattened.
+ */
+export function previewText(raw: string): string {
+  const trimmed = raw.trim().replace(/^```(?:json)?\s*/i, "").replace(/```$/, "").replace(/^json\s*(?=[{[])/i, "").trim();
+  if (trimmed.startsWith("{")) {
+    try {
+      const data = JSON.parse(trimmed) as Record<string, unknown>;
+      const pick = ["overview", "summary", "message", "text", "answer"].map((k) => data[k]).find((v) => typeof v === "string" && v.trim());
+      if (typeof pick === "string") {
+        const actions = Array.isArray(data.actions) ? data.actions.length : 0;
+        return `${actions ? `${actions} action item${actions === 1 ? "" : "s"} · ` : ""}${pick.trim()}`;
+      }
+    } catch {
+      /* not JSON after all: fall through to plain text */
+    }
+  }
+  return raw
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/[*_`#>|]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
 }
 
 function ItemRow({ item, index, bot }: { item: InboxItem; index: number; bot?: import("../types").Bot }) {
   const body = item.message.body;
   const text = body.kind === "text" ? body.text : body.kind === "question" ? body.prompt : body.kind === "approval" ? `Wants to: ${body.summary}` : "";
   const Icon = item.kind === "question" ? CircleHelp : item.kind === "approval" ? ShieldAlert : item.kind === "handoff" ? ArrowDownLeft : MessageSquare;
+  const attention = item.kind === "question" || item.kind === "approval";
+  const label = item.kind === "question" ? "Question" : item.kind === "approval" ? "Needs your OK" : item.kind === "handoff" ? "Hand-off" : null;
   return (
     <button
       type="button"
       onClick={() => selectThread(item.thread.id)}
       style={{ animationDelay: `${index * 25}ms` }}
-      className="lift flex w-full animate-rise-in items-start gap-2.5 rounded-[10px] px-2.5 py-2 text-left hover:bg-white/[0.045]"
+      className={`lift relative flex w-full animate-rise-in items-start gap-2.5 rounded-[10px] px-2.5 py-2.5 text-left transition ${attention ? "bg-[#f5a524]/[0.06] ring-1 ring-[#f5a524]/20 hover:bg-[#f5a524]/[0.1]" : "hover:bg-white/[0.045]"}`}
     >
       {bot ? <CatAvatar bot={bot} size={28} /> : <span className="size-7" />}
       <span className="min-w-0 flex-1">
-        <span className="flex items-center gap-1.5 text-[12.5px]">
-          <span className="font-medium text-ink">{bot?.name}</span>
-          <Icon size={11.5} className={item.kind === "question" || item.kind === "approval" ? "text-[#f5a524]" : "text-ink-tertiary"} />
-          <span className="truncate text-ink-tertiary">{item.thread.title}</span>
-          <span className="ml-auto shrink-0 text-[10.5px] text-ink-tertiary">{ago(item.message.at)}</span>
+        <span className="flex items-baseline gap-1.5 text-[12.5px]">
+          <span className="shrink-0 font-medium text-ink">{bot?.name}</span>
+          <span className="min-w-0 flex-1 truncate text-[11.5px] text-ink-tertiary">{item.thread.title}</span>
+          <span className="shrink-0 text-[10.5px] tabular-nums text-ink-tertiary">{ago(item.message.at)}</span>
         </span>
-        <span className="mt-0.5 line-clamp-2 block text-[12px] leading-[17px] text-ink-secondary">{text.replace(/[*_`#>]/g, "")}</span>
+        {label && (
+          <span className={`mt-0.5 inline-flex items-center gap-1 text-[10.5px] font-medium ${attention ? "text-[#f5a524]" : "text-ink-tertiary"}`}>
+            <Icon size={11} /> {label}
+          </span>
+        )}
+        {/* no `block` here: it overrides line-clamp's display and the preview never clamps */}
+        <span className="mt-0.5 line-clamp-2 text-[12px] leading-[17px] text-ink-secondary">{previewText(text)}</span>
       </span>
     </button>
   );

@@ -3,6 +3,8 @@ import { ArrowLeft, CalendarClock, Check, ChevronDown, Flag, ListChecks, Papercl
 import { dateInput, describeSchedule, formatWhen, joinDateTime, nextRunAfter, parseAutomation, timeInput } from "../lib/schedule";
 import { describeTrigger, isScheduled, isTaskStatus } from "../lib/taskTriggers";
 import { saveAutomation } from "../state/automations";
+import { defaultWatch, parseExternalWatch, watchApp } from "../lib/externalEvents";
+import { ExternalWatchFields } from "./ExternalWatchFields";
 export { saveAutomation } from "../state/automations";
 import { STATUS_LABEL, STATUS_ORDER } from "../lib/tasks";
 import { toast, uid } from "../state/actions";
@@ -12,6 +14,7 @@ import { CatAvatar } from "./CatAvatar";
 import { WebhookDetails } from "./VoiceAndApi";
 import { RunOnPicker } from "./CloudDesktop";
 
+import { Select } from "./Select";
 export type AutomationDraft = Omit<Automation, "nextRun">;
 
 /** What opens the flow: nothing (start at "What should happen?"), or a draft to edit / prefill. */
@@ -156,6 +159,7 @@ type Trigger = NonNullable<Automation["trigger"]>;
 function WhenStep({ onBack, onContinue }: { onBack: () => void; onContinue: (trigger: Trigger) => void }) {
   const [picked, setPicked] = useState<Trigger>("schedule");
   const choices = [
+    { id: "external", icon: <Webhook size={18} />, title: "When something changes outside Clowder", sub: "Gmail, Google Calendar, GitHub, or a file", ready: !!window.desktop?.events },
     { id: "schedule", icon: <CalendarClock size={18} />, title: "On a schedule", sub: "At a time, or again and again", ready: true },
     { id: "task-status", icon: <ListChecks size={18} />, title: "When a task changes status", sub: "A Clowder task moves to In review, Done, or another status", ready: true },
     {
@@ -262,6 +266,9 @@ function AutomationForm({
   const set = (patch: Partial<AutomationDraft>) => setD((x) => ({ ...x, ...patch }));
   const webhook = d.trigger === "webhook";
   const taskEvent = d.trigger === "task-status";
+  const external = d.trigger === "external";
+  const [saveError, setSaveError] = useState("");
+  const [saving, setSaving] = useState(false);
   const [reveal, setReveal] = useState<{ url: string; secret: string; enabled: boolean; cloudUrl?: string } | null>(null);
   const makeHook = async () => {
     const api = window.desktop?.botApi;
@@ -298,10 +305,34 @@ function AutomationForm({
   const next = nextRunAfter(schedule, Date.now() - 1);
   const inPast = isScheduled(d) && repeat === "once" && next < Date.now();
   const bot = bots.find((b) => b.id === d.botId);
-  const ready = !!d.name.trim() && !!d.prompt.trim() && !!bot && !inPast && (!taskEvent || isTaskStatus(d.taskStatus));
+  const missingField = !d.name.trim() ? "Add a title at the top to save." : !d.prompt.trim() ? "Add instructions for the agent to save." : !bot ? "Choose an agent to save." : inPast ? "Choose a future start time to save." : taskEvent && !isTaskStatus(d.taskStatus) ? "Choose a task status to save." : "";
+  const ready = !missingField;
 
   const save = async () => {
-    const routine = saveAutomation({ ...d, name: d.name.trim(), prompt: d.prompt.trim(), schedule, enabled: existing ? d.enabled : true });
+    if (saving) return;
+    setSaving(true); setSaveError("");
+    try {
+    let externalWatch = d.externalWatch;
+    if (external) {
+      if (!window.desktop?.events) throw Error("External watches require the updated desktop app.");
+      externalWatch = parseExternalWatch(d.externalWatch ?? defaultWatch("gmail"));
+      externalWatch.armedAt = Date.now();
+      if (externalWatch.kind === "file") {
+        const device = await window.desktop.device?.self();
+        if (!device?.id) throw Error("Couldn't identify this computer.");
+        await window.desktop.files?.read(externalWatch.path, d.botId);
+        if (!await window.desktop.files?.root(d.botId)) throw Error("Choose this agent's working folder first.");
+        externalWatch.deviceId = device.id;
+      } else {
+        const status = await window.desktop.apps?.refresh();
+        const accounts = status?.accounts.filter((a) => a.appId === watchApp(externalWatch!) && a.status === "ACTIVE");
+        if (!accounts?.length) throw Error("Connect this app before saving the watch.");
+        if (accounts.length !== 1) throw Error("Use one active account for this app before saving a watch.");
+        externalWatch.accountId = accounts[0].accountId;
+      }
+      parseExternalWatch(externalWatch, true);
+    }
+    const routine = saveAutomation({ ...d, externalWatch: external ? externalWatch : undefined, name: d.name.trim(), prompt: d.prompt.trim(), schedule, enabled: existing ? d.enabled : true });
     if (webhook) {
       const status = await window.desktop?.botApi?.status().catch(() => null);
       const hasHook = !!status?.hooks.some((h) => h.automationId === routine.id);
@@ -311,8 +342,10 @@ function AutomationForm({
       return;
     }
     void window.desktop?.botApi?.removeHooks(routine.id).catch(() => undefined);
-    toast(taskEvent ? `${routine.name} · ${describeTrigger(routine)} · keep Clowder open` : `${routine.name} · next ${formatWhen(routine.nextRun)} · keep Clowder open`);
+    toast(taskEvent || external ? `${routine.name} · ${describeTrigger(routine)} · keep Clowder open` : `${routine.name} · next ${formatWhen(routine.nextRun)} · keep Clowder open`);
     onSaved();
+    } catch (e) { setSaveError(e instanceof Error ? e.message : "Couldn't save this watch."); }
+    finally { setSaving(false); }
   };
 
   const remove = () => {
@@ -360,11 +393,12 @@ function AutomationForm({
           onChange={(e) => set({ name: e.target.value })}
           placeholder="What should happen?"
           aria-label="Title"
+          aria-required="true"
           className="w-full bg-transparent text-[21px] font-semibold tracking-[-0.01em] text-ink outline-none placeholder:text-ink-tertiary"
         />
 
         <Section title="When">
-          <select
+          <Select
             aria-label="Trigger"
             value={d.trigger ?? "schedule"}
             onChange={(e) => set({ trigger: e.target.value as Trigger, taskStatus: e.target.value === "task-status" ? d.taskStatus ?? "in_review" : undefined })}
@@ -372,16 +406,17 @@ function AutomationForm({
           >
             <option value="schedule">On a schedule</option>
             <option value="task-status">When a task changes status</option>
+            {(window.desktop?.events || external) && <option value="external">When something changes outside Clowder</option>}
             {(window.desktop?.botApi || webhook) && <option value="webhook">When another app calls its webhook</option>}
-          </select>
-          {taskEvent ? (
+          </Select>
+          {external ? <ExternalWatchFields value={d.externalWatch} botId={d.botId} onChange={(externalWatch) => set({ externalWatch })} /> : taskEvent ? (
             <div className="space-y-2">
               <label className="flex flex-wrap items-center gap-2 text-[12.5px] text-ink-secondary">
                 When any task moves to
-                <select aria-label="Task status" value={d.taskStatus ?? ""} onChange={(e) => { if (isTaskStatus(e.target.value)) set({ taskStatus: e.target.value }); }} className={`${field} w-full sm:w-[190px]`}>
+                <Select aria-label="Task status" value={d.taskStatus ?? ""} onChange={(e) => { if (isTaskStatus(e.target.value)) set({ taskStatus: e.target.value }); }} className={`${field} w-full sm:w-[190px]`}>
                   <option value="" disabled>Choose a status</option>
                   {STATUS_ORDER.map((status) => <option key={status} value={status}>{STATUS_LABEL[status]}</option>)}
-                </select>
+                </Select>
               </label>
               <p className="text-[11.5px] leading-5 text-ink-tertiary">Runs for new status changes while Clowder is open. Existing tasks do not trigger a run when you turn it on. The agent receives the task and its previous and new status.</p>
             </div>
@@ -499,13 +534,13 @@ function AutomationForm({
             </Section>
 
             {isScheduled(d) && <Section title="Repeats">
-              <select value={repeat} onChange={(e) => setRepeat(e.target.value as Repeat)} aria-label="Repeats" className={`${field} w-full sm:w-[240px]`}>
+              <Select value={repeat} onChange={(e) => setRepeat(e.target.value as Repeat)} aria-label="Repeats" className={`${field} w-full sm:w-[240px]`}>
                 {(Object.keys(REPEAT_LABEL) as Repeat[]).map((r) => (
                   <option key={r} value={r}>
                     {REPEAT_LABEL[r]}
                   </option>
                 ))}
-              </select>
+              </Select>
               <p className="mt-1.5 text-[11.5px] leading-5 text-ink-tertiary">
                 Runs while the app is open. A run missed by less than 12 hours happens when the app is back; older ones are skipped.
               </p>
@@ -514,29 +549,29 @@ function AutomationForm({
             <Section title="Advanced">
               <label className="flex flex-wrap items-center gap-2 text-[12.5px] text-ink-secondary">
                 Stops after
-                <select value={d.maxMinutes ?? 180} onChange={(e) => set({ maxMinutes: Number(e.target.value) })} className={`${field} w-[110px]`}>
+                <Select value={d.maxMinutes ?? 180} onChange={(e) => set({ maxMinutes: Number(e.target.value) })} className={`${field} w-[110px]`}>
                   {STOP_AFTER.map((m) => (
                     <option key={m} value={m}>
                       {m < 60 ? `${m} min` : `${m / 60} hr`}
                     </option>
                   ))}
-                </select>
+                </Select>
                 of work
               </label>
             </Section>
 
             <Section title="Post results to">
-              <select value={d.postTo ?? "run"} onChange={(e) => set({ postTo: e.target.value as "run" | "main" })} aria-label="Post results to" className={`${field} w-full sm:w-[280px]`}>
+              <Select value={d.postTo ?? "run"} onChange={(e) => set({ postTo: e.target.value as "run" | "main" })} aria-label="Post results to" className={`${field} w-full sm:w-[280px]`}>
                 <option value="run">Only the run log</option>
                 <option value="main">The bot's main thread</option>
-              </select>
+              </Select>
               <p className="mt-1.5 text-[11.5px] leading-5 text-ink-tertiary">
                 Each run starts with fresh context in its own thread; full execution details stay in that run log.
               </p>
             </Section>
 
             <Section title="Serves goal">
-              <select value={d.goalId ?? ""} onChange={(e) => set({ goalId: e.target.value || undefined })} aria-label="Goal" className={`${field} w-full sm:w-[280px]`}>
+              <Select value={d.goalId ?? ""} onChange={(e) => set({ goalId: e.target.value || undefined })} aria-label="Goal" className={`${field} w-full sm:w-[280px]`}>
                 <option value="">No goal</option>
                 {goals
                   .filter((g) => g.status === "active" || g.id === d.goalId)
@@ -545,7 +580,7 @@ function AutomationForm({
                       {g.title}
                     </option>
                   ))}
-              </select>
+              </Select>
             </Section>
 
             <Section title="Attachments">
@@ -581,6 +616,8 @@ function AutomationForm({
         )}
       </div>
 
+      {saveError && <p role="alert" className="px-6 py-2 text-[12px] text-danger">{saveError}</p>}
+      {missingField && <div id="automation-save-hint" role="status" className="flex shrink-0 flex-wrap items-center gap-2 px-6 pb-2 text-[12px] text-ink-secondary"><span>{missingField}</span>{!d.name.trim() && <button type="button" className="rounded-md px-2 py-1 text-accent hover:bg-white/[0.06]" onClick={() => { const title = document.querySelector<HTMLInputElement>('[role="dialog"] [aria-label="Title"]'); title?.scrollIntoView({ block: "center", behavior: "smooth" }); title?.focus({ preventScroll: true }); }}>Add title</button>}</div>}
       <footer className="flex items-center gap-2 border-t border-white/[0.06] px-5 py-3">
         {existing && (
           <button type="button" onClick={remove} className="flex h-9 items-center gap-1.5 rounded-[10px] px-3 text-[12.5px] text-ink-tertiary transition hover:bg-danger/15 hover:text-danger">
@@ -591,8 +628,8 @@ function AutomationForm({
         <button type="button" onClick={onCancel} className="h-9 rounded-[10px] px-3.5 text-[13px] text-ink-secondary transition hover:bg-white/[0.06] hover:text-ink">
           Cancel
         </button>
-        <button type="button" disabled={!ready} onClick={save} className={primary}>
-          Save
+        <button type="button" disabled={!ready || saving} aria-describedby={missingField ? "automation-save-hint" : undefined} onClick={save} className={primary}>
+          {saving ? "Saving…" : "Save"}
         </button>
       </footer>
     </Card>

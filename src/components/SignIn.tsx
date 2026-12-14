@@ -3,6 +3,7 @@ import { Loader2, ShieldCheck } from "lucide-react";
 import type { AccountStatus } from "../desktop";
 import { setPrefs } from "../state/actions";
 import { getState } from "../state/store";
+import { bootDone, bootStatus } from "../lib/boot";
 
 const NONE: AccountStatus = { configured: false, user: null, signingIn: false };
 
@@ -38,7 +39,11 @@ export function AccountGate({ children }: { children: React.ReactNode }) {
     if (!current || current === "You") setPrefs({ displayName: user.name.split(" ")[0] || user.name });
   }, [user]);
 
-  if (!status) return <div className="h-full w-full bg-canvas" />;
+  // the boot splash (index.html) stays up meanwhile; say what it waits on
+  if (!status) {
+    bootStatus("Checking your sign-in…");
+    return <div className="h-full w-full bg-canvas" />;
+  }
   if (status.configured && !status.user) return <SignIn status={status} />;
   return <>{children}</>;
 }
@@ -48,6 +53,8 @@ function SignIn({ status }: { status: AccountStatus }) {
   const [error, setError] = useState<string | undefined>(undefined);
   const [copied, setCopied] = useState(false);
   const shown = error ?? status.error;
+
+  useEffect(() => bootDone({ celebrate: false }), []);
 
   const start = () => {
     setError(undefined);

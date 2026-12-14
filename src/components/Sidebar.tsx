@@ -1,6 +1,8 @@
 import { useMemo, useRef, useState } from "react";
 import { PinnedSidebar } from "./PinnedPages";
-import { ChevronDown, Crown, Hamburger, Inbox, Library, ListChecks, Network, Plus, Rocket, Search, SquarePen, X, Zap } from "lucide-react";
+import { ChevronDown, Crown, Hamburger, Inbox, Library, ListChecks, Network, Plus, Rocket, Search, Sparkles, SquarePen, Video, X, Zap } from "lucide-react";
+import { useAnnouncementsUnread } from "../lib/announcements";
+import { useCrewPlan } from "../state/crew";
 import { updatesAvailable } from "../lib/library";
 import { newThread, openSheet, selectBot, toast } from "../state/actions";
 import { useLibrary, useLibraryAvailable } from "../state/library";
@@ -22,6 +24,9 @@ export function Sidebar({ onContextMenu, showTrafficLights = true, macInset = fa
   const activeBotId = useApp((s) => s.activeBotId);
   const avatar = useApp((s) => s.avatar);
   const prefs = useApp((s) => s.prefs);
+  const announcementsUnread = useAnnouncementsUnread();
+  const crew = useCrewPlan();
+  const onCrew = crew?.plan === "crew";
   const apps = useApp((s) => s.apps);
   const right = useApp((s) => s.ui.right);
   const query = useApp((s) => s.ui.query);
@@ -208,6 +213,20 @@ export function Sidebar({ onContextMenu, showTrafficLights = true, macInset = fa
 
       {prefs.advanced && <Tools />}
 
+      {!onCrew && (
+        <div className="shrink-0 px-2.5 pt-1.5">
+          <button
+            type="button"
+            onClick={() => openSheet("settings", { section: "billing" })}
+            className="upgrade-btn flex h-9 w-full items-center gap-2 rounded-full px-3.5 text-left text-[13px] font-medium text-white"
+          >
+            <Sparkles size={14} strokeWidth={2.1} className="shrink-0" />
+            <span className="truncate">Upgrade to Crew</span>
+            <span className="ml-auto shrink-0 truncate text-[11px] font-normal text-white/75">Work as a team</span>
+          </button>
+        </div>
+      )}
+
       <div className="relative flex shrink-0 items-center gap-1.5 px-2.5 pb-3 pt-1.5">
         <button
           type="button"
@@ -216,7 +235,7 @@ export function Sidebar({ onContextMenu, showTrafficLights = true, macInset = fa
           className="relative grid size-9 shrink-0 place-items-center rounded-full bg-white/[0.06] text-[11px] font-semibold text-ink-secondary transition hover:bg-white/[0.1] hover:text-ink"
         >
           {initials(prefs.displayName)}
-          <span className="absolute right-0.5 top-0.5 size-2 rounded-full bg-[#ff5f57] ring-2 ring-rail" />
+          {announcementsUnread && <span className="absolute right-0.5 top-0.5 size-2 rounded-full bg-[#ff5f57] ring-2 ring-rail" />}
         </button>
         <button
           type="button"
@@ -285,6 +304,7 @@ function Tools() {
   const tools = [
     { id: "tasks", label: "Tasks", icon: ListChecks, count: 0 },
     { id: "automations", label: "Automations", icon: Zap, count: 0 },
+    { id: "meetings", label: "Meetings", icon: Video, count: 0 },
     { id: "team", label: "Team map", icon: Network, count: 0 },
     { id: "published", label: "Published apps", icon: Rocket, count: 0 },
     { id: "skills", label: "Skill Burgers", icon: Hamburger, count: 0 },

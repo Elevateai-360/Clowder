@@ -4,6 +4,7 @@ import type { TailnetMachines } from "../desktop";
 import { updateBot } from "../state/actions";
 import type { Bot } from "../types";
 
+import { Select } from "./Select";
 const btn = "inline-flex h-8 shrink-0 items-center gap-1.5 rounded-[8px] px-3 text-[12px] text-ink ring-1 ring-white/[0.1] transition hover:bg-white/[0.06] disabled:opacity-40";
 const field = "h-8 min-w-0 rounded-[8px] bg-field px-2 text-[12.5px] text-ink outline-none ring-1 ring-white/[0.08] focus:ring-white/25";
 const USER_RE = /^[A-Za-z_][A-Za-z0-9_.-]{0,31}$/;
@@ -67,7 +68,7 @@ export function RemoteComputerPicker({ bot }: { bot: Bot }) {
       ) : (
         <>
           <div className="flex gap-1.5">
-            <select
+            <Select
               value={host}
               onChange={(e) => {
                 setHost(e.target.value);
@@ -84,7 +85,7 @@ export function RemoteComputerPicker({ bot }: { bot: Bot }) {
                   {usable(m.os) && !m.ssh ? " · SSH off" : ""}
                 </option>
               ))}
-            </select>
+            </Select>
             <button type="button" aria-label="Look again" title="Look again" onClick={load} className="grid size-8 place-items-center rounded-[8px] text-ink-tertiary ring-1 ring-white/[0.1] hover:text-ink">
               <RefreshCw size={12} />
             </button>

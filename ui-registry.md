@@ -1,5 +1,55 @@
 # UI patterns
 
+## Meetings — 2026-12-14
+
+Files: `MeetingsPanel.tsx`, `MeetingCaptureBanner` in the same file. Reuses the
+normal tool page and existing sidebar/profile menu. The main page scrolls as a
+single column; new-meeting fields stack below `sm`. Desktop dark and 390px light
+layouts checked.
+
+| Property | Classes |
+| --- | --- |
+| Cards | `bg-card rounded-[14px] p-4 ring-1 ring-white/[0.08]` |
+| Fields | `bg-field rounded-[9px] px-3 py-2 text-[13px] leading-5 ring-1 ring-white/[0.08] focus:ring-accent/50` |
+| Text | Heading `text-[17px] font-semibold`; section `text-[14px] font-medium`; hints `text-[11.5px] leading-5 text-ink-tertiary` |
+| Actions | `rounded-[9px] px-3 py-2 text-[12.5px]`; primary `bg-accent text-accent-ink`; disabled `opacity-40` |
+| Summary inset | `bg-sunken rounded-[10px] p-4 ring-1 ring-white/[0.06]`; evidence `border-l-2 border-accent/30 pl-3` |
+| Recording status | Persistent banner `bg-accent/10 ring-1 ring-accent/20`; visible recording dot, elapsed time, View meeting and Stop |
+
+Three numbered sections keep capture, transcript and summary independent.
+Recording persists while navigating; the global banner remains visible. Edits
+must be saved before summarizing. Action items show evidence and require an
+explicit Add to my Tasks click; their tasks stay with the user for review.
+
+Local speech setup uses the same Transcript section: `bg-sunken rounded-[10px]
+p-3 ring-1 ring-white/[0.06]`, existing quiet buttons, and `text-[11.5px]
+leading-5 text-ink-tertiary` status text. Errors use `text-danger` and
+`role="alert"`; progress/readiness use `role="status"`. Setup, cancel and retry
+stay next to the speech provider selector; Transcribe is disabled until ready.
+Local audio privacy and cloud upload behavior are stated beside the action.
+Speech language sits in the same wrapping row as the provider and Transcribe
+action, using the existing field style and `text-[12px] text-ink-secondary` label.
+English is explicit; Auto-detect remains available. Disable the selector during
+transcription so the visible choice matches the running job.
+
+## External event watches — 2026-12-13
+
+Files: `ExternalWatchFields.tsx`, `AutomationEditor.tsx`, `AutomationsPanel.tsx`.
+Extends the existing automation editor with one source selector and only that
+source's fields. Labels use `text-[12.5px] text-ink-secondary`; hints use
+`text-[11.5px] leading-5 text-ink-tertiary`. Full-width fields reuse `bg-field
+rounded-[9px] px-3 py-2 text-[13px] ring-1 ring-white/[0.07]`, with
+`focus:ring-accent/50`. Connection inset uses `bg-sunken rounded-[10px] p-3
+ring-1 ring-white/[0.06]`; actions wrap. Errors use `text-danger` and accessible
+alert/status roles. Repository fields stack on narrow screens. The existing
+dialog scrolls internally and keeps Save visible. Watch errors wrap in the list;
+interrupted runs offer an explicit Resume new events action beside the run log.
+Checked desktop dark and 390px light layouts, including scrolling and fixed Save.
+Connection checks use an inline live result: `text-accent` for Passed,
+`text-danger` with `role="alert"` for Failed, and an explicit Retry connection
+button. The footer explains incomplete required fields in `text-[12px]
+text-ink-secondary`; Add title focuses and reveals the title field.
+
 ## Teaching workflow — 2026-12-13
 
 File: `src/components/TeachingFlow.tsx`, inside the existing Skills sheet.

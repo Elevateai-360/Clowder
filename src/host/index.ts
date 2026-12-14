@@ -6,6 +6,14 @@
  * through the IPC channels registered here.
  */
 import { clearBrowserData } from "./browser";
+import { ExternalEvents } from "./externalEvents";
+import { MeetingStore } from "./meetings";
+import { LocalSpeech } from "./localSpeech";
+import { LOCAL_SPEECH_ID } from "../lib/localSpeech";
+import { meetingUrl } from "../lib/meetings";
+import { readWatchApi } from "./composio";
+import { testWatchRead } from "./externalReaders";
+import { parseExternalWatch, watchApp } from "../lib/externalEvents";
 import { applyProxy, forgetBrowser } from "./browser";
 import { clearFinishedRuns } from "./engine";
 import { randomUUID } from "node:crypto";
@@ -460,6 +468,29 @@ export function registerHost(deps: HostDeps): HostApi {
   ipcMain.handle("mcp:import-scan", () => scanImports());
 
   ipcMain.handle("apps:status", () => appsStatus());
+  let externalEvents: ExternalEvents | undefined;
+  let eventsError: unknown;
+  try { externalEvents = new ExternalEvents({ dir, deviceId: device.id, snapshot: loadSnapshot, files: deps.files, read: readWatchApi }); }
+  catch (e) { eventsError = e; deps.log("External event journal could not be opened"); }
+  const events = () => { if (!externalEvents) throw Error(`External event storage needs repair: ${eventsError instanceof Error ? eventsError.message : "unavailable"}`); return externalEvents; };
+  ipcMain.handle("events:check", (_e, id: string, sig: string) => events().check(id, sig));
+  ipcMain.handle("events:test", async (_e, value: unknown) => {
+    try {
+      const w = parseExternalWatch(value);
+      if (w.kind === "file") throw Error("Choose an app to check its connection.");
+      const status = await refreshApps();
+      const accounts = status.accounts.filter((a) => a.appId === watchApp(w) && a.status === "ACTIVE");
+      if (accounts.length !== 1) throw Error(accounts.length ? "Use one active account for this app, then retry." : "No connected account found. Connect this app, then retry.");
+      w.accountId = accounts[0].accountId;
+      await testWatchRead(w, readWatchApi, AbortSignal.timeout(45_000));
+      return { ok: true, message: "Passed · connected with read access." };
+    } catch (e) { return { ok: false, message: e instanceof Error ? e.message : "Connection check failed. Retry." }; }
+  });
+  ipcMain.handle("events:begin", (_e, id: string, sig: string, batch: string, ids: string[]) => events().begin(id, sig, batch, ids));
+  ipcMain.handle("events:link", (_e, id: string, sig: string, batch: string, thread: string) => events().link(id, sig, batch, thread));
+  ipcMain.handle("events:complete", (_e, id: string, sig: string, batch: string, error?: string) => events().complete(id, sig, batch, error));
+  ipcMain.handle("events:resume", (_e, id: string, sig: string) => events().resume(id, sig));
+  ipcMain.handle("events:reset", (_e, id: string) => events().reset(id));
   ipcMain.handle("apps:refresh", () => refreshApps());
   ipcMain.handle("apps:set-key", async (_event, key: string) => {
     if (typeof key !== "string" || !key.trim() || key.length > 500) throw new Error("That isn't a Composio API key.");
@@ -704,6 +735,35 @@ export function registerHost(deps: HostDeps): HostApi {
   /* ------------------------------------------------------------ voice */
 
   initVoice({ secret: (value, url) => value.replace(/vault:([A-Za-z0-9_-]+)/g, (_m, id: string) => deps.secretFor(id, url)) });
+  const localSpeech = new LocalSpeech(dir, () => broadcast("meetings:changed", null));
+  ipcMain.handle("meetings:local-speech-status", () => localSpeech.status());
+  ipcMain.handle("meetings:local-speech-setup", () => localSpeech.setup());
+  ipcMain.handle("meetings:local-speech-cancel", () => localSpeech.stop());
+  let meetingStore: MeetingStore | undefined;
+  let meetingError: unknown;
+  try { meetingStore = new MeetingStore({ dir, changed: () => broadcast("meetings:changed", null), transcribe: (c, audio, mime, language, signal) => c.id === LOCAL_SPEECH_ID ? localSpeech.transcribe(audio, language, signal) : transcribe(c, audio, mime, language, signal) }); }
+  catch (e) { meetingError = e; deps.log("Meeting storage could not be opened"); }
+  const meetings = () => { if (!meetingStore) throw Error(`Meeting storage needs repair: ${meetingError instanceof Error ? meetingError.message : "unavailable"}`); return meetingStore; };
+  ipcMain.handle("meetings:list", () => meetings().list());
+  ipcMain.handle("meetings:get", (_e, id) => meetings().get(id));
+  ipcMain.handle("meetings:create", (_e, title, url) => meetings().create(title, url));
+  ipcMain.handle("meetings:recover", (_e, except) => meetings().recover(except));
+  ipcMain.handle("meetings:begin", (_e, id) => meetings().begin(id));
+  ipcMain.handle("meetings:append", (_e, id, index, start, end, audio, mime) => meetings().append(id, index, start, end, audio, mime));
+  ipcMain.handle("meetings:finish", (_e, id, interrupted) => meetings().finish(id, interrupted === true));
+  ipcMain.handle("meetings:transcript", (_e, id, text) => meetings().setTranscript(id, text));
+  ipcMain.handle("meetings:transcribe", (_e, id, connectionId, language) => {
+    if (connectionId === LOCAL_SPEECH_ID) return meetings().transcribe(id, { id: LOCAL_SPEECH_ID, kind: "custom", name: "faster-whisper", baseUrl: "", models: [], enabled: true, hasKey: false, createdAt: 0 }, typeof language === "string" ? language : "");
+    const connections = (loadSnapshot() as { connections?: import("../types").ProviderConnection[] } | null)?.connections ?? [];
+    const c = connections.find((c) => c.id === connectionId && c.enabled && c.hasKey && ["openrouter", "groq", "openai"].includes(c.kind));
+    if (!c) throw Error("Connect OpenRouter, OpenAI or Groq for transcription in AI providers.");
+    return meetings().transcribe(id, c, typeof language === "string" ? language : "");
+  });
+  ipcMain.handle("meetings:cancel-transcription", (_e, id) => meetings().cancelTranscription(id));
+  ipcMain.handle("meetings:summary-run", (_e, id, revision, thread) => meetings().summaryRun(id, revision, thread));
+  ipcMain.handle("meetings:summary", (_e, id, revision, thread, reply, value, error) => meetings().saveSummary(id, revision, thread, reply, value, error));
+  ipcMain.handle("meetings:remove", (_e, id) => meetings().remove(id));
+  ipcMain.handle("meetings:open", (_e, url) => { const link = meetingUrl(url); if (!link) throw Error("Enter a meeting link first."); return deps.openExternal(link); });
   ipcMain.handle("voice:transcribe", (_event, connection, audio: string, mime: string, lang: string) =>
     transcribe(connection, String(audio ?? ""), String(mime ?? ""), String(lang ?? "")),
   );
@@ -864,6 +924,9 @@ export function registerHost(deps: HostDeps): HostApi {
   ipcMain.handle("db:confirm-deletes", () => confirmDeletes());
 
   app.on("before-quit", () => {
+    meetingStore?.stop();
+    localSpeech.stop();
+    externalEvents?.stop();
     // end runs as "interrupted" rather than leaving them "unknown"
     cancelAll();
     stopAccount();

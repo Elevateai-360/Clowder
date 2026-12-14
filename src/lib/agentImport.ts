@@ -12,6 +12,11 @@
  *   - an external CLI agent keeps only a known preset, with this app's own command line
  */
 import { ACP_PRESETS } from "../host/protocol";
+import { parseExternalWatch } from "./externalEvents";
+
+function importedWatch(v: unknown) {
+  try { const w = parseExternalWatch(v); delete w.armedAt; if (w.kind === "file") delete w.deviceId; else delete w.accountId; return w; } catch { return undefined; }
+}
 import { allConnections, DEMO_MODEL, splitModelRef } from "./providers";
 import { isTaskStatus } from "./taskTriggers";
 import type { AppState } from "../state/store";
@@ -318,7 +323,7 @@ export function planImport(
       prompt: str(x.prompt, 20_000),
       schedule: schedule(x.schedule),
       enabled: false,
-      nextRun: x.trigger === "task-status" ? Number.MAX_SAFE_INTEGER : now,
+      nextRun: x.trigger === "task-status" || x.trigger === "external" ? Number.MAX_SAFE_INTEGER : now,
       ...(x.type === "goal" ? { type: "goal" as const } : {}),
       ...(x.postTo === "main" ? { postTo: "main" as const } : {}),
       ...(typeof x.maxMinutes === "number" ? { maxMinutes: Math.min(1440, Math.max(1, Math.round(x.maxMinutes))) } : {}),
@@ -330,6 +335,7 @@ export function planImport(
           }
         : {}),
       ...(x.trigger === "webhook" ? { trigger: "webhook" as const } : {}),
+      ...(x.trigger === "external" ? { trigger: "external" as const, externalWatch: importedWatch(x.externalWatch) } : {}),
       ...(x.trigger === "task-status" ? { trigger: "task-status" as const, ...(isTaskStatus(x.taskStatus) ? { taskStatus: x.taskStatus } : {}) } : {}),
       ...(x.runOn === "pc" || x.runOn === "cloud" ? { runOn: x.runOn } : {}),
     }));

@@ -3,6 +3,7 @@ import { KeyRound, Trash2 } from "lucide-react";
 import type { ServiceKey } from "../host/serviceKeys";
 import { toast } from "../state/actions";
 
+import { Select } from "./Select";
 type GroupCmp = (p: { title: string; children: React.ReactNode }) => React.ReactElement;
 
 const btn = "h-8 shrink-0 rounded-[8px] px-3 text-[12px] text-ink ring-1 ring-white/[0.1] transition hover:bg-white/[0.06] disabled:opacity-40";
@@ -133,10 +134,10 @@ export function ServiceKeysGroup({ Group }: { Group: GroupCmp }) {
           </label>
           <label className="flex flex-col gap-1">
             <span className={label}>Format</span>
-            <select className={field} value={draft.scheme} onChange={(e) => set({ scheme: e.target.value as "bearer" | "raw" })} disabled={busy}>
+            <Select className={field} value={draft.scheme} onChange={(e) => set({ scheme: e.target.value as "bearer" | "raw" })} disabled={busy}>
               <option value="bearer">Bearer &lt;key&gt;</option>
               <option value="raw">The key as is</option>
-            </select>
+            </Select>
           </label>
           <label className="flex flex-col gap-1 sm:col-span-2">
             <span className={label}>Note for agents (optional)</span>

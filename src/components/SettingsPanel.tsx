@@ -13,7 +13,7 @@ import {
   CreditCard,
   Database,
   Download,
-  Laptop,
+  LayoutGrid,
   Lock,
   Network,
   Palette,
@@ -50,32 +50,53 @@ import { Switch } from "./Sheet";
 import { AuditSection, DatabaseSection, PermissionsSection } from "./TrustPanels";
 import { SpendDashboard } from "./SpendDashboard";
 
+import { Select } from "./Select";
 type Item = { id: string; label: string; icon: typeof Cpu; /** only shown in advanced mode */ advanced?: boolean };
-type Group = { title: string; home: string; icon: typeof Cpu; items: Item[] };
+type Group = { title: string; items: Item[] };
 
-/** Basic mode shows the everyday sections; advanced mode adds the controls most people never need. */
+/**
+ * The sidebar: plain section labels, every page an equal item. Basic mode shows
+ * the everyday pages; advanced mode adds the controls most people never need.
+ * Page ids are stable (deep links and the stored section use them).
+ */
 const GROUPS: Group[] = [
   {
-    title: "This computer",
-    home: "computer",
-    icon: Laptop,
+    title: "General",
+    items: [
+      { id: "computer", label: "Overview", icon: LayoutGrid },
+      { id: "account", label: "You & your agents", icon: User },
+      { id: "billing", label: "Plan & billing", icon: CreditCard },
+    ],
+  },
+  {
+    title: "AI & agents",
+    items: [
+      { id: "ai", label: "AI providers", icon: Sparkles },
+      { id: "features", label: "Features", icon: ToggleLeft },
+      { id: "spending", label: "Spending", icon: Wallet },
+      { id: "vault", label: "Vault", icon: Lock },
+      { id: "permissions", label: "Permissions", icon: ShieldCheck, advanced: true },
+    ],
+  },
+  {
+    title: "Computers",
     items: [
       { id: "devices", label: "Devices", icon: Network },
       { id: "desktops", label: "Desktops & browser", icon: MonitorIcon },
       { id: "phone", label: "Phone & devices", icon: Smartphone, advanced: true },
-      { id: "ai", label: "AI", icon: Sparkles },
-      { id: "permissions", label: "Permissions", icon: ShieldCheck, advanced: true },
-      { id: "vault", label: "Vault", icon: Lock },
-      { id: "spending", label: "Spending", icon: Wallet },
-      { id: "import", label: "Import & export", icon: Upload },
       { id: "storage", label: "Storage", icon: HardDriveIcon },
+      { id: "import", label: "Import & export", icon: Upload },
       { id: "database", label: "Data", icon: Database, advanced: true },
       { id: "audit", label: "Audit log", icon: ScrollText, advanced: true },
-      { id: "features", label: "Features", icon: ToggleLeft },
     ],
   },
-  { title: "You and your agents", home: "account", icon: User, items: [{ id: "billing", label: "Plan & billing", icon: CreditCard }] },
-  { title: "This app", home: "updates", icon: RefreshCw, items: [{ id: "appearance", label: "Appearance", icon: Palette }] },
+  {
+    title: "App",
+    items: [
+      { id: "appearance", label: "Appearance", icon: Palette },
+      { id: "updates", label: "Updates", icon: RefreshCw },
+    ],
+  },
 ];
 
 const ADVANCED_ONLY = new Set(GROUPS.flatMap((g) => g.items).filter((i) => i.advanced).map((i) => i.id));
@@ -101,21 +122,15 @@ export function SettingsPanel() {
     return () => document.removeEventListener("keydown", onKey);
   }, []);
 
-  const bots = useApp((s) => s.bots);
   const updates = useUpdates();
   const q = query.trim().toLowerCase();
   const groups = GROUPS.map((g) => ({
     ...g,
     items: g.items.filter((i) => (prefs.advanced || !i.advanced) && (!q || `${i.label} ${g.title}`.toLowerCase().includes(q))),
-  })).filter((g) => g.items.length || !q || g.title.toLowerCase().includes(q));
+  })).filter((g) => g.items.length);
   // a section hidden by switching advanced mode off falls back to the overview
   const shown = !prefs.advanced && ADVANCED_ONLY.has(section) ? "computer" : section;
   const ready = updates.phase === "available" || updates.phase === "ready";
-  const subs: Record<string, string> = {
-    computer: `${bots.length} agent${bots.length === 1 ? "" : "s"}`,
-    account: "About you, rules, alerts",
-    updates: `${__APP_VERSION__} · ${ready ? "Update ready" : "Up to date"}`,
-  };
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
@@ -127,39 +142,32 @@ export function SettingsPanel() {
             <input ref={searchRef} value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search settings" className="w-full bg-transparent text-[12.5px] text-ink outline-none placeholder:text-ink-tertiary" />
             <kbd className="rounded border border-white/10 px-1 font-mono text-[10px]">/</kbd>
           </label>
-          <div className="min-h-0 flex-1 overflow-y-auto">
+          <div className="min-h-0 flex-1 overflow-y-auto pb-2">
             {groups.map((g) => (
               <div key={g.title} className="mb-3">
-                <button
-                  type="button"
-                  onClick={() => setUi({ settingsSection: g.home })}
-                  aria-pressed={shown === g.home}
-                  className={`mb-0.5 flex w-full items-center gap-2.5 rounded-[9px] px-1.5 py-1.5 text-left transition ${shown === g.home ? "bg-white/[0.08]" : "hover:bg-white/[0.04]"}`}
-                >
-                  <span className="grid size-7 shrink-0 place-items-center rounded-[8px] bg-white/[0.06] text-ink-secondary">
-                    <g.icon size={13.5} strokeWidth={1.9} />
-                  </span>
-                  <span className="min-w-0">
-                    <span className="block truncate text-[12.5px] font-medium text-ink">{g.title}</span>
-                    <span className="block truncate text-[10.5px] text-ink-tertiary">{subs[g.home]}</span>
-                  </span>
-                </button>
-                {g.items.map(({ id, label, icon: Icon, advanced }) => (
-                  <button
-                    key={id}
-                    type="button"
-                    onClick={() => setUi({ settingsSection: id })}
-                    aria-pressed={shown === id}
-                    className={`flex w-full items-center gap-2 rounded-[8px] px-2 py-1.5 text-left text-[12.5px] transition ${
-                      shown === id ? "bg-white/[0.08] text-ink" : "text-ink-secondary hover:bg-white/[0.04] hover:text-ink"
-                    } ${advanced ? "animate-rise-in" : ""}`}
-                  >
-                    <Icon size={13.5} strokeWidth={1.9} />
-                    {label}
-                  </button>
-                ))}
+                <p className="px-2 pb-1 pt-1.5 text-[10.5px] font-medium uppercase tracking-[0.08em] text-ink-tertiary">{g.title}</p>
+                {g.items.map(({ id, label, icon: Icon, advanced }) => {
+                  const active = shown === id;
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => setUi({ settingsSection: id })}
+                      aria-current={active ? "page" : undefined}
+                      className={`relative flex h-8 w-full items-center gap-2.5 rounded-[8px] pl-3 pr-2 text-left text-[12.5px] transition ${
+                        active ? "bg-white/[0.08] font-medium text-ink" : "text-ink-secondary hover:bg-white/[0.04] hover:text-ink"
+                      } ${advanced ? "animate-rise-in" : ""}`}
+                    >
+                      {active && <span aria-hidden className="absolute left-0 top-2 bottom-2 w-[3px] rounded-r-full bg-accent" />}
+                      <Icon size={14} strokeWidth={1.9} className={active ? "text-accent" : ""} />
+                      <span className="min-w-0 flex-1 truncate">{label}</span>
+                      {id === "updates" && ready && <span className="rounded-full bg-accent px-1.5 text-[10px] font-semibold leading-4 text-accent-ink">New</span>}
+                    </button>
+                  );
+                })}
               </div>
             ))}
+            {!groups.length && <p className="px-2 py-3 text-[12px] text-ink-tertiary">No settings match “{query}”.</p>}
           </div>
           <div className="flex items-center justify-between border-t border-white/[0.06] px-2 pt-2.5">
             <span className="text-[12.5px] text-ink-secondary">Advanced mode</span>
@@ -169,11 +177,11 @@ export function SettingsPanel() {
 
         <div className="flex min-w-0 flex-1 flex-col">
           <div className="flex items-center gap-2 border-b border-white/[0.06] px-5 py-3 pr-14 sm:hidden">
-            <select value={shown} onChange={(e) => setUi({ settingsSection: e.target.value })} className="flex-1 rounded-md bg-field px-2 py-1.5 text-[13px] text-ink">
-              {GROUPS.flatMap((g) => [{ id: g.home, label: g.title, icon: g.icon } as Item, ...g.items.filter((i) => prefs.advanced || !i.advanced)]).map((i) => (
+            <Select value={shown} onChange={(e) => setUi({ settingsSection: e.target.value })} className="flex-1 rounded-md bg-field px-2 py-1.5 text-[13px] text-ink">
+              {GROUPS.flatMap((g) => g.items.filter((i) => prefs.advanced || !i.advanced)).map((i) => (
                 <option key={i.id} value={i.id}>{i.label}</option>
               ))}
-            </select>
+            </Select>
           </div>
           <button type="button" onClick={closeSheet} aria-label="Close settings" className="absolute right-3 top-3 z-10 grid size-8 place-items-center rounded-lg text-ink-tertiary transition hover:bg-white/[0.07] hover:text-ink">
             <X size={16} />
@@ -250,29 +258,24 @@ function Overview() {
   const connections = useApp((s) => s.connections);
   const bots = useApp((s) => s.bots);
   const threads = useApp((s) => s.threads);
-  const chief = bots.find((b) => b.chief);
-  const [banner, setBanner] = useState(true);
-  const fileRef = useRef<HTMLInputElement>(null);
   // the built-in demo isn't a real account
   const ready = allConnections(connections).filter((c) => c.enabled && c.kind !== "demo").length;
   const appsConnected = useApp((s) => s.apps.filter((a) => a.connected && a.id !== "composio").length);
   const devices = useDevices();
+  const updates = useUpdates();
   const synced = devices.db?.phase === "online" || devices.db?.phase === "connecting" || devices.db?.phase === "offline";
   const computers = devices.list?.length ?? 1;
   const devicesSummary = !synced ? "This computer only" : computers > 1 ? `${computers} computers` : "This computer";
 
   return (
     <>
-      <Title title="This computer" sub={`Clowder ${__APP_VERSION__} · ${bots.length} agents`} />
-      {banner && (
-        <div className="mb-5 flex items-center justify-between rounded-[10px] bg-white/[0.04] px-3.5 py-2.5 text-[12.5px] text-ink-secondary ring-1 ring-white/[0.06]">
-          Settings are now grouped: This computer, your account and this app.
-          <button type="button" aria-label="Dismiss" onClick={() => setBanner(false)} className="text-ink-tertiary hover:text-ink"><X size={13} /></button>
-        </div>
-      )}
+      <Title title="Overview" sub={`Clowder ${__APP_VERSION__} · ${bots.length} agent${bots.length === 1 ? "" : "s"}`} />
       <Group title="At a glance">
+        <LinkRow label="You & your agents" value={prefs.displayName && prefs.displayName !== "You" ? `Agents call you ${prefs.displayName}` : "Add your name"} to="account" />
         <LinkRow label="Devices" value={devicesSummary} to="devices" />
-        <LinkRow label="AI" value={ready ? `${ready} ready` : "Demo only — connect one"} to="ai" />
+        <LinkRow label="AI providers" value={ready ? `${ready} ready` : "Demo only — connect one"} to="ai" />
+        <LinkRow label="Updates" value={updates.phase === "available" || updates.phase === "ready" ? "Update ready" : `${__APP_VERSION__} · up to date`} to="updates" />
+        <LinkRow label="Appearance" value={prefs.theme === "system" ? "Follows your computer" : `${prefs.theme[0].toUpperCase()}${prefs.theme.slice(1)} mode`} to="appearance" />
         {prefs.advanced && (
           <>
             <button type="button" onClick={() => openSheet("apps")} className="flex w-full items-center justify-between px-3.5 py-3 text-left text-[13px] text-ink transition hover:bg-white/[0.03]">
@@ -284,45 +287,6 @@ function Overview() {
             <LinkRow label="Threads" value={`${Object.keys(threads).length} across ${bots.length} agents`} />
           </>
         )}
-      </Group>
-      <Group title="In the sidebar">
-        <Row label="Sidebar color" hint="Tints the top of the sidebar.">
-          <div className="flex items-center gap-1.5">
-            <button type="button" aria-label="No tint" onClick={() => setPrefs({ sidebarColor: null })} className={`grid size-6 place-items-center rounded-full border border-white/25 text-ink-tertiary ${!prefs.sidebarColor ? "ring-2 ring-white/70 ring-offset-2 ring-offset-panel" : ""}`}>
-              <span className="block h-px w-3 rotate-45 bg-current" />
-            </button>
-            {SIDEBAR_COLORS.map((c) => (
-              <button key={c} type="button" aria-label={`Tint ${c}`} onClick={() => setPrefs({ sidebarColor: c })} style={{ background: c }} className={`size-6 rounded-full transition ${prefs.sidebarColor === c ? "ring-2 ring-white/80 ring-offset-2 ring-offset-panel" : "hover:scale-110"}`} />
-            ))}
-          </div>
-        </Row>
-        <Row label="Sidebar picture" hint="An image faded into the top of the sidebar.">
-          <div className="flex gap-1.5">
-            {prefs.sidebarImage && <button type="button" onClick={() => setPrefs({ sidebarImage: null })} className={ghostBtn}>Remove</button>}
-            <button type="button" onClick={() => fileRef.current?.click()} className={pillBtn}>Use an image</button>
-            <input
-              ref={fileRef}
-              type="file"
-              accept="image/*"
-              hidden
-              onChange={(e) => {
-                const file = e.target.files?.[0];
-                // let the same file be picked again later (the input only reports a change)
-                e.target.value = "";
-                if (!file) return;
-                void sidebarPicture(file)
-                  .then((url) => {
-                    setPrefs({ sidebarImage: url });
-                    toast("Sidebar picture set");
-                  })
-                  .catch(() => toast("That file couldn't be used as a picture. Try a PNG or JPG."));
-              }}
-            />
-          </div>
-        </Row>
-        <Row label={`Show ${chief?.name ?? "the Chief of Staff"} in the sidebar`} hint="Your helper. Hidden, it keeps working and search still finds it.">
-          <Switch label="Show Chief of Staff" checked={prefs.showChief} onChange={(v) => setPrefs({ showChief: v })} />
-        </Row>
       </Group>
       {prefs.advanced && <Stats />}
     </>
@@ -393,11 +357,11 @@ function AI() {
       </Group>
       <Group title="New agents">
         <Row label="Default model" hint="Used when you create an agent.">
-          <select value={defaultModel} onChange={(e) => setPrefs({ defaultModel: e.target.value })} className="max-w-[240px] rounded-[8px] bg-field px-2 py-1.5 text-[12.5px] text-ink ring-1 ring-white/[0.07]">
+          <Select value={defaultModel} onChange={(e) => setPrefs({ defaultModel: e.target.value })} className="max-w-[240px] rounded-[8px] bg-field px-2 py-1.5 text-[12.5px] text-ink ring-1 ring-white/[0.07]">
             {all.flatMap((c) => c.models.map((m) => (
               <option key={`${c.id}-${m.id}`} value={modelRef(c.id, m.id)}>{c.name} · {m.label}</option>
             )))}
-          </select>
+          </Select>
         </Row>
       </Group>
     </>
@@ -665,10 +629,10 @@ function FeaturesSection() {
       </Group>
       <Group title="Chat">
         <Row label="Sending while an agent works" hint="Ctrl+Enter does the other one for a single message.">
-          <select value={whileBusy} onChange={(e) => setPrefs({ whileBusy: e.target.value as "queue" | "steer" })} aria-label="Sending while an agent works" className="h-8 rounded-[8px] bg-field px-2 text-[12.5px] text-ink outline-none ring-1 ring-white/[0.07]">
+          <Select value={whileBusy} onChange={(e) => setPrefs({ whileBusy: e.target.value as "queue" | "steer" })} aria-label="Sending while an agent works" className="h-8 rounded-[8px] bg-field px-2 text-[12.5px] text-ink outline-none ring-1 ring-white/[0.07]">
             <option value="queue">Queue it for after the reply</option>
             <option value="steer">Steer the running reply</option>
-          </select>
+          </Select>
         </Row>
         <Row label="Suggested replies" hint="After a reply, suggest what you might say next. Uses the provider's smallest model — a little of your plan or credit.">
           <Switch label="Suggested replies" checked={suggest} onChange={(v) => setPrefs({ suggestReplies: v })} />
@@ -815,13 +779,13 @@ function CrewRulesGroup({ crew, captain }: { crew: CrewInfo; captain: boolean })
     return (
       <Row label={label}>
         {captain ? (
-          <select value={rules[key]} onChange={(e) => void setCrewRules({ [key]: e.target.value } as Partial<CrewRulesT>)} aria-label={label} className={RULE_SELECT}>
+          <Select value={rules[key]} onChange={(e) => void setCrewRules({ [key]: e.target.value } as Partial<CrewRulesT>)} aria-label={label} className={RULE_SELECT}>
             {options.map(([v, t]) => (
               <option key={v} value={v}>
                 {t}
               </option>
             ))}
-          </select>
+          </Select>
         ) : (
           <span className="text-[12.5px] text-ink-secondary">{options.find(([v]) => v === rules[key])?.[1]}</span>
         )}
@@ -1310,6 +1274,54 @@ function Updates() {
   );
 }
 
+/** Sidebar tint, picture and the Chief of Staff toggle (Appearance → Sidebar). */
+function SidebarLookRows() {
+  const prefs = useApp((s) => s.prefs);
+  const chief = useApp((s) => s.bots.find((b) => b.chief));
+  const fileRef = useRef<HTMLInputElement>(null);
+  return (
+    <>
+        <Row label="Sidebar color" hint="Tints the top of the sidebar.">
+          <div className="flex items-center gap-1.5">
+            <button type="button" aria-label="No tint" onClick={() => setPrefs({ sidebarColor: null })} className={`grid size-6 place-items-center rounded-full border border-white/25 text-ink-tertiary ${!prefs.sidebarColor ? "ring-2 ring-white/70 ring-offset-2 ring-offset-panel" : ""}`}>
+              <span className="block h-px w-3 rotate-45 bg-current" />
+            </button>
+            {SIDEBAR_COLORS.map((c) => (
+              <button key={c} type="button" aria-label={`Tint ${c}`} onClick={() => setPrefs({ sidebarColor: c })} style={{ background: c }} className={`size-6 rounded-full transition ${prefs.sidebarColor === c ? "ring-2 ring-white/80 ring-offset-2 ring-offset-panel" : "hover:scale-110"}`} />
+            ))}
+          </div>
+        </Row>
+        <Row label="Sidebar picture" hint="An image faded into the top of the sidebar.">
+          <div className="flex gap-1.5">
+            {prefs.sidebarImage && <button type="button" onClick={() => setPrefs({ sidebarImage: null })} className={ghostBtn}>Remove</button>}
+            <button type="button" onClick={() => fileRef.current?.click()} className={pillBtn}>Use an image</button>
+            <input
+              ref={fileRef}
+              type="file"
+              accept="image/*"
+              hidden
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                // let the same file be picked again later (the input only reports a change)
+                e.target.value = "";
+                if (!file) return;
+                void sidebarPicture(file)
+                  .then((url) => {
+                    setPrefs({ sidebarImage: url });
+                    toast("Sidebar picture set");
+                  })
+                  .catch(() => toast("That file couldn't be used as a picture. Try a PNG or JPG."));
+              }}
+            />
+          </div>
+        </Row>
+        <Row label={`Show ${chief?.name ?? "the Chief of Staff"} in the sidebar`} hint="Your helper. Hidden, it keeps working and search still finds it.">
+          <Switch label="Show Chief of Staff" checked={prefs.showChief} onChange={(v) => setPrefs({ showChief: v })} />
+        </Row>
+    </>
+  );
+}
+
 function Appearance() {
   const prefs = useApp((s) => s.prefs);
   const chat = { toolCalls: true, width: "standard" as const, font: "default" as const, ...prefs.chat };
@@ -1344,36 +1356,40 @@ function Appearance() {
         <Row label="Reduce motion" hint="Turns off animations and transitions.">
           <Switch label="Reduce motion" checked={prefs.reduceMotion} onChange={(v) => setPrefs({ reduceMotion: v })} />
         </Row>
+        <Row label="Clowder cursor" hint="Our own pointer inside the app. Turn off to keep your system's, for example a large one.">
+          <Switch label="Clowder cursor" checked={prefs.cursor !== false} onChange={(v) => setPrefs({ cursor: v })} />
+        </Row>
       </Group>
       <Group title="Chat">
         <Row label="Show tool steps" hint="The searches, files and clicks behind each reply. Failures always show.">
           <Switch label="Show tool steps" checked={chat.toolCalls} onChange={(v) => setPrefs({ chat: { ...chat, toolCalls: v } })} />
         </Row>
         <Row label="Chat width" hint="How wide messages can grow on this computer.">
-          <select value={chat.width} onChange={(e) => setPrefs({ chat: { ...chat, width: e.target.value as typeof chat.width } })} aria-label="Chat width" className={selectCls}>
+          <Select value={chat.width} onChange={(e) => setPrefs({ chat: { ...chat, width: e.target.value as typeof chat.width } })} aria-label="Chat width" className={selectCls}>
             <option value="standard">Standard</option>
             <option value="wide">Wide</option>
             <option value="full">Full width</option>
-          </select>
+          </Select>
         </Row>
         <Row label="Interface font" hint="The font for the whole app on this computer.">
-          <select value={chat.font} onChange={(e) => setPrefs({ chat: { ...chat, font: e.target.value as typeof chat.font } })} aria-label="Interface font" className={selectCls}>
+          <Select value={chat.font} onChange={(e) => setPrefs({ chat: { ...chat, font: e.target.value as typeof chat.font } })} aria-label="Interface font" className={selectCls}>
             <option value="default">Default</option>
             <option value="system">System</option>
             <option value="serif">Serif</option>
             <option value="mono">Monospace</option>
-          </select>
+          </Select>
         </Row>
       </Group>
       <Group title="Sidebar">
+        <SidebarLookRows />
         <Row label="Thread lists" hint="The selected agent's threads under the agents. Hiding them keeps every thread.">
           <Switch label="Thread lists" checked={sidebar.threads} onChange={(v) => setPrefs({ sidebar: { ...sidebar, threads: v } })} />
         </Row>
         <Row label="Shortcuts" hint="Automations and Tasks as labelled rows, or as icons only.">
-          <select value={sidebar.tools} onChange={(e) => setPrefs({ sidebar: { ...sidebar, tools: e.target.value as typeof sidebar.tools } })} aria-label="Shortcuts" className={selectCls}>
+          <Select value={sidebar.tools} onChange={(e) => setPrefs({ sidebar: { ...sidebar, tools: e.target.value as typeof sidebar.tools } })} aria-label="Shortcuts" className={selectCls}>
             <option value="rows">Rows</option>
             <option value="icons">Icons</option>
-          </select>
+          </Select>
         </Row>
       </Group>
       <PinnedPagesGroup Group={Group} Row={Row} />

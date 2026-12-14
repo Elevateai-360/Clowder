@@ -5,6 +5,7 @@ import { openSheet, selectThread, setPrefs } from "../state/actions";
 import { startFirstTask } from "../state/onboarding";
 import { useApp } from "../state/store";
 
+import { Select } from "./Select";
 const button = "inline-flex min-h-8 items-center justify-center gap-1.5 rounded-[8px] px-3 py-1.5 text-[12px] font-medium focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-40";
 
 /** Stays with the user's first real request through provider setup, running, and review. */
@@ -50,23 +51,23 @@ export function FirstTaskGuide() {
       {phase === "draft" ? (
         <div className="mt-3 space-y-2.5">
           <label className="block text-[12px] text-ink-secondary">Starter request
-            <select aria-label="Starter request" value={selected < 0 ? "" : String(selected)} onChange={(e) => {
+            <Select aria-label="Starter request" value={selected < 0 ? "" : String(selected)} onChange={(e) => {
               const choice = choices[Number(e.target.value)];
               if (e.target.value !== "" && choice) patch({ botId: choice.botId, prompt: choice.prompt });
             }} className="mt-1 h-8 w-full min-w-0 rounded-[8px] bg-field px-2 text-ink ring-1 ring-white/[0.08]">
               <option value="">Your own request</option>
               {choices.map((choice, i) => <option key={i} value={i}>{choice.prompt}</option>)}
-            </select>
+            </Select>
           </label>
           <label className="block text-[12px] text-ink-secondary">Your request
             <textarea aria-label="Your first task request" value={task.prompt} onChange={(e) => patch({ prompt: e.target.value.slice(0, 8000) })} rows={2} className="mt-1 block w-full resize-y rounded-[10px] bg-field px-3 py-2 text-[13px] leading-5 text-ink outline-none ring-1 ring-white/[0.08] focus:ring-accent/50" />
           </label>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <label className="flex items-center gap-2 text-[12px] text-ink-secondary">Agent
-              <select aria-label="First task agent" value={task.botId} onChange={(e) => patch({ botId: e.target.value })} className="h-8 max-w-48 rounded-[8px] bg-field px-2 text-ink ring-1 ring-white/[0.08]">
+              <Select aria-label="First task agent" value={task.botId} onChange={(e) => patch({ botId: e.target.value })} className="h-8 max-w-48 rounded-[8px] bg-field px-2 text-ink ring-1 ring-white/[0.08]">
                 {!bot && <option value={task.botId}>Choose an agent</option>}
                 {bots.filter((b) => !b.hidden).map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
-              </select>
+              </Select>
             </label>
             {ready ? <button type="button" disabled={!task.prompt.trim()} onClick={() => { void startFirstTask().catch((e: unknown) => setError(e instanceof Error ? e.message : "Couldn't start your task.")); }} className={`${button} bg-accent text-accent-ink hover:brightness-110`}>Start task <ArrowRight size={13} /></button>
               : <button type="button" onClick={() => openSheet(bot?.paused ? "agent" : "providers", { botId: bot?.id })} className={`${button} bg-accent text-accent-ink hover:brightness-110`}>{bot?.paused ? "Resume agent" : "Connect AI to start"}</button>}
