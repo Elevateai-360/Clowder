@@ -1,4 +1,5 @@
 import { FindBar } from "./components/ThreadMenu";
+import { confirmDialog } from "./components/ConfirmDialog";
 import { MeetingCaptureBanner, MeetingsPanel, recoverMeetingCapture } from "./components/MeetingsPanel";
 import { ConfirmHost } from "./components/ConfirmDialog";
 import { stopMeetingCapture } from "./lib/meetingCapture";
@@ -285,9 +286,11 @@ export default function App() {
           setCrewRemoving(botId); // shared with the crew: remove just for me, or stop sharing
           break;
         }
-        if (!window.confirm(`Delete ${target.name}? Its threads and settings go too. This can't be undone.`)) break;
-        removeBot(botId);
-        toast(`${target.name} deleted`);
+        void confirmDialog({ title: `Delete ${target.name}?`, body: "Its threads and settings go too. This can't be undone.", confirmLabel: "Delete agent", danger: true }).then((ok) => {
+          if (!ok) return;
+          removeBot(botId);
+          toast(`${target.name} deleted`);
+        });
         break;
       default:
         break;

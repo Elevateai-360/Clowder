@@ -30,7 +30,8 @@ if sys.argv[1] == "setup":
 else:
     request = json.load(sys.stdin)
     segments, info = model.transcribe(io.BytesIO(base64.b64decode(request["audio"])), language=request.get("language") or None, beam_size=5, vad_filter=True, vad_parameters={"threshold": 0.15, "min_speech_duration_ms": 100, "min_silence_duration_ms": 500}, temperature=0, condition_on_previous_text=False)
-    print(json.dumps({"text": " ".join(s.text.strip() for s in segments)}, ensure_ascii=False))
+    timed = [{"start": s.start, "end": s.end, "text": s.text.strip()} for s in segments]
+    print(json.dumps({"text": " ".join(t["text"] for t in timed), "segments": timed}, ensure_ascii=False))
 `;
 
 export class LocalSpeech {
@@ -109,7 +110,8 @@ export class LocalSpeech {
     finally { this.controllers.delete(controller); }
     return this.status();
   }
-  async transcribe(audio: string, language: string, signal: AbortSignal): Promise<string> {
+  /** Text plus timed parts (milliseconds from the start of this clip). */
+  async transcribe(audio: string, language: string, signal: AbortSignal): Promise<{ text: string; parts: { startMs: number; endMs: number; text: string }[] }> {
     signal.throwIfAborted();
     if (this.current.phase !== "ready") throw Error("Set up faster-whisper in the Transcript section first.");
     if (typeof audio !== "string" || !audio.length || audio.length > 28_000_000) throw Error("Invalid local audio segment.");
@@ -117,7 +119,12 @@ export class LocalSpeech {
     try {
       const result = JSON.parse(await this.run(this.python, ["-c", WORKER, "transcribe", path.join(this.root, "model-turbo-v1")], JSON.stringify({ audio, language: /^[a-z]{2}$/i.test(language) ? language.toLowerCase() : null }), AbortSignal.any([signal, controller.signal]), true));
       if (typeof result.text !== "string") throw Error("Local speech returned an invalid transcript.");
-      return result.text.trim();
+      const ms = (v: unknown) => typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.round(v * 1000) : undefined;
+      const parts = (Array.isArray(result.segments) ? result.segments as Record<string, unknown>[] : []).flatMap((p) => {
+        const startMs = ms(p?.start), endMs = ms(p?.end), text = typeof p?.text === "string" ? p.text.trim() : "";
+        return text && startMs !== undefined && endMs !== undefined && endMs >= startMs ? [{ startMs, endMs, text }] : [];
+      });
+      return { text: result.text.trim(), parts };
     } finally { this.controllers.delete(controller); }
   }
   stop() { for (const c of this.controllers) c.abort(); }

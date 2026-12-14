@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { confirmDialog } from "./ConfirmDialog";
 import { Globe, Trash2 } from "lucide-react";
 import { browserKeyFor, type BrowserProfile } from "../lib/browserProfiles";
 import { setPrefs, toast, uid } from "../state/actions";
@@ -38,8 +39,8 @@ export function BrowserProfilesGroup({ Group, Row }: { Group: GroupCmp; Row: Row
     setPrefs({ browserProfiles: profiles.map((x) => (x.id === p.id ? { ...x, name: n } : x)) });
   };
 
-  const remove = (p: BrowserProfile) => {
-    if (!window.confirm(`Delete the ${p.name} profile? Its logins are erased on this computer, and its agents go back to the shared browser.`)) return;
+  const remove = async (p: BrowserProfile) => {
+    if (!(await confirmDialog({ title: `Delete the ${p.name} profile?`, body: "Its logins are erased on this computer, and its agents go back to the shared browser.", confirmLabel: "Delete profile", danger: true }))) return;
     void window.desktop?.browser?.forget?.(browserKeyFor({ id: "", browserProfile: p.id }, [p])).catch(() => undefined);
     setState((st) => ({ bots: st.bots.map((b) => (b.browserProfile === p.id ? { ...b, browserProfile: undefined } : b)) }));
     setPrefs({ browserProfiles: profiles.filter((x) => x.id !== p.id) });

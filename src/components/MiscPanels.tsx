@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { AudioLines, MousePointer2, Radar, Rocket, Sparkles, Video } from "lucide-react";
+import { MessageSquare, MousePointer2, Rocket, ShieldCheck, Users, Video } from "lucide-react";
 import { markAnnouncementsSeen } from "../lib/announcements";
 import { closeSheet, openSheet } from "../state/actions";
 import { Sheet } from "./Sheet";
@@ -21,11 +21,11 @@ export function PublishedApps() {
 }
 
 const NEWS = [
+  { icon: Video, title: "Meetings, rewritten", text: "Each meeting now reads like a document, with Summary, Transcript and Notes tabs. Summaries are grouped into topics with decisions, action items and open questions, and they no longer fail over a single misquoted line." },
+  { icon: Users, title: "Who said what", text: "New recordings keep your microphone and the computer's sound apart, so every line is marked You or Others. Rename them to real names, and click any line to fix it." },
+  { icon: MessageSquare, title: "Ask about a meeting", text: "Ask anything about a call, or have your agent draft a follow-up email from it, straight from the meeting page. Your notes are used as context too." },
+  { icon: ShieldCheck, title: "Clearer confirmations", text: "Deleting or removing something now asks in Clowder's own dialog, with Cancel ready by default, instead of a system pop-up." },
   { icon: MousePointer2, title: "Cat-paw cursors", text: "A full set of paw cursors for pointing, clicking, typing, dragging and resizing, in white on dark mode and dark on light. Turn it off under Settings → Appearance." },
-  { icon: Video, title: "Meetings", text: "Join a Meet, Zoom or Teams call and record it on this computer. Clowder transcribes it locally and writes a summary with decisions, open questions and action items you can add to your Tasks." },
-  { icon: AudioLines, title: "Private transcription", text: "After a one-time setup, meetings are transcribed on your own computer, so the audio never leaves it and no API balance is needed. You can also paste a transcript instead." },
-  { icon: Radar, title: "Automations that watch for changes", text: "Run an agent when a matching Gmail message arrives, a calendar event changes, something happens in a GitHub repo, or a file in its folder changes." },
-  { icon: Sparkles, title: "A fresher look", text: "New dropdowns, a cleaner Settings sidebar, a compact Team screen, two-line Inbox previews and automation runs grouped in the thread list." },
 ];
 
 export function Announcements() {

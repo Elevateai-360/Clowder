@@ -35,7 +35,7 @@ async function main() {
       }
       if (args.includes("transcribe")) {
         if (hold) { active = child; return; }
-        child.stdout.write(JSON.stringify({ text: "Maya will send the report." }));
+        child.stdout.write(JSON.stringify({ text: "Maya will send the report.", segments: [{ start: 1.2, end: 2.5, text: "Maya will send" }, { start: 2.5, end: 3.0004, text: " the report. " }, { start: 3.1, end: 3.2, text: "  " }] }));
       }
       child.emit("close", 0);
     });
@@ -51,7 +51,7 @@ async function main() {
     assert.equal(new LocalSpeech(dir, () => {}).status().phase, "ready", "readiness survives restart");
     const install = calls.find((c) => c.args.includes("pip"))!;
     assert.ok(install.args.includes("av==18.1.0"), "decoder must remain compatible with faster-whisper");
-    assert.equal(await engine.transcribe("YQ==", "en; arbitrary code", new AbortController().signal), "Maya will send the report.");
+    assert.deepEqual(await engine.transcribe("YQ==", "en; arbitrary code", new AbortController().signal), { text: "Maya will send the report.", parts: [{ startMs: 1200, endMs: 2500, text: "Maya will send" }, { startMs: 2500, endMs: 3000, text: "the report." }] }, "timed segments come back in milliseconds, blanks dropped");
     const speech = calls.find((c) => c.args.includes("transcribe"))!;
     assert.equal(speech.options.shell, false);
     assert.equal(speech.options.env?.HF_HUB_OFFLINE, "1", "transcription must not download or upload");

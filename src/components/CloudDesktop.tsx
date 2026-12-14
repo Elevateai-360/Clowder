@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { confirmDialog } from "./ConfirmDialog";
 import type { AlwaysOnState } from "../desktop";
 import { Switch } from "./Sheet";
 import { RefreshCw as RefreshIcon } from "lucide-react";
@@ -82,8 +83,8 @@ export function DevicesSection({
       key={d.id}
       d={d}
       onPause={() => act(window.desktop!.device!.set(d.id, { paused: !d.paused }), d.paused ? `${d.name} resumed` : `${d.name} paused`)}
-      onDisconnect={() => {
-        if (window.confirm(`Disconnect ${d.name}? It stops working on this workspace right away. To use it again, remove it here and set it up again.`))
+      onDisconnect={async () => {
+        if (await confirmDialog({ title: `Disconnect ${d.name}?`, body: "It stops working on this workspace right away. To use it again, remove it here and set it up again.", confirmLabel: "Disconnect", danger: true }))
           act(window.desktop!.device!.set(d.id, { revoked: true }), `${d.name} disconnected`);
       }}
       onRemove={() => act(window.desktop!.device!.remove(d.id), `${d.name} removed`)}

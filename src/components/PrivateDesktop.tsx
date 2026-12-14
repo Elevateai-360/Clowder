@@ -1,4 +1,5 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
+import { confirmDialog } from "./ConfirmDialog";
 import { Loader2, Play, RefreshCw, Square, Trash2 } from "lucide-react";
 import type { PrivateStatus } from "../desktop";
 import { openSheet, toast } from "../state/actions";
@@ -211,8 +212,8 @@ export function PrivateDesktopPanel() {
               type="button"
               className={`${btn} hover:text-[#ff9a93]`}
               disabled={busy || phase === "starting"}
-              onClick={() => {
-                if (!window.confirm("Remove the private desktop? Everything on it is deleted. Agents set to work there stop until you set it up again.")) return;
+              onClick={async () => {
+                if (!(await confirmDialog({ title: "Remove the private desktop?", body: "Everything on it is deleted. Agents set to work there stop until you set it up again.", confirmLabel: "Remove desktop", danger: true }))) return;
                 act(() => api.remove(), "Private desktop removed");
               }}
             >

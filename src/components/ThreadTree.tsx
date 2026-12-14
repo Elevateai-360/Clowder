@@ -1,4 +1,5 @@
 import { useMemo, useRef, useState } from "react";
+import { confirmDialog } from "./ConfirmDialog";
 import {
   ArrowDownLeft,
   CheckCircle2,
@@ -77,7 +78,7 @@ export function ThreadTree({ botId, activeThreadId }: { botId: string; activeThr
     const kids = children.get(thread.id) ?? [];
     const open = !thread.collapsed;
     return (
-      <li key={thread.id} className="animate-rise-in" style={{ animationDelay: `${Math.min(index, 8) * 22}ms` }}>
+      <li key={thread.id} className="relative animate-rise-in has-[[role=menu]]:z-40" style={{ animationDelay: `${Math.min(index, 8) * 22}ms` }}>
         <Row
           thread={thread}
           depth={depth}
@@ -118,7 +119,7 @@ export function ThreadTree({ botId, activeThreadId }: { botId: string; activeThr
               const memory = title.startsWith("🧠");
               const name = title.replace(/^(⏱|🧠)\uFE0F?\s*/u, "");
               return (
-                <li key={title} className="animate-rise-in" style={{ animationDelay: `${Math.min(chats.length + gi, 8) * 22}ms` }}>
+                <li key={title} className="relative animate-rise-in has-[[role=menu]]:z-40" style={{ animationDelay: `${Math.min(chats.length + gi, 8) * 22}ms` }}>
                   <div
                     className={`group relative flex h-8 items-center gap-1 rounded-[9px] pl-1.5 pr-2 text-[13px] transition-colors ${
                       holdsActive && !open ? "bg-white/[0.08] text-ink" : "text-ink-secondary hover:bg-white/[0.045] hover:text-ink"
@@ -311,9 +312,9 @@ function Row({
               label={finished ? "Reopen" : "Mark finished"}
               onClick={() => { setMenu(false); setThreadStatus(thread.id, finished ? "active" : "finished"); }}
             />
-            <MenuItem icon={<Trash2 size={13} />} danger label={hasChildren ? "Delete with sub-threads" : "Delete"} onClick={() => {
+            <MenuItem icon={<Trash2 size={13} />} danger label={hasChildren ? "Delete with sub-threads" : "Delete"} onClick={async () => {
               setMenu(false);
-              if (window.confirm(hasChildren ? `Delete "${thread.title}" and its sub-threads? This can't be undone.` : `Delete "${thread.title}"? This can't be undone.`)) deleteThread(thread.id);
+              if (await confirmDialog({ title: hasChildren ? `Delete "${thread.title}" and its sub-threads?` : `Delete "${thread.title}"?`, body: "This can't be undone.", confirmLabel: "Delete", danger: true })) deleteThread(thread.id);
             }} />
           </div>
         )}

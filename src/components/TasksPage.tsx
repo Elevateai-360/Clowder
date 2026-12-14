@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { confirmDialog } from "./ConfirmDialog";
 import { AlertTriangle, ArrowLeft, Columns3, Flag, List, Loader2, Pause, Play, Plus, Sparkles, Target, Trash2, Wallet } from "lucide-react";
 import { formatUsd } from "../lib/pricing";
 import { BOARD_COLUMNS, STATUS_LABEL, STATUS_ORDER, STATUS_TONE, goalOf, goalTasks, openBlockers, rollup, taskCost } from "../lib/tasks";
@@ -412,8 +413,8 @@ function GoalsView({ onShow, onNewTask }: { onShow: (id: string) => void; onNewT
                 <button
                   type="button"
                   aria-label={`Delete ${g.title}`}
-                  onClick={() => {
-                    if (window.confirm(`Delete the goal "${g.title}"? Its tasks stay, without a goal.`)) deleteGoal(g.id);
+                  onClick={async () => {
+                    if (await confirmDialog({ title: `Delete the goal "${g.title}"?`, body: "Its tasks stay, without a goal.", confirmLabel: "Delete goal", danger: true })) deleteGoal(g.id);
                   }}
                   className="grid size-6 place-items-center rounded-md text-ink-tertiary opacity-0 transition hover:bg-danger/15 hover:text-danger focus-visible:opacity-100 group-hover:opacity-100"
                 >

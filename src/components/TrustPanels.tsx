@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { confirmDialog } from "./ConfirmDialog";
 import { AlertTriangle, CheckCircle2, Database, Lock, RefreshCw, ShieldAlert, ShieldCheck } from "lucide-react";
 import {
   ACP_PRESETS,
@@ -197,7 +198,7 @@ export function DatabaseSection() {
             <button
               type="button"
               onClick={async () => {
-                if (!window.confirm("Disconnect the database? Your data stays in it and on this computer.")) return;
+                if (!(await confirmDialog({ title: "Disconnect the database?", body: "Your data stays in it and on this computer.", confirmLabel: "Disconnect", danger: true }))) return;
                 setStatus(await api.disconnect());
                 toast("Database disconnected");
               }}

@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { confirmDialog } from "./ConfirmDialog";
 import { Check, Copy, Sparkles, Trash2 } from "lucide-react";
 import { checkTheme, findTheme, PRESETS, resolved, type AppTheme, type PaletteKey } from "../lib/themes";
 import { closeSheet, newThread, selectBot, sendUserMessage, setPrefs, toast, uid } from "../state/actions";
@@ -123,8 +124,8 @@ export function ThemesGroups({ Group, Row }: { Group: GroupCmp; Row: RowCmp }) {
               }
               onDelete={
                 own
-                  ? () => {
-                      if (!window.confirm(`Delete the ${t.name} theme?`)) return;
+                  ? async () => {
+                      if (!(await confirmDialog({ title: `Delete the ${t.name} theme?`, confirmLabel: "Delete theme", danger: true }))) return;
                       setPrefs({ themes: custom.filter((x) => x.id !== t.id), ...(prefs.themeId === t.id ? { themeId: "clowder" } : {}) });
                     }
                   : undefined

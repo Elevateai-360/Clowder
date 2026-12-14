@@ -1,4 +1,5 @@
 import { useOrgo } from "./OrgoComputers";
+import { confirmDialog, type ConfirmOptions } from "./ConfirmDialog";
 import { CrewActivity } from "./CrewActivity";
 import { BrowserProfilesGroup } from "./BrowserProfiles";
 import { PrivateDesktopPanel } from "./PrivateDesktop";
@@ -1034,15 +1035,15 @@ function CrewSection({ plan }: { plan: CrewPlan }) {
     label: periodEnd ? `${ending ? "Ends" : "Renews"} on ${periodEnd}` : ending ? "Ending soon" : "Renews every month",
     hint: crew.billing?.status === "past_due" ? "The last payment didn't go through. Update your card in Manage billing." : crew.billing?.cancelAtPeriodEnd ? "The plan won't renew. Your crew keeps it until then." : undefined,
   };
-  const sure = (msg: string, run: () => Promise<boolean>) => () => {
-    if (window.confirm(msg)) void run();
+  const sure = (ask: ConfirmOptions, run: () => Promise<boolean>) => async () => {
+    if (await confirmDialog({ danger: true, ...ask })) void run();
   };
-  const confirmed = (msg: string, run: () => Promise<unknown>) => async () => {
-    if (window.confirm(msg)) await run();
+  const confirmed = (ask: ConfirmOptions, run: () => Promise<unknown>) => async () => {
+    if (await confirmDialog({ danger: true, ...ask })) await run();
   };
 
   const removeButton = (m: CrewMember) => (
-    <BusyButton label={`Remove ${m.email}`} run={confirmed(`Remove ${m.name || m.email} from the crew?`, () => removeCrewmate(m.userId))}>
+    <BusyButton label={`Remove ${m.email}`} run={confirmed({ title: `Remove ${m.name || m.email} from the crew?`, body: "They lose access to the crew's shared agents, library and credits.", confirmLabel: "Remove" }, () => removeCrewmate(m.userId))}>
       Remove
     </BusyButton>
   );
@@ -1052,7 +1053,7 @@ function CrewSection({ plan }: { plan: CrewPlan }) {
       <Group title={crew.name}>
         <UpgradeRow crew={crew} />
         <Row label="Delete crew" hint="Everyone in it goes back to the Free plan.">
-          <button type="button" className={ghostBtn} onClick={sure(`Delete the crew "${crew.name}"?`, deleteCrew)}>
+          <button type="button" className={ghostBtn} onClick={sure({ title: `Delete the crew "${crew.name}"?`, body: "Everyone in it goes back to the Free plan.", confirmLabel: "Delete crew" }, deleteCrew)}>
             Delete crew
           </button>
         </Row>
@@ -1164,7 +1165,7 @@ function CrewSection({ plan }: { plan: CrewPlan }) {
           <button
             type="button"
             className={ghostBtn}
-            onClick={captain ? sure(`Delete the crew "${crew.name}"?`, deleteCrew) : sure(`Leave the crew "${crew.name}"?`, leaveCrew)}
+            onClick={captain ? sure({ title: `Delete the crew "${crew.name}"?`, body: "Everyone in it goes back to the Free plan.", confirmLabel: "Delete crew" }, deleteCrew) : sure({ title: `Leave the crew "${crew.name}"?`, body: "You lose access to the crew's shared agents, library and credits.", confirmLabel: "Leave crew" }, leaveCrew)}
           >
             {captain ? "Delete crew" : "Leave crew"}
           </button>
@@ -1616,8 +1617,8 @@ function StorageSection() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(load, [api]);
   const size = (b: number) => (b < 1024 * 1024 ? `${Math.max(0, Math.round(b / 1024))} KB` : b < 1024 ** 3 ? `${(b / 1024 / 1024).toFixed(1)} MB` : `${(b / 1024 ** 3).toFixed(2)} GB`);
-  const clear = (kind: "runs" | "browser-cache" | "browser-signout", ask?: string) => {
-    if (!api || (ask && !window.confirm(ask))) return;
+  const clear = async (kind: "runs" | "browser-cache" | "browser-signout", ask?: ConfirmOptions) => {
+    if (!api || (ask && !(await confirmDialog(ask)))) return;
     setBusy(kind);
     void api
       .clear(kind)
@@ -1662,7 +1663,7 @@ function StorageSection() {
                 type="button"
                 className={smallBtn}
                 disabled={!!busy}
-                onClick={() => clear("browser-signout", "Sign your agents out of every website? They'll need to log in again.")}
+                onClick={() => void clear("browser-signout", { title: "Sign your agents out of every website?", body: "They'll need to log in again.", confirmLabel: "Sign out", danger: true })}
               >
                 Sign out
               </button>

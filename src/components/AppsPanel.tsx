@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { confirmDialog } from "./ConfirmDialog";
 import { AlertTriangle, Check, ChevronDown, ChevronRight, ExternalLink, KeyRound, Loader2, RefreshCw, Search, Server, X } from "lucide-react";
 import type { AppsStatus } from "../host/composio";
 import { closeSheet, toast } from "../state/actions";
@@ -208,7 +209,7 @@ export function AppConnectionSetup({ status, onStatus, pending }: { status: Apps
         <button
           type="button"
           onClick={async () => {
-            if (!window.confirm("Remove the Composio key? Apps stay connected in Composio, but agents can't use them until you add a key again.")) return;
+            if (!(await confirmDialog({ title: "Remove the Composio key?", body: "Apps stay connected in Composio, but agents can't use them until you add a key again.", confirmLabel: "Remove key", danger: true }))) return;
             onStatus(await broker.removeKey());
             toast("Composio key removed");
           }}

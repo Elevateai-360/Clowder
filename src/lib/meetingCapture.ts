@@ -1,4 +1,14 @@
 import { useSyncExternalStore } from "react";
+import type { MeetingTrack } from "./meetings";
+
+/** Microphone = You, computer audio = Others, recorded as separate tracks. Two tracks use a lower bitrate so two hours fit in 128 MB. */
+export function captureTracks(computerAudio: boolean, microphone: boolean): { source: "computer" | "microphone"; track: MeetingTrack; bitsPerSecond: number }[] {
+  const bitsPerSecond = computerAudio && microphone ? 48_000 : 64_000;
+  return [
+    ...(microphone ? [{ source: "microphone" as const, track: "you" as const, bitsPerSecond }] : []),
+    ...(computerAudio ? [{ source: "computer" as const, track: "others" as const, bitsPerSecond }] : []),
+  ];
+}
 
 type CaptureStatus = { id?: string; phase: "idle" | "starting" | "recording" | "stopping"; elapsedMs: number; level: number; error?: string };
 let status: CaptureStatus = { phase: "idle", elapsedMs: 0, level: 0 };
@@ -24,8 +34,9 @@ export async function startMeetingCapture(id: string, computerAudio: boolean, mi
   publish({ id, phase: "starting", error: undefined, elapsedMs: 0, level: 0 });
   const streams: MediaStream[] = [];
   let context: AudioContext | undefined, clipTimer: number | undefined, meterTimer: number | undefined;
-  let current: { recorder: MediaRecorder; done: Promise<void>; end: () => void } | undefined;
-  let saveQueue = Promise.resolve(), nextIndex = 0, stopping: Promise<void> | undefined;
+  let current: { done: Promise<void>; end: () => void }[] = [];
+  // Indices are assigned in save order, so a skipped empty clip never leaves a gap.
+  let saveQueue = Promise.resolve(), savedCount = 0, stopping: Promise<void> | undefined;
   let began = false, first = 0, failure: string | undefined;
   const stop = (reason?: string): Promise<void> => {
     if (stopping) return stopping;
@@ -34,9 +45,9 @@ export async function startMeetingCapture(id: string, computerAudio: boolean, mi
     window.clearTimeout(clipTimer); window.clearInterval(meterTimer);
     stopping = (async () => {
       try {
-        if (current) {
-          current.end();
-          await Promise.race([current.done, new Promise<never>((_r, reject) => window.setTimeout(() => reject(Error("The final audio segment did not finish. Earlier segments are retained.")), 5000))]);
+        if (current.length) {
+          for (const c of current) c.end();
+          await Promise.race([Promise.all(current.map((c) => c.done)), new Promise<never>((_r, reject) => window.setTimeout(() => reject(Error("The final audio segment did not finish. Earlier segments are retained.")), 5000))]);
         }
         await saveQueue;
       } catch (e) { failure ??= e instanceof Error ? e.message : "Audio could not be saved. Earlier segments are retained."; }
@@ -53,44 +64,51 @@ export async function startMeetingCapture(id: string, computerAudio: boolean, mi
   stopCurrent = stop;
   try {
     await api.armCapture(computerAudio);
+    const sources: Partial<Record<"computer" | "microphone", MediaStream>> = {};
     if (computerAudio) {
       const stream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 1 }, audio: true });
-      streams.push(stream);
+      streams.push(stream); sources.computer = stream;
       if (!stream.getAudioTracks().length) throw Error("Computer audio wasn't available. Check the audio source or choose microphone only.");
     }
-    if (microphone) streams.push(await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true }, video: false }));
+    if (microphone) { const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true }, video: false }); streams.push(stream); sources.microphone = stream; }
     if (stopping) throw Error("Recording was canceled.");
     context = new AudioContext(); await context.resume();
-    const output = context.createMediaStreamDestination(), compressor = context.createDynamicsCompressor(); compressor.connect(output);
+    // The compressor only feeds the level meter; each input is recorded unmixed.
+    const compressor = context.createDynamicsCompressor();
     for (const stream of streams) context.createMediaStreamSource(new MediaStream(stream.getAudioTracks())).connect(compressor);
+    const tracks = captureTracks(computerAudio, microphone).map((t) => ({ ...t, stream: new MediaStream(sources[t.source]!.getAudioTracks()) }));
     const analyser = context.createAnalyser(); analyser.fftSize = 256; compressor.connect(analyser);
     const meter = new Float32Array(analyser.fftSize);
     const mime = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4"].find((type) => MediaRecorder.isTypeSupported(type));
     if (!mime) throw Error("This app cannot encode meeting audio on this computer.");
     await api.begin(id); began = true; first = performance.now();
     if (stopping) { await api.finish(id, true); throw Error("Recording was canceled."); }
-    const startClip = () => {
-      const index = nextIndex++, startMs = Math.round(performance.now() - first), chunks: Blob[] = [];
+    const recordClip = (track: (typeof tracks)[number], startMs: number) => {
+      const chunks: Blob[] = [];
       let endMs = startMs;
-      const recorder = new MediaRecorder(output.stream, { mimeType: mime, audioBitsPerSecond: 64_000 });
-      let resolve!: () => void;
-      const done = new Promise<void>((r) => { resolve = r; });
+      const recorder = new MediaRecorder(track.stream, { mimeType: mime, audioBitsPerSecond: track.bitsPerSecond });
+      let resolve!: (blob: Blob | undefined) => void;
+      const finished = new Promise<Blob | undefined>((r) => { resolve = r; });
       recorder.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
-      recorder.onstop = () => {
-        const blob = new Blob(chunks, { type: mime });
-        if (blob.size && endMs > startMs) {
-          saveQueue = saveQueue.then(async () => { await api.append(id, index, startMs, endMs, await base64(blob), mime); });
-          void saveQueue.catch((e) => { failure ??= `Audio could not be saved: ${e instanceof Error ? e.message : "unknown error"}. Earlier segments are retained.`; void stop(failure); });
-        }
-        resolve();
-      };
-      recorder.onerror = () => { failure = "Audio capture failed. Saved segments are retained."; void stop(failure); };
-      current = { recorder, done, end: () => { if (recorder.state !== "inactive") { endMs = Math.round(performance.now() - first); recorder.stop(); } } };
+      recorder.onstop = () => { const blob = new Blob(chunks, { type: mime }); resolve(blob.size && endMs > startMs ? blob : undefined); };
+      recorder.onerror = () => { failure = "Audio capture failed. Saved segments are retained."; resolve(undefined); void stop(failure); };
+      // Saves are chained when the clip starts, so clips reach the store in order even if recorders stop out of order.
+      saveQueue = saveQueue.then(async () => {
+        const blob = await finished;
+        if (blob) await api.append(id, savedCount++, startMs, endMs, await base64(blob), mime, track.track);
+      });
+      void saveQueue.catch((e) => { failure ??= `Audio could not be saved: ${e instanceof Error ? e.message : "unknown error"}. Earlier segments are retained.`; void stop(failure); });
       recorder.start();
+      return { done: finished.then(() => undefined), end: () => { if (recorder.state !== "inactive") { endMs = Math.round(performance.now() - first); recorder.stop(); } } };
+    };
+    const startClip = () => {
+      const startMs = Math.round(performance.now() - first);
+      current = tracks.map((t) => recordClip(t, startMs));
       clipTimer = window.setTimeout(() => {
         if (stopping) return;
         if (performance.now() - first >= 2 * 3600_000) { void stop("The two-hour recording limit was reached. Saved audio is ready for transcription."); return; }
-        current!.end(); startClip();
+        for (const c of current) c.end();
+        startClip();
       }, 60_000);
     };
     for (const stream of streams) for (const track of stream.getAudioTracks()) track.onended = () => { if (!stopping) void stop("The audio source ended. Saved segments are retained."); };

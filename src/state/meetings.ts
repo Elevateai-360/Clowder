@@ -1,5 +1,5 @@
-import { meetingSummaryPrompt, parseMeetingSummary, type Meeting } from "../lib/meetings";
-import { append, newThread, runAgent, uid } from "./actions";
+import { askPlan, CONTEXT_OVERFLOW_MESSAGE, FOLLOW_UP_EMAIL_PROMPT, isContextOverflow, meetingAskContext, meetingSummaryPrompt, parseMeetingSummary, type Meeting } from "../lib/meetings";
+import { append, closeSheet, newThread, runAgent, selectThread, uid } from "./actions";
 import { getState } from "./store";
 import { teachingReady } from "../lib/teaching";
 import { createTask } from "./tasks";
@@ -27,11 +27,12 @@ export async function summarizeMeeting(id: string, botId: string): Promise<void>
   try {
     const threadId = newThread(botId, { title: `Meeting · ${m.title}`, toolsOff: true, meeting: id, open: false });
     await api.summaryRun(id, m.transcript.revision, threadId);
-    append(threadId, { id: uid("m"), author: "user", at: Date.now(), body: { kind: "text", text: meetingSummaryPrompt(m.title, m.transcript.segments) } });
+    append(threadId, { id: uid("m"), author: "user", at: Date.now(), body: { kind: "text", text: meetingSummaryPrompt(m.title, m.transcript.segments, m.notes) } });
     const outcome = await runAgent(threadId);
     if (!outcome.ok) {
       const reply = getState().threads[threadId]?.messages.filter((x) => x.author === "bot").at(-1);
-      await api.saveSummary(id, m.transcript.revision, threadId, reply?.id ?? "incomplete", undefined, reply?.body.kind === "error" ? reply.body.text : "Summary generation did not finish. Open the conversation for details or retry.");
+      const failure = reply?.body.kind === "error" ? reply.body.text : "Summary generation did not finish. Open the conversation for details or retry.";
+      await api.saveSummary(id, m.transcript.revision, threadId, reply?.id ?? "incomplete", undefined, isContextOverflow(failure) ? CONTEXT_OVERFLOW_MESSAGE : failure);
       return;
     }
     await reconcileMeetingSummary(await api.get(id));
@@ -43,5 +44,25 @@ export function meetingActionTask(m: Meeting, index: number) {
   const action = summary.value.actions[index]; if (!action) throw Error("That action item no longer exists.");
   const existing = getState().tasks.find((t) => t.meetingSource?.meetingId === m.id && t.meetingSource.replyId === summary.replyId && t.meetingSource.actionIndex === index);
   if (existing) return existing;
-  return createTask({ title: action.title, ownerId: "user", description: `From meeting: ${m.title}\n${action.owner ? `Stated owner: ${action.owner}\n` : ""}${action.due ? `Stated deadline: ${action.due}\n` : ""}\nTranscript evidence: “${action.evidence}”`, meetingSource: { meetingId: m.id, replyId: summary.replyId, actionIndex: index } }, { start: false });
+  return createTask({ title: action.title, ownerId: "user", description: `From meeting: ${m.title}\n${action.owner ? `Stated owner: ${action.owner}\n` : ""}${action.due ? `Stated deadline: ${action.due}\n` : ""}${action.evidence ? `\nTranscript evidence: “${action.evidence}”${action.verified === false ? " (quote not found in transcript)" : ""}` : ""}`, meetingSource: { meetingId: m.id, replyId: summary.replyId, actionIndex: index } }, { start: false });
 }
+/** Questions go to the meeting's own Ask conversation (never the summary one), fresh whenever the transcript changes. */
+export async function askMeeting(id: string, botId: string, question: string): Promise<string> {
+  const api = window.desktop?.meetings; if (!api) throw Error("Meetings need the desktop app.");
+  if (!question.trim()) throw Error("Type a question first.");
+  const s = getState();
+  if (!teachingReady(s.bots.find((b) => b.id === botId), s)) throw Error("Choose an agent with a connected AI provider.");
+  const m = await api.get(id);
+  if (!m.transcript.segments.length) throw Error("Save a transcript first.");
+  let threadId = m.askRun?.threadId ?? "", text = question.trim();
+  if (askPlan(m, !!(threadId && getState().threads[threadId])) === "new") {
+    threadId = newThread(botId, { title: `Ask · ${m.title}`, toolsOff: true, meeting: id, open: false });
+    await api.askRun(id, m.transcript.revision, threadId);
+    text = `${meetingAskContext(m)}\n\nQuestion: ${text}`;
+  }
+  if (getState().running[threadId]) throw Error("The agent is still answering. Try again in a moment.");
+  append(threadId, { id: uid("m"), author: "user", at: Date.now(), body: { kind: "text", text } });
+  closeSheet(); selectThread(threadId); void runAgent(threadId);
+  return threadId;
+}
+export const followUpEmail = (id: string, botId: string) => askMeeting(id, botId, FOLLOW_UP_EMAIL_PROMPT);

@@ -749,7 +749,7 @@ export function registerHost(deps: HostDeps): HostApi {
   ipcMain.handle("meetings:create", (_e, title, url) => meetings().create(title, url));
   ipcMain.handle("meetings:recover", (_e, except) => meetings().recover(except));
   ipcMain.handle("meetings:begin", (_e, id) => meetings().begin(id));
-  ipcMain.handle("meetings:append", (_e, id, index, start, end, audio, mime) => meetings().append(id, index, start, end, audio, mime));
+  ipcMain.handle("meetings:append", (_e, id, index, start, end, audio, mime, track) => meetings().append(id, index, start, end, audio, mime, track ?? "mixed"));
   ipcMain.handle("meetings:finish", (_e, id, interrupted) => meetings().finish(id, interrupted === true));
   ipcMain.handle("meetings:transcript", (_e, id, text) => meetings().setTranscript(id, text));
   ipcMain.handle("meetings:transcribe", (_e, id, connectionId, language) => {
@@ -762,6 +762,9 @@ export function registerHost(deps: HostDeps): HostApi {
   ipcMain.handle("meetings:cancel-transcription", (_e, id) => meetings().cancelTranscription(id));
   ipcMain.handle("meetings:summary-run", (_e, id, revision, thread) => meetings().summaryRun(id, revision, thread));
   ipcMain.handle("meetings:summary", (_e, id, revision, thread, reply, value, error) => meetings().saveSummary(id, revision, thread, reply, value, error));
+  ipcMain.handle("meetings:edit-turn", (_e, id, revision, ids, text) => meetings().editTurn(id, revision, ids, text));
+  ipcMain.handle("meetings:update", (_e, id, patch) => meetings().update(id, patch));
+  ipcMain.handle("meetings:ask-run", (_e, id, revision, thread) => meetings().askRun(id, revision, thread));
   ipcMain.handle("meetings:remove", (_e, id) => meetings().remove(id));
   ipcMain.handle("meetings:open", (_e, url) => { const link = meetingUrl(url); if (!link) throw Error("Enter a meeting link first."); return deps.openExternal(link); });
   ipcMain.handle("voice:transcribe", (_event, connection, audio: string, mime: string, lang: string) =>

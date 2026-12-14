@@ -1,4 +1,5 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
+import { confirmDialog } from "./ConfirmDialog";
 import { Cloud, Loader2, Play, Plus, RefreshCw, Square, Trash2 } from "lucide-react";
 import type { OrgoComputer, OrgoSize, OrgoStatus } from "../desktop";
 import { openSheet, toast } from "../state/actions";
@@ -233,8 +234,8 @@ export function OrgoComputers() {
         <button
           type="button"
           className="text-[11.5px] text-ink-tertiary hover:text-danger"
-          onClick={() => {
-            if (window.confirm("Disconnect your Orgo account from Clowder? Your computers keep existing on Orgo; agents just can't use them until you connect again."))
+          onClick={async () => {
+            if (await confirmDialog({ title: "Disconnect your Orgo account?", body: "Your computers keep existing on Orgo; agents just can't use them until you connect again.", confirmLabel: "Disconnect", danger: true }))
               run("disconnect", () => api.removeKey(), "Orgo disconnected");
           }}
         >
@@ -283,8 +284,8 @@ export function OrgoComputers() {
                 aria-label={`Delete ${c.name}`}
                 className={`${btn} hover:text-danger`}
                 disabled={!!busy}
-                onClick={() => {
-                  if (window.confirm(`Delete ${c.name}? Everything on it is erased, and this can't be undone.`)) run(`delete-${c.id}`, () => api.action(c.id, "delete"), `${c.name} deleted`);
+                onClick={async () => {
+                  if (await confirmDialog({ title: `Delete ${c.name}?`, body: "Everything on it is erased, and this can't be undone.", confirmLabel: "Delete computer", danger: true })) run(`delete-${c.id}`, () => api.action(c.id, "delete"), `${c.name} deleted`);
                 }}
               >
                 <Trash2 size={11} />

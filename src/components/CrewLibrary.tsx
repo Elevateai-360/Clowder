@@ -1,4 +1,5 @@
 import { Check, Library, Loader2, RefreshCw, UserPlus } from "lucide-react";
+import { confirmDialog } from "./ConfirmDialog";
 import { useEffect, useState } from "react";
 import { libraryStatus } from "../lib/library";
 import { closeSheet } from "../state/actions";
@@ -83,7 +84,7 @@ function LibraryCard({ entry, index, canRemove }: { entry: LibraryEntry; index: 
   ].filter(Boolean);
 
   const run = async (kind: "add" | "update" | "remove") => {
-    if (kind === "remove" && !window.confirm(`Remove ${name} from the crew library? Copies crewmates already added stay theirs.`)) return;
+    if (kind === "remove" && !(await confirmDialog({ title: `Remove ${name} from the crew library?`, body: "Copies crewmates already added stay theirs.", confirmLabel: "Remove", danger: true }))) return;
     setBusy(kind);
     setError(null);
     try {

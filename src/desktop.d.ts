@@ -208,9 +208,12 @@ declare global {
         captureDone(): Promise<void>;
         onRequestStop(fn: () => void): () => void;
         begin(id: string): Promise<import("./lib/meetings").Meeting>;
-        append(id: string, index: number, start: number, end: number, audio: string, mime: string): Promise<import("./lib/meetings").Meeting>;
+        append(id: string, index: number, start: number, end: number, audio: string, mime: string, track?: import("./lib/meetings").MeetingTrack): Promise<import("./lib/meetings").Meeting>;
         finish(id: string, interrupted?: boolean): Promise<import("./lib/meetings").Meeting>;
         setTranscript(id: string, text: string): Promise<import("./lib/meetings").Meeting>;
+        editTurn(id: string, revision: number, ids: string[], text: string): Promise<import("./lib/meetings").Meeting>;
+        update(id: string, patch: { title?: string; notes?: string; speakers?: Record<string, string> }): Promise<import("./lib/meetings").Meeting>;
+        askRun(id: string, revision: number, threadId: string): Promise<import("./lib/meetings").Meeting>;
         transcribe(id: string, connectionId: string, language?: string): Promise<import("./lib/meetings").Meeting>;
         cancelTranscription(id: string): Promise<void>;
         summaryRun(id: string, revision: number, threadId: string): Promise<import("./lib/meetings").Meeting>;

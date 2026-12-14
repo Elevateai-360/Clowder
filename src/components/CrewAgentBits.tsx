@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { confirmDialog } from "./ConfirmDialog";
 import type { Bot } from "../types";
 import { removeJustForMe, shareWithCrew, stopSharing, crewUserId } from "../state/crewAgents";
 import { useCrewPlan } from "../state/crew";
@@ -47,7 +48,7 @@ export function useCrewAgentRights(bot: Bot | undefined): { paid: boolean; canSt
 
 /** Stop sharing, after a confirm. True when it stopped. */
 export async function confirmStopSharing(bot: Bot): Promise<boolean> {
-  if (!window.confirm(`Stop sharing ${bot.name}? ${STOP_SHARING_CONFIRM}`)) return false;
+  if (!(await confirmDialog({ title: `Stop sharing ${bot.name}?`, body: STOP_SHARING_CONFIRM, confirmLabel: "Stop sharing", danger: true }))) return false;
   return stopSharing(bot.id);
 }
 

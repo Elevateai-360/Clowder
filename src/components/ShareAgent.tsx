@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { confirmDialog } from "./ConfirmDialog";
 import { BookUp, Check, Copy, Lock, Loader2, Send, ShieldCheck, Undo2 } from "lucide-react";
 import { closeSheet, openSheet, toast } from "../state/actions";
 import { refreshCrewPlan, useCrewPlan } from "../state/crew";
@@ -408,8 +409,8 @@ function SentRow({ share, onRevoked }: { share: SentShare; onRevoked: () => void
           type="button"
           disabled={busy}
           title="Take it back before they add it"
-          onClick={() => {
-            if (!window.confirm(`Take back ${share.agent_name} from ${share.recipient_email}? They won't be able to add it.`)) return;
+          onClick={async () => {
+            if (!(await confirmDialog({ title: `Take back ${share.agent_name}?`, body: `${share.recipient_email} won't be able to add it.`, confirmLabel: "Take back", danger: true }))) return;
             setBusy(true);
             void window.desktop?.share
               ?.revoke(share.id)
