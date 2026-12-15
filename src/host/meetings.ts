@@ -175,6 +175,7 @@ export class MeetingStore {
   saveSummary(id: string, revision: number, threadId: string, replyId: string, summary?: MeetingSummary, error?: string): Meeting {
     const m = this.get(id);
     if (m.transcript.revision !== revision || m.summaryRun?.threadId !== threadId) throw Error("The transcript changed. Generate a new summary.");
+    if (typeof replyId !== "string" || !replyId || replyId.length > 150) throw Error("Invalid summary reply.");
     if (summary) m.summary = { revision, replyId, value: parseMeetingSummary(JSON.stringify(summary), m.transcript.segments) };
     m.summaryError = error?.slice(0, 1000); return this.save(m);
   }

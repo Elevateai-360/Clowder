@@ -40,7 +40,9 @@ import {
   testKey,
 } from "./composio";
 import { stopAllAcp } from "./acp";
-import { accountClient, accountStatus, accountUser, cancelSignIn, initAccount, signIn, signOut, stopAccount } from "./account";
+import { accountClient, accountStatus, accountUrl, accountUser, cancelSignIn, initAccount, signIn, signOut, stopAccount } from "./account";
+import { createRelay, type MobileRelay, type RelayClient } from "./mobileRelay";
+import type { CommandResult, MobileEvent, MobileSnapshot } from "../lib/mobileTypes";
 import { cancelChatGPT, chatgptStatus, ensureFresh as ensureChatGPTFresh, initChatGPT, signInChatGPT, signOutChatGPT, stopChatGPT } from "./chatgpt";
 import { listModels } from "../lib/llm";
 import { CHATGPT_BASE_URL, CHATGPT_VAULT_ID, CREDITS_VAULT_ID, OPENROUTER_BASE_URL } from "../lib/providers";
@@ -218,8 +220,21 @@ export function registerHost(deps: HostDeps): HostApi {
 
   // One Google sign-in per user. A cloud desktop runs headless and has no one
   // to sign in, so it reports "not required".
+  // the phone relay follows the account (created below, once this computer's id is known)
+  let mobile: MobileRelay | null = null;
   if (!worker) {
-    initAccount({ dir, encrypt: deps.encrypt, decrypt: deps.decrypt, openExternal: deps.openExternal, log: deps.log, onChange: (s) => broadcast("account:changed", s), onUserChange: () => credits.clear() });
+    initAccount({
+      dir,
+      encrypt: deps.encrypt,
+      decrypt: deps.decrypt,
+      openExternal: deps.openExternal,
+      log: deps.log,
+      onChange: (s) => broadcast("account:changed", s),
+      onUserChange: () => {
+        credits.clear();
+        mobile?.refresh();
+      },
+    });
   }
   ipcMain.handle("account:status", () => (worker ? { configured: false, user: null, signingIn: false } : accountStatus()));
   ipcMain.handle("account:sign-in", () => signIn());
@@ -810,6 +825,34 @@ export function registerHost(deps: HostDeps): HostApi {
     onShare: (shared) => devices.putKv("botapi", shared),
   });
   ipcMain.handle("botapi:status", () => apiStatus());
+
+  /* ------------------------------------------- phone monitoring relay */
+
+  // a phone follows this desktop through Supabase; the page builds the redacted snapshot and applies
+  // the phone's commands, this process does all the network traffic (desktops only, while signed in)
+  if (!worker) {
+    mobile = createRelay({
+      client: () => accountClient() as unknown as RelayClient | null,
+      userId: () => accountUser()?.id ?? null,
+      desktopId: () => devices.self().id,
+      relayUrl: accountUrl,
+      sendCommand: (cmd) => mainWindow()?.webContents.send("mobile:command", cmd),
+      sendPairing: (p) => broadcast("mobile:pairing", p),
+      log: deps.log,
+    });
+    mobile.refresh();
+  }
+  ipcMain.handle("mobile:pair-start", () => mobile?.pairStart() ?? { ok: false, reason: "signed-out" });
+  ipcMain.handle("mobile:pair-decide", (_event, id: string, approve: boolean) => mobile?.pairDecide(String(id ?? ""), approve === true));
+  ipcMain.handle("mobile:devices", () => mobile?.devices() ?? []);
+  ipcMain.handle("mobile:unpair", (_event, id: string) => mobile?.unpair(String(id ?? "")));
+  ipcMain.on("mobile:publish", (_event, snapshot: MobileSnapshot, events: MobileEvent[]) => {
+    if (!snapshot || typeof snapshot !== "object" || snapshot.v !== 1) return;
+    mobile?.publish(snapshot, Array.isArray(events) ? events : []);
+  });
+  ipcMain.on("mobile:finish", (_event, id: string, r: CommandResult) => mobile?.finish(String(id ?? ""), r));
+  ipcMain.on("mobile:ready", () => mobile?.pageReady());
+  ipcMain.on("mobile:unready", () => mobile?.pageGone());
   ipcMain.handle("botapi:enable", async (_event, on: boolean, port?: number) => {
     const status = await setApiEnabled(on === true, port === undefined || port === null ? undefined : Number(port));
     // Tailscale follows the Bot API: off, or moved to another port
@@ -939,6 +982,7 @@ export function registerHost(deps: HostDeps): HostApi {
     stopComputer();
     privateDesktop.stopPrivateDesktopNow();
     stopBotApi();
+    mobile?.stop();
     devices.stopDevices();
     void stopSync();
   });

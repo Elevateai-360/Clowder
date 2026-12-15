@@ -10,6 +10,20 @@ export function captureTracks(computerAudio: boolean, microphone: boolean): { so
   ];
 }
 
+type Clip = { done: Promise<void>; end: () => void; abandon: () => void };
+/** Ends every clip and waits up to `timeoutMs`. Clips that haven't finished are abandoned, which keeps the audio they already recorded, so the save queue never waits on them. Returns true when it timed out. */
+export async function finishClips(clips: Clip[], timeoutMs: number): Promise<boolean> {
+  for (const c of clips) c.end();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timedOut = await Promise.race([
+    Promise.all(clips.map((c) => c.done)).then(() => false),
+    new Promise<boolean>((r) => { timer = setTimeout(() => r(true), timeoutMs); }),
+  ]);
+  clearTimeout(timer);
+  if (timedOut) for (const c of clips) c.abandon();
+  return timedOut;
+}
+
 type CaptureStatus = { id?: string; phase: "idle" | "starting" | "recording" | "stopping"; elapsedMs: number; level: number; error?: string };
 let status: CaptureStatus = { phase: "idle", elapsedMs: 0, level: 0 };
 const listeners = new Set<() => void>();
@@ -34,7 +48,7 @@ export async function startMeetingCapture(id: string, computerAudio: boolean, mi
   publish({ id, phase: "starting", error: undefined, elapsedMs: 0, level: 0 });
   const streams: MediaStream[] = [];
   let context: AudioContext | undefined, clipTimer: number | undefined, meterTimer: number | undefined;
-  let current: { done: Promise<void>; end: () => void }[] = [];
+  let current: Clip[] = [];
   // Indices are assigned in save order, so a skipped empty clip never leaves a gap.
   let saveQueue = Promise.resolve(), savedCount = 0, stopping: Promise<void> | undefined;
   let began = false, first = 0, failure: string | undefined;
@@ -45,10 +59,8 @@ export async function startMeetingCapture(id: string, computerAudio: boolean, mi
     window.clearTimeout(clipTimer); window.clearInterval(meterTimer);
     stopping = (async () => {
       try {
-        if (current.length) {
-          for (const c of current) c.end();
-          await Promise.race([Promise.all(current.map((c) => c.done)), new Promise<never>((_r, reject) => window.setTimeout(() => reject(Error("The final audio segment did not finish. Earlier segments are retained.")), 5000))]);
-        }
+        if (await finishClips(current, 5000)) failure ??= "The final audio segment didn't finish cleanly. The audio recorded so far is kept.";
+        // Always drain the queue, even after a timeout, so every recorded clip is saved.
         await saveQueue;
       } catch (e) { failure ??= e instanceof Error ? e.message : "Audio could not be saved. Earlier segments are retained."; }
       finally {
@@ -89,17 +101,22 @@ export async function startMeetingCapture(id: string, computerAudio: boolean, mi
       const recorder = new MediaRecorder(track.stream, { mimeType: mime, audioBitsPerSecond: track.bitsPerSecond });
       let resolve!: (blob: Blob | undefined) => void;
       const finished = new Promise<Blob | undefined>((r) => { resolve = r; });
+      const now = () => Math.round(performance.now() - first);
       recorder.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
-      recorder.onstop = () => { const blob = new Blob(chunks, { type: mime }); resolve(blob.size && endMs > startMs ? blob : undefined); };
-      recorder.onerror = () => { failure = "Audio capture failed. Saved segments are retained."; resolve(undefined); void stop(failure); };
+      // Resolving twice is a no-op, so whichever of stop / error / abandon comes first decides the clip.
+      const keep = () => { if (endMs === startMs) endMs = now(); const blob = new Blob(chunks, { type: mime }); resolve(blob.size && endMs > startMs ? blob : undefined); };
+      recorder.onstop = keep;
+      // A failed recorder still keeps the audio it delivered (data arrives every few seconds).
+      recorder.onerror = () => { keep(); failure ??= "Audio capture failed. The audio recorded so far is kept."; void stop(failure); };
       // Saves are chained when the clip starts, so clips reach the store in order even if recorders stop out of order.
       saveQueue = saveQueue.then(async () => {
         const blob = await finished;
         if (blob) await api.append(id, savedCount++, startMs, endMs, await base64(blob), mime, track.track);
       });
       void saveQueue.catch((e) => { failure ??= `Audio could not be saved: ${e instanceof Error ? e.message : "unknown error"}. Earlier segments are retained.`; void stop(failure); });
-      recorder.start();
-      return { done: finished.then(() => undefined), end: () => { if (recorder.state !== "inactive") { endMs = Math.round(performance.now() - first); recorder.stop(); } } };
+      // A timeslice delivers data every 5 s, so an error or a stuck stop loses at most a few seconds.
+      recorder.start(5000);
+      return { done: finished.then(() => undefined), end: () => { if (recorder.state !== "inactive") { endMs = now(); recorder.stop(); } }, abandon: keep };
     };
     const startClip = () => {
       const startMs = Math.round(performance.now() - first);

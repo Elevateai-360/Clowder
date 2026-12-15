@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import {
-  askPlan, editTurn, formatDuration, isContextOverflow, meetingNotes, meetingSummaryPrompt, meetingTurns,
+  askPlan, editTurn, formatDuration, isContextOverflow, meetingAskContext, meetingNotes, meetingSummaryPrompt, meetingTurns,
   parseMeetingSummary, segmentsFromClips, speakerParts, type Meeting, type MeetingSegment,
 } from "./meetings";
 
@@ -78,6 +78,26 @@ function main() {
   const oldShape = parseMeetingSummary(JSON.stringify({ overview: "O", decisions: ["d"], actions: [{ title: "t", evidence: "We should price it" }], questions: [] }), transcript);
   assert.deepEqual(oldShape.sections, []);
   assert.equal(oldShape.actions[0]!.verified, true);
+  // the JSON is found even with braces in the surrounding prose or a code fence
+  const good = JSON.stringify({ overview: "Gist.", decisions: [], actions: [], questions: [] });
+  assert.equal(parseMeetingSummary(`Use {curly} braces? Sure:\n\`\`\`json\n${good}\n\`\`\`\nHope {this} helps`, transcript).overview, "Gist.", "prose braces around fenced JSON");
+  assert.equal(parseMeetingSummary(`Note {x}: ${good} and {y}`, transcript).overview, "Gist.", "prose braces around bare JSON");
+  assert.equal(parseMeetingSummary(JSON.stringify({ overview: "Has } and { inside.", decisions: [], actions: [], questions: [] }), transcript).overview, "Has } and { inside.", "braces inside strings");
+  assert.throws(() => parseMeetingSummary(`{"note": 1} {broken`, transcript), /didn't return a complete summary/);
+
+  // Ask context speaks one set of names: renamed speakers in the summary and the transcript
+  const named: Meeting = {
+    ...m, speakers: { You: "Anil", Others: "Priya" },
+    transcript: { revision: 3, source: "audio", segments: [seg("1", "Can you send it?", "Others", 0)] },
+    summary: { revision: 3, replyId: "r", value: { overview: "Others asked You for the deck.", sections: [{ heading: "Deck", bullets: ["You will send it"] }], decisions: [], actions: [{ title: "Send deck", owner: "You", evidence: "send it", verified: true }], questions: [] } },
+  };
+  const ask = meetingAskContext(named);
+  assert.doesNotMatch(ask.slice(ask.indexOf("Meeting title:")), /\b(You|Others)\b/, "no leftover You/Others labels in the material");
+  assert.match(ask, /Priya asked Anil for the deck/);
+  assert.match(ask, /"owner":"Anil"/);
+  assert.match(ask, /Anil is the user/);
+  assert.match(ask, /Priya: Can you send it\?/);
+  assert.doesNotMatch(meetingAskContext({ ...named, speakers: undefined }), /is the user/, "no names line without renames");
 
   // export
   const full: Meeting = {

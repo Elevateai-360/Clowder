@@ -72,6 +72,8 @@ let lastError: string | undefined;
 let pending: { server: http.Server; timer: NodeJS.Timeout; settle: (error?: string) => void } | null = null;
 
 const url = () => (process.env.CLOWDER_SUPABASE_URL ?? SUPABASE_URL).trim().replace(/\/+$/, "");
+/** The Supabase project URL (the phone reaches the same project; it goes into the pairing QR). */
+export const accountUrl = () => url();
 const key = () => (process.env.CLOWDER_SUPABASE_KEY ?? SUPABASE_PUBLISHABLE_KEY).trim();
 // https, or a local Supabase (`supabase start`) on this machine
 export const accountConfigured = () => /^(https:\/\/[\w.-]+|http:\/\/(127\.0\.0\.1|localhost):\d+)$/.test(url()) && key().length > 20;

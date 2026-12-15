@@ -181,6 +181,32 @@ try {
       },
       answer: (id, res) => ipcRenderer.send("botapi:answer", id, { ok: !!(res && res.ok), text: String((res && res.text) || "") }),
     },
+    // phone monitoring: pairing a phone, and the page's side of the relay (the main process does the network)
+    mobile: {
+      pairStart: () => ipcRenderer.invoke("mobile:pair-start"),
+      onPairing: (fn) => {
+        const listener = (_event, p) => fn(p && typeof p === "object" ? p : { id: "", state: "" });
+        ipcRenderer.on("mobile:pairing", listener);
+        return () => ipcRenderer.removeListener("mobile:pairing", listener);
+      },
+      pairDecide: (id, approve) => ipcRenderer.invoke("mobile:pair-decide", String(id ?? ""), approve === true),
+      devices: () => ipcRenderer.invoke("mobile:devices"),
+      unpair: (id) => ipcRenderer.invoke("mobile:unpair", String(id ?? "")),
+      publish: (snapshot, events) => ipcRenderer.send("mobile:publish", snapshot, Array.isArray(events) ? events : []),
+      // registering tells the main process the page can take commands (it holds them until then)
+      onCommand: (fn) => {
+        const listener = (_event, cmd) => {
+          if (cmd && typeof cmd === "object") fn(cmd);
+        };
+        ipcRenderer.on("mobile:command", listener);
+        ipcRenderer.send("mobile:ready");
+        return () => {
+          ipcRenderer.removeListener("mobile:command", listener);
+          ipcRenderer.send("mobile:unready");
+        };
+      },
+      finish: (id, r) => ipcRenderer.send("mobile:finish", String(id ?? ""), { state: String((r && r.state) || ""), result: String((r && r.result) || "") }),
+    },
     notify: {
       show: (n) => ipcRenderer.invoke("notify:show", n),
       onOpen: (fn) => {

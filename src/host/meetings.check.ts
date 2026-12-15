@@ -42,6 +42,7 @@ async function main() {
     const summary = parseMeetingSummary(JSON.stringify(raw), done.transcript.segments);
     assert.equal(parseMeetingSummary(JSON.stringify({ ...raw, actions: [{ title: "Invented", evidence: "An unspoken promise" }] }), done.transcript.segments).actions[0]!.verified, false, "an unfound quote is kept, marked unverified");
     store.summaryRun(m.id, done.transcript.revision, "summary-thread");
+    for (const bad of ["", "x".repeat(151), 42 as unknown as string]) assert.throws(() => store.saveSummary(m.id, done.transcript.revision, "summary-thread", bad, summary), /Invalid summary reply/);
     store.saveSummary(m.id, done.transcript.revision, "summary-thread", "reply", summary);
     assert.match(meetingNotes(store.get(m.id)), /Maya/);
     store.setTranscript(m.id, "Edited transcript. No decisions made.");

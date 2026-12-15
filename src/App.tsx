@@ -8,6 +8,7 @@ import { resetLook } from "./components/ThemesSection";
 import { applyTheme, findTheme } from "./lib/themes";
 import { answerWorkspaceActions } from "./state/workspaceActions";
 import { answerBotApi } from "./state/botApiBridge";
+import { answerMobile } from "./state/mobileBridge";
 import { answerRecall } from "./state/learning";
 import { startCloudLoop } from "./state/cloud";
 import { WorkerScreen } from "./components/CloudDesktop";
@@ -178,6 +179,8 @@ export default function App() {
   useEffect(() => answerWorkspaceQueries(), []);
   useEffect(() => answerWorkspaceActions(), []);
   useEffect(() => answerBotApi(), []);
+  // a paired phone follows this desktop and sends decisions back
+  useEffect(() => answerMobile(), []);
   useEffect(() => answerRecall(), []);
   // clicking a system notification opens its thread
   useEffect(

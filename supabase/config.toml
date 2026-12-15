@@ -433,3 +433,16 @@ verify_jwt = false
 
 [functions.billing]
 verify_jwt = false
+
+# The website's contact form: visitors aren't signed in. Origin allowlist, trap field and an hourly
+# per-IP limit in the function stand in for the JWT check.
+[functions.contact]
+verify_jwt = false
+
+# The phone has no Supabase session; it sends a device token that the function checks itself.
+[functions.mobile]
+verify_jwt = false
+
+# Called by the database trigger on mobile_events with a shared secret header the function checks itself.
+[functions.mobile-push]
+verify_jwt = false

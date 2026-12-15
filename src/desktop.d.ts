@@ -421,6 +421,19 @@ declare global {
         onHook: (fn: (id: string, automationId: string, payload: string) => void) => () => void;
         answer: (id: string, res: { ok: boolean; text: string }) => void;
       };
+      /** phone monitoring over the Supabase relay (main process does the network) */
+      mobile?: {
+        pairStart: () => Promise<{ ok: true; code: string; qr: string; expiresAt: number } | { ok: false; reason: "signed-out" }>;
+        /** realtime changes to the current pairing row */
+        onPairing: (fn: (p: { id: string; state: string; deviceName?: string; platform?: string }) => void) => () => void;
+        pairDecide: (id: string, approve: boolean) => Promise<void>;
+        devices: () => Promise<{ id: string; name: string; platform: string; createdAt: string; lastSeenAt: string | null }[]>;
+        unpair: (id: string) => Promise<void>;
+        /** main sends at most one publish per 5 s (events accumulated) and a 60 s heartbeat while signed in */
+        publish: (snapshot: import("./lib/mobileTypes").MobileSnapshot, events: import("./lib/mobileTypes").MobileEvent[]) => void;
+        onCommand: (fn: (cmd: import("./lib/mobileTypes").MobileCommand) => void) => () => void;
+        finish: (id: string, r: import("./lib/mobileTypes").CommandResult) => void;
+      };
       notify?: {
         show: (n: { title: string; body: string; threadId?: string; silent?: boolean }) => Promise<boolean>;
         onOpen: (fn: (threadId: string) => void) => () => void;

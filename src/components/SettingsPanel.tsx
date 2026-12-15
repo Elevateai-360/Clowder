@@ -46,6 +46,7 @@ import type { Features, Theme } from "../types";
 import { BotApiSettings } from "./VoiceAndApi";
 import { TailscaleSettings } from "./TailscaleSettings";
 import { DevicesSection, useDevices } from "./CloudDesktop";
+import { PairedPhonesSection } from "./PairedPhones";
 import { BrandMark } from "./ModelPicker";
 import { Switch } from "./Sheet";
 import { AuditSection, DatabaseSection, PermissionsSection } from "./TrustPanels";
@@ -83,6 +84,7 @@ const GROUPS: Group[] = [
     title: "Computers",
     items: [
       { id: "devices", label: "Devices", icon: Network },
+      { id: "phones", label: "Paired phones", icon: Smartphone },
       { id: "desktops", label: "Desktops & browser", icon: MonitorIcon },
       { id: "phone", label: "Phone & devices", icon: Smartphone, advanced: true },
       { id: "storage", label: "Storage", icon: HardDriveIcon },
@@ -200,6 +202,8 @@ function Section({ id }: { id: string }) {
   switch (id) {
     case "devices":
       return <Devices />;
+    case "phones":
+      return <PairedPhones />;
     case "phone":
       return <Phone />;
     case "ai":
@@ -314,6 +318,10 @@ api requests  ${usage.length}`}
 
 function Devices() {
   return <DevicesSection Title={Title} Group={Group} />;
+}
+
+function PairedPhones() {
+  return <PairedPhonesSection Title={Title} Group={Group} />;
 }
 
 function Phone() {
