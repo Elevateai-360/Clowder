@@ -24,6 +24,8 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { app, dialog, BrowserWindow } from "electron";
+import { isVoiceCaptureWindow } from "./voiceListen";
+import { isTakeoverWindow } from "./takeoverOverlay";
 import type { ToolOutcome } from "../lib/tools";
 import type { ToolActivity } from "../types";
 import { clowderMcpServer, stopMcpBridge } from "./mcpBridge";
@@ -100,7 +102,7 @@ async function ensureApproved(engine: AcpEngine): Promise<string> {
   if (preset && preset.command === command) return command;
   const hash = createHash("sha256").update(command).digest("hex");
   if (approvedCommands().includes(hash)) return command;
-  const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0];
+  const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows().find((w) => !isVoiceCaptureWindow(w) && !isTakeoverWindow(w));
   const options = {
     type: "warning" as const,
     buttons: ["Run it", "Cancel"],

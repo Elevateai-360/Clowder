@@ -1,0 +1,211 @@
+/**
+ * The "Hey Chief" request pipeline: pure logic, no Electron or native code.
+ * Real engines (keyword spotter, VAD, speech-to-text) plug in through the
+ * interfaces below; a utility process feeds push() with 100 ms frames.
+ */
+
+import { cosine, ENROLL_MIN_SECONDS, ENROLL_SECONDS, MIN_CHECK_SECONDS, voiceResult, type VoiceResult } from "../../lib/voiceCheck";
+
+export const SAMPLE_RATE = 16000;
+export const FRAME = 1600; // 100 ms
+/** The worker's one-time report when a frame isn't a 1600-sample Float32Array. */
+export const AUDIO_FORMAT_ERROR = "Audio frames arrived in an unexpected format.";
+
+export interface Spotter {
+  accept(frame: Float32Array): boolean;
+  reset(): void;
+}
+export interface Vad {
+  /** Completed speech segments (a segment appears only after speech ends). */
+  accept(frame: Float32Array): Float32Array[];
+  speaking(): boolean;
+  reset(): void;
+}
+export interface Transcriber {
+  transcribe(audio: Float32Array): string;
+}
+/** Turns speech into a voice fingerprint (L2-normalised), for the voice check. */
+export interface Speaker {
+  embed(audio: Float32Array): Float32Array;
+}
+export interface Engines {
+  spotter: Spotter;
+  vad: Vad;
+  transcriber: Transcriber;
+  speaker?: Speaker;
+}
+
+export type PipelineEvent =
+  | { kind: "wake" }
+  | { kind: "heard"; text: string; seconds: number; followUp: boolean; voice: VoiceResult; score: number | null }
+  | { kind: "nothing"; followUp: boolean }
+  | { kind: "enrolled"; vector: number[]; seconds: number }
+  | { kind: "enroll-failed"; message: string };
+
+export interface PipelineTimes {
+  /** Silence after the last speech that ends a request. */
+  quietMs: number;
+  /** Hard cap on one request. */
+  maxMs: number;
+  /** Give up when nothing is said after the wake. */
+  noSpeechMs: number;
+  /** Same, for the follow-up window. */
+  followUpMs: number;
+  /** Ignore the wake word this long after Chief stops talking. */
+  echoTailMs: number;
+}
+
+export const DEFAULT_TIMES: PipelineTimes = { quietMs: 1500, maxMs: 20000, noSpeechMs: 8000, followUpMs: 8000, echoTailMs: 300 };
+
+const FILLER = String.raw`(?:um+|uh+|er+|ah+|hmm+)`;
+const WAKE_RE = new RegExp(String.raw`\bhey[\s,.]+(?:${FILLER}[\s,.]+)?(?:chief|chef)\b[\s,.!?;:-]*`, "i");
+const LEADING_FILLER = new RegExp(String.raw`^(?:${FILLER}\b[\s,.!?;:-]*)+`, "i");
+
+/** Drop everything up to and including the first "hey (uh) chief" (speech caught before the wake
+ *  word is noise), then any leading fillers. Text without a wake phrase is kept as it is. */
+export function stripWake(text: string): string {
+  const m = WAKE_RE.exec(text);
+  const rest = m ? text.slice(m.index + m[0].length) : text;
+  return rest.replace(LEADING_FILLER, "").trim();
+}
+
+type State =
+  | { mode: "listening" }
+  | { mode: "collecting"; since: number; parts: Float32Array[]; lastSpeech: number; followUp: boolean };
+
+export class Pipeline {
+  private state: State = { mode: "listening" };
+  private speaking = false;
+  private echoUntil = 0;
+  private voiceprint: Float32Array | null = null;
+  private enrolling: { since: number; parts: Float32Array[] } | null = null;
+
+  constructor(
+    private readonly engines: Engines,
+    private readonly now: () => number,
+    private readonly times: PipelineTimes = DEFAULT_TIMES,
+  ) {}
+
+  /** Chief is talking (or has stopped): the wake word is not heard meanwhile. */
+  setSpeaking(on: boolean): void {
+    this.speaking = on;
+    // a request or follow-up being collected now would pick up Clowder's own voice: drop it
+    if (on && this.state.mode === "collecting") this.back();
+    if (!on) this.echoUntil = this.now() + this.times.echoTailMs;
+    this.engines.spotter.reset();
+  }
+
+  /** Listen for a reply without a wake word. */
+  openFollowUp(): void {
+    this.engines.vad.reset();
+    this.start(true);
+  }
+
+  /** The owner's voiceprint, or null when there is none (or it was deleted): applies from the next request. */
+  setVoiceprint(v: Float32Array | null): void {
+    this.voiceprint = v;
+  }
+
+  /** Collect speech for a voiceprint. The wake word is off meanwhile (the sentences may say "Hey Chief"). */
+  startEnroll(): void {
+    this.back();
+    this.engines.vad.reset();
+    this.enrolling = { since: this.now(), parts: [] };
+  }
+
+  /** End enrolment: a voiceprint from the speech heard, or why there isn't one. */
+  stopEnroll(): PipelineEvent {
+    const e = this.enrolling;
+    this.enrolling = null;
+    this.back(); // a follow-up opened meanwhile would have heard the sentences
+    this.engines.vad.reset();
+    this.engines.spotter.reset();
+    if (!e) return { kind: "enroll-failed", message: "Voice training wasn't running." };
+    const audio = join(e.parts);
+    const seconds = audio.length / SAMPLE_RATE;
+    if (seconds < ENROLL_MIN_SECONDS) {
+      return { kind: "enroll-failed", message: `Only ${Math.round(seconds)} s of speech heard. Move closer or speak up, and try again.` };
+    }
+    if (!this.engines.speaker) return { kind: "enroll-failed", message: "The voice check model isn't available." };
+    const vector = Array.from(this.engines.speaker.embed(audio));
+    return { kind: "enrolled", vector, seconds: Math.round(seconds * 10) / 10 };
+  }
+
+  push(frame: Float32Array): PipelineEvent[] {
+    const t = this.now();
+    const segments = this.engines.vad.accept(frame);
+    if (this.enrolling) {
+      // the Chief's own voice (a card or reply read aloud meanwhile) must not become part of the voiceprint
+      if (!this.speaking && t > this.echoUntil) this.enrolling.parts.push(...segments);
+      if (t - this.enrolling.since >= ENROLL_SECONDS * 1000) return [this.stopEnroll()];
+      return [];
+    }
+    const s = this.state;
+
+    if (s.mode === "listening") {
+      // segments here ended before the wake: not part of the request
+      if (this.speaking || t <= this.echoUntil) return [];
+      if (!this.engines.spotter.accept(frame)) return [];
+      this.start(false);
+      return [{ kind: "wake" }];
+    }
+
+    for (const seg of segments) {
+      s.parts.push(seg);
+      s.lastSpeech = t;
+    }
+    if (this.engines.vad.speaking()) s.lastSpeech = t;
+
+    const heard = s.parts.length > 0;
+    if (t - s.since >= this.times.maxMs) return [heard ? this.finish(s) : this.giveUp(s)];
+    if (heard) {
+      if (!this.engines.vad.speaking() && t - s.lastSpeech >= this.times.quietMs) return [this.finish(s)];
+      return [];
+    }
+    const wait = s.followUp ? this.times.followUpMs : this.times.noSpeechMs;
+    if (t - s.lastSpeech >= wait) return [this.giveUp(s)];
+    return [];
+  }
+
+  private start(followUp: boolean): void {
+    const t = this.now();
+    this.state = { mode: "collecting", since: t, parts: [], lastSpeech: t, followUp };
+    this.engines.spotter.reset();
+  }
+
+  private back(): void {
+    this.state = { mode: "listening" };
+    this.engines.spotter.reset();
+  }
+
+  private finish(s: Extract<State, { mode: "collecting" }>): PipelineEvent {
+    const audio = join(s.parts);
+    this.back();
+    const text = stripWake(this.engines.transcriber.transcribe(audio));
+    if (!text) return { kind: "nothing", followUp: s.followUp }; // "Hey Chief." on its own: nothing to do
+    const exact = audio.length / SAMPLE_RATE;
+    // the whole request is scored (wake word included: it's the owner's voice too)
+    const score =
+      this.voiceprint && this.engines.speaker && exact >= MIN_CHECK_SECONDS
+        ? Math.round(cosine(this.engines.speaker.embed(audio), this.voiceprint) * 100) / 100
+        : null;
+    return { kind: "heard", text, seconds: Math.round(exact * 10) / 10, followUp: s.followUp, voice: voiceResult(score, exact), score };
+  }
+
+  private giveUp(s: Extract<State, { mode: "collecting" }>): PipelineEvent {
+    this.back();
+    return { kind: "nothing", followUp: s.followUp };
+  }
+}
+
+function join(parts: Float32Array[]): Float32Array {
+  let total = 0;
+  for (const p of parts) total += p.length;
+  const out = new Float32Array(total);
+  let at = 0;
+  for (const p of parts) {
+    out.set(p, at);
+    at += p.length;
+  }
+  return out;
+}

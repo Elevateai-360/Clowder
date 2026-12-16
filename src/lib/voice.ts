@@ -39,7 +39,10 @@ export function speak(text: string, voiceName?: string): Promise<void> {
   speaking = u;
   return new Promise((resolve) => {
     u.onend = () => resolve();
-    u.onerror = () => resolve();
+    u.onerror = (e) => {
+      if (import.meta.env.DEV) console.info("[voice] speech error", e.error);
+      resolve();
+    };
     speechSynthesis.speak(u);
   });
 }

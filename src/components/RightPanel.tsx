@@ -34,7 +34,7 @@ import { setUi, useApp, type RightTab } from "../state/store";
 import type { Bot, Workplace } from "../types";
 import { Switch } from "./Sheet";
 import { addLoadedTable, BUILT_IN_TABLES, runWorkspaceQuery, type Row } from "../lib/workspaceData";
-import type { AgentBrowserState } from "../desktop";
+import type { AgentBrowserState, TakeoverSettings } from "../desktop";
 import { CloudComputerPicker, CloudScreen, useOrgo } from "./OrgoComputers";
 import { PrivateDesktopHint, PrivateScreen } from "./PrivateDesktop";
 import { RemoteComputerPicker, RemotePreview } from "./RemoteComputers";
@@ -186,6 +186,7 @@ function ScreenTab({ bot }: { bot: Bot }) {
           </div>
         )}
         {place.id === "pc" && !window.desktop?.browser && <p className="mt-1.5 text-[11.5px] text-ink-tertiary">Needs the Clowder desktop app on Windows.</p>}
+        {place.id === "pc" && window.desktop?.takeover && <TakeoverSetting />}
       </section>
 
       <RecentActions bot={bot} />
@@ -201,6 +202,72 @@ function ScreenTab({ bot }: { bot: Bot }) {
           Manage automations
         </button>
       </section>
+    </div>
+  );
+}
+
+const RESUME_OPTIONS: { value: 0 | 3 | 5 | 10; label: string }[] = [
+  { value: 3, label: "3 s" },
+  { value: 5, label: "5 s" },
+  { value: 10, label: "10 s" },
+  { value: 0, label: "When I resume" },
+];
+
+/**
+ * This PC: how a waiting agent carries on after the user has used the computer, and the key watch.
+ * Kept per computer, for every agent.
+ */
+function TakeoverSetting() {
+  const [settings, setSettings] = useState<TakeoverSettings | null>(null);
+  const value = settings?.resumeAfter ?? null;
+  useEffect(() => {
+    let live = true;
+    void window.desktop?.takeover?.get().then((s) => live && setSettings(s)).catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, []);
+  const save = (patch: Partial<Pick<TakeoverSettings, "resumeAfter" | "watchKeys">>) => {
+    setSettings((s) => (s ? { ...s, ...patch } : s));
+    void window.desktop?.takeover?.set(patch).then(setSettings).catch(() => toast("Couldn't save that setting."));
+  };
+  const pick = (v: 0 | 3 | 5 | 10) => save({ resumeAfter: v });
+  return (
+    <div className="mt-3 border-t border-white/[0.06] pt-3">
+      <p className="text-[12.5px] font-medium text-ink">When you use the computer</p>
+      <p className="mt-0.5 text-[11.5px] leading-[18px] text-ink-tertiary">
+        Move the mouse or type in another app and the agent stops before its next click or key. It carries on after you've been still for:
+      </p>
+      <div className="mt-2 inline-flex items-center gap-1 rounded-full bg-sunken p-0.5" role="radiogroup" aria-label="Carry on after">
+        {RESUME_OPTIONS.map((o) => (
+          <button
+            key={o.value}
+            type="button"
+            role="radio"
+            aria-checked={value === o.value}
+            onClick={() => pick(o.value)}
+            className={`h-6 rounded-full px-2.5 text-[11.5px] transition-colors duration-150 ${value === o.value ? "bg-white/[0.1] text-ink" : "text-ink-tertiary hover:text-ink"}`}
+          >
+            {o.label}
+          </button>
+        ))}
+      </div>
+      {settings && (
+        <div className="mt-3 flex items-start justify-between gap-3">
+          <div className="min-w-0">
+            <p className="text-[12.5px] font-medium text-ink">Watch the keyboard while agents use this PC</p>
+            <p className="mt-0.5 text-[11.5px] leading-[18px] text-ink-tertiary">
+              Clowder only notices that a key was pressed, never which one, so typing pauses the agent at once and Esc twice stops it.
+            </p>
+            {settings.watchKeys && !settings.keysAvailable && (
+              <p className="mt-1 text-[11.5px] leading-[18px] text-ink-tertiary">
+                Esc twice isn't available on this PC right now. Typing still pauses the agent, except while it's typing itself.
+              </p>
+            )}
+          </div>
+          <Switch checked={settings.watchKeys} onChange={(on) => save({ watchKeys: on })} label="Watch the keyboard while agents use this PC" />
+        </div>
+      )}
     </div>
   );
 }

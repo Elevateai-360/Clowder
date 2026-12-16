@@ -24,6 +24,9 @@ flowchart TB
 | `main.cjs` | App lifecycle and windows; the vault (`vault.json`, safeStorage); the renderer's network proxy (`net:*`); working folders and file access (`fs:*`, `insideRoot`); dialogs; keep-awake; auto-updates; starts the host (`registerHost`) |
 | `preload.cjs` | The only bridge: exposes `window.desktop` (typed in `src/desktop.d.ts`) |
 | `host.cjs` | **Generated** from `src/host/index.ts`. Never edit; run `npm run build:host` |
+| `voice-worker.cjs` | **Generated** from `src/host/voice/worker.ts` (same build step, gitignored). Runs in a utility process; loads `sherpa-onnx-node` (external, unpacked from the asar) |
+| `voice-capture.html` · `voice-capture.js` · `voice-worklet.js` | Hidden "Hey Chief" mic window: captures 16 kHz mono, cuts 100 ms frames and sends them to the main process over a MessagePort |
+| `voice-capture-preload.cjs` | Preload for the capture window (hands over the audio port) |
 
 ## `src/host/` (main-process agent runtime)
 
@@ -47,10 +50,20 @@ flowchart TB
 | `mcpLocal.ts` | Local (stdio) MCP servers: approval, registry search, import scan |
 | `composio.ts` | App connections and the Composio MCP endpoint |
 | `browser.ts` | The agents' built-in Chromium view |
-| `computer.ts` | Windows UI Automation bridge for computer use |
+| `computer.ts` | Windows UI Automation bridge for computer use; refuses a click or typing into a control renamed or removed since the read |
+| `blockedCommands.ts` | Commands never run whatever the permissions (wipe, shut down, boot settings, downloaded code); checked for `cloud_bash` and coding agents |
+| `takeover.ts` | Take over and resume for This PC: input watcher (raw-input key watch that tells real keys from the agent's and notices Esc twice, plus the GetLastInputInfo poll; no hooks, never reads which key), the wait before each screen action, `takeover.json` settings |
+| `screenLease.ts` | One agent on This PC at a time: the queue (Chief's voice first, 60 s idle hand-over) and the guard step that shows the wait in the thread |
+| `escStop.ts` | Esc pressed twice: stop every run using This PC and tell the page |
+| `takeoverOverlay.ts` | The always-on-top, never-focused banner shown while an agent waits (Resume now / Stay paused / Stop) |
 | `acp.ts` | External CLI agents over the Agent Client Protocol |
 | `botapi.ts` | Local HTTP Bot API and webhooks |
 | `voice.ts` | Speech-to-text (Whisper) |
+| `voiceListen.ts` | "Hey Chief" listening: settings, model download, mute, capture window and voice-worker utility process; bundled models from `resources/voice-models` |
+| `voice/models.ts` | Pinned Parakeet download with checksums, progress and cancel |
+| `voice/pipeline.ts` | Pure "Hey Chief" request pipeline (wake, silence, speech-to-text) over pluggable engines |
+| `voice/sherpaEngines.ts` | Real engines on sherpa-onnx-node: keyword spotter, Silero VAD, Parakeet |
+| `voice/worker.ts` | Utility-process entry for the voice engine (source of `electron/voice-worker.cjs`) |
 | `account.ts` | Google sign-in through Supabase (PKCE, local callback, encrypted session) |
 | `accountConfig.ts` | The Supabase project URL and publishable key (public) |
 | `share.ts` | Packing, uploading, downloading and writing shared agents; retries failed-upload cleanups |
@@ -77,6 +90,9 @@ flowchart TB
 | `workspaceData.ts` | SQL view of the workspace (Data tab, `query_workspace`) |
 | `notify.ts` | Notification feed |
 | `voice.ts` | Text-to-speech and dictation in the page |
+| `voiceListen.ts` | "Hey Chief" types shared by the host and the page (settings, status, heard requests) |
+| `voiceConversation.ts` | Pure "Hey Chief" conversation rules: repeat-back, yes/no answers, stop, follow-ups, spoken approvals, the voice prompt section |
+| `voiceRisk.ts` | "Hey Chief" always-confirm list: which actions (send, delete, pay, post, share, settings, commands) always ask in a voice request |
 | `agentSnapshot.ts` | Builds a shareable agent; secret scrubbing |
 | `agentImport.ts` | Turns a received package into a new agent (untrusted input) |
 | `crew.ts` | Crew plan types, `FREE_SHARES`, prices (`crewPrice`), crew rules (`CrewRules`, `effectiveRules`, `can*` checks, `CREW_RULE_LABELS`), `CrewEvent` |
@@ -104,6 +120,7 @@ flowchart TB
 | `installAgent.ts` | Adds a planned agent (shared with you or from the crew library): folder, files, welcome thread |
 | `cloud.ts` | Cloud desktop worker loop |
 | `botApiBridge.ts` | Interface side of the Bot API and webhooks |
+| `voiceBridge.ts` | "Hey Chief" in the page: sends what was said to the Chief's voice thread, reads replies and approval cards aloud, opens the follow-up window |
 | `workspaceActions.ts` | Workspace changes made by the Chief of Staff |
 | `onboarding.ts` | Applies the welcome flow's choices |
 | `selectors.ts` | Inbox selectors (`useInbox`) |
@@ -119,7 +136,7 @@ flowchart TB
 | Team | `TeamMap` (Team view) |
 | Work | `TasksPage`, `TaskDialogs`, `AutomationsPanel`, `AutomationEditor`, `AutomationCalendar` |
 | Models and tools | `ProvidersWindow`, `ModelPicker`, `AppsPanel`, `McpPlugins`, `SkillsPanel` |
-| Settings | `SettingsPanel`, `TrustPanels` (database, permissions, audit), `SpendDashboard`, `CloudDesktop`, `VoiceAndApi`, `CrewActivity` (crew activity log), `PaymentWaiting` (waits for a payment to land) |
+| Settings | `SettingsPanel`, `TrustPanels` (database, permissions, audit), `SpendDashboard`, `CloudDesktop`, `VoiceAndApi`, `VoiceSection` (Listen for "Hey Chief" card), `ListeningDot` (listening indicator and mute menu), `CrewActivity` (crew activity log), `PaymentWaiting` (waits for a payment to land) |
 | Accounts | `SignIn` (`AccountGate`, sign-in screen), `ShareAgent`, `CrewLibrary` |
 | First run and misc | `Welcome`, `MiscPanels` (Published apps, Help), `Sheet` (dialog shell), `WindowFrameBar` |
 

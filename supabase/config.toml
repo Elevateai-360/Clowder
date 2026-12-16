@@ -439,6 +439,11 @@ verify_jwt = false
 [functions.contact]
 verify_jwt = false
 
+# The website's community board: visitors aren't signed in. Origin allowlist, trap field and hourly
+# limits per hashed IP stand in (functions/community).
+[functions.community]
+verify_jwt = false
+
 # The phone has no Supabase session; it sends a device token that the function checks itself.
 [functions.mobile]
 verify_jwt = false

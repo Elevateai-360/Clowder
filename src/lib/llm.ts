@@ -85,7 +85,7 @@ export async function runClientTool(
       id,
       name,
       detail,
-      status: outcome.denied ? "denied" : outcome.isError ? "error" : "done",
+      status: outcome.stopped ? "stopped" : outcome.held ? "held" : outcome.denied ? "denied" : outcome.isError ? "error" : "done",
       path: outcome.path,
       appConnection: outcome.appConnection,
       result: clip(outcome.text),

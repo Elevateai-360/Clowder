@@ -2,7 +2,7 @@
   "name": "tombot",
   "productName": "Clowder",
   "private": true,
-  "version": "0.27.0",
+  "version": "0.28.0",
   "description": "Clowder — a desktop team of AI agents",
   "author": "Clowder",
   "license": "MIT",
@@ -39,7 +39,8 @@
     "pg": "^8.23.1",
     "qrcode": "^1.5.4",
     "react": "^19.1.0",
-    "react-dom": "^19.1.0"
+    "react-dom": "^19.1.0",
+    "sherpa-onnx-node": "2.0.4"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.1.11",
@@ -64,6 +65,15 @@
       "dist/**/*",
       "electron/**/*",
       "package.json"
+    ],
+    "asarUnpack": [
+      "node_modules/sherpa-onnx-*/**"
+    ],
+    "extraResources": [
+      {
+        "from": "build/voice-models",
+        "to": "voice-models"
+      }
     ],
     "publish": [
       {
@@ -111,7 +121,7 @@
       "entitlements": "build/entitlements.mac.plist",
       "entitlementsInherit": "build/entitlements.mac.plist",
       "extendInfo": {
-        "NSMicrophoneUsageDescription": "Clowder uses the microphone for voice notes and call mode."
+        "NSMicrophoneUsageDescription": "Clowder uses the microphone for voice notes, call mode and \"Hey Chief\"."
       }
     },
     "dmg": {

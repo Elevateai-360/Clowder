@@ -5,6 +5,8 @@ import { browserKeyFor } from "../lib/browserProfiles";
 import { claimJob, isCloud, shouldRunHere } from "../lib/devices";
 import { learnFromJob, maybeLearnFromChat, scanRepeats } from "./learning";
 import { inCall, speak } from "../lib/voice";
+import { approvalQuestionPrompt, fallbackApprovalQuestion, fallbackRestatement, restatePrompt, spokenText, voicePromptSection } from "../lib/voiceConversation";
+import type { ConfirmCategory } from "../lib/voiceRisk";
 import { buildSystemPrompt, buildTurns, demoReply, parseAsks, parseMentions, parseTells, threadsOf, type AskRequest } from "../lib/agents";
 import { streamChat, ProviderError } from "../lib/llm";
 import { costFor, formatUsd, spendSince, startOfMonth } from "../lib/pricing";
@@ -17,7 +19,7 @@ import { buildTools } from "../lib/tools";
 import { connectableApps } from "../lib/appConnections";
 import { removeKey } from "../lib/vault";
 import type { ApprovalRequest, RunRequest, RunResult, RunSnapshot } from "../host/protocol";
-import type { AvatarState, Bot, Message, Prefs, ProviderConnection, QueuedItem, Thread, ToolActivity, ProfileChange } from "../types";
+import type { AvatarState, Bot, Message, Prefs, ProviderConnection, QueuedItem, Thread, ToolActivity, ProfileChange, VoiceTurn } from "../types";
 import { getState, setState, setUi, subscribe, type AppState, type SheetId } from "./store";
 
 let seq = 0;
@@ -124,6 +126,7 @@ export function newThread(
     firstTask?: boolean;
     teaching?: Thread["teaching"];
     meeting?: string;
+    voice?: Thread["voice"];
   } = {},
 ): string {
   const thread: Thread = {
@@ -137,6 +140,7 @@ export function newThread(
     firstTask: opts.firstTask || undefined,
     teaching: opts.teaching,
     meeting: opts.meeting,
+    voice: opts.voice,
     cloud: isCloud() || undefined,
     messages: [],
     at: Date.now(),
@@ -495,9 +499,9 @@ export async function runAgent(threadId: string, depth = 0): Promise<RunOutcome>
   }
   const thread2 = getState().threads[threadId];
   if (outcome.ok && depth === 0 && isChatThread(thread2)) {
-    if (bot.checkBeforeDone) outcome = await checkBeforeDone(bot, threadId, depth, outcome);
+    if (bot.checkBeforeDone && !thread2.voice) outcome = await checkBeforeDone(bot, threadId, depth, outcome);
     if (outcome.ok && getState().prefs.suggestReplies !== false) void suggestReplies(bot, threadId);
-    if (outcome.ok && bot.speakReplies && !inCall() && outcome.text.trim()) void speak(outcome.text, bot.voice || undefined);
+    if (outcome.ok && bot.speakReplies && !inCall() && !thread2.voice && outcome.text.trim()) void speak(outcome.text, bot.voice || undefined);
     if (outcome.ok) maybeLearnFromChat(bot, threadId);
   }
   // tell the user only once every backup has been tried
@@ -589,8 +593,10 @@ async function runAgentOnce(threadId: string, depth = 0, modelOverride?: string)
     try {
       const snap = await host.run({
         runId: ctx.runId,
+        ...(voiceRunKind(s, thread) ? { voice: voiceRunKind(s, thread) } : {}),
         threadId,
         botId: bot.id,
+        botName: bot.name,
         messageId: ctx.messageId,
         meta: { ...ctx },
         engine,
@@ -886,7 +892,7 @@ function dispatchNext(threadId: string): void {
 
 async function deliver(threadId: string, item: QueuedItem): Promise<void> {
   if (item.kind === "user") {
-    await dispatchUser(threadId, item.text);
+    await (item.voiceTurn ? dispatchVoice(threadId, item.text, item.voiceTurn) : dispatchUser(threadId, item.text));
     return;
   }
   append(threadId, {
@@ -915,6 +921,80 @@ async function dispatchUser(threadId: string, text: string): Promise<void> {
     startAsks(threadId, "user", mentions.map((m) => ({ botId: m.id, question: text })), 1);
     return;
   }
+  await runAgent(threadId, 0);
+}
+
+/**
+ * "Hey Chief" repeat-back: the user's words go in the voice thread and the Chief restates them in one
+ * sentence. A plain completion, never an agent run, so nothing can be done before the user says yes.
+ * A CLI-agent Chief (no completion), the demo or an error get a fixed line instead.
+ */
+export async function restateVoiceRequest(threadId: string, text: string, voiceNote?: string): Promise<void> {
+  const s = getState();
+  const thread = s.threads[threadId];
+  const bot = thread && botById(s, thread.botId);
+  const said = text.trim();
+  if (!thread || !bot || !said) return;
+  const recent = thread.messages
+    .filter((m) => (m.author === "user" || m.author === "bot") && m.body.kind === "text" && !m.streaming)
+    .slice(-6)
+    .map((m) => ({ author: m.author as "user" | "bot", text: m.body.kind === "text" ? clip(m.body.text, 400) : "" }));
+  append(threadId, { id: uid("m"), author: "user", at: Date.now(), voiceTurn: { stage: "restate" }, body: { kind: "text", text: said } });
+  setThreadStatus(threadId, "active");
+  void window.desktop?.audit?.voice({ threadId, summary: "Voice request: " + said + (voiceNote ? " " + voiceNote : ""), outcome: "started" }).catch(() => undefined);
+  const system = `You are ${bot.name}, an AI agent in the Clowder desktop app. Your role: ${bot.role}.\n\n` + voicePromptSection("restate", []);
+  const reply = spokenText((await sideComplete(bot, system, restatePrompt(recent, said), "Voice repeat-back")) ?? "");
+  append(threadId, {
+    id: uid("m"),
+    author: "bot",
+    at: Date.now(),
+    runDone: true,
+    completion: "finished",
+    voiceTurn: { stage: "restate" },
+    body: { kind: "text", text: reply || fallbackRestatement(said) },
+  });
+}
+
+/** A run that came from a "Hey Chief" request: the voice thread ("chief"), or a teammate it asked ("teammate"). */
+export function voiceRunKind(s: AppState, thread: Thread): "chief" | "teammate" | undefined {
+  if (thread.voice) return "chief";
+  return thread.origin && s.threads[thread.origin.threadId]?.voice ? "teammate" : undefined;
+}
+
+/** An approval card as one spoken yes/no question (a plain completion; a fixed line without one). */
+export async function voiceApprovalQuestion(botId: string, summary: string, preview: string | undefined, confirm: ConfirmCategory | undefined): Promise<string> {
+  const bot = botById(getState(), botId);
+  const system = "You turn pending actions into one short spoken yes/no question. Reply with the question only.";
+  const q = bot ? ((await sideComplete(bot, system, approvalQuestionPrompt(summary, preview), "Voice approval question", true)) ?? "").trim() : "";
+  return q && q.length <= 300 ? q : fallbackApprovalQuestion(confirm, summary);
+}
+
+/**
+ * Post what the user said after a repeat-back (or as a follow-up) and run the agent. Sent as typed,
+ * without @mention parsing. While a reply is running it waits in the queue; a queue paused by Stop
+ * doesn't hold a new voice request back.
+ */
+export async function sendVoiceMessage(threadId: string, text: string, busyWith: string[] = []): Promise<void> {
+  const s = getState();
+  const thread = s.threads[threadId];
+  const clean = text.trim();
+  if (!thread || !clean || !botById(s, thread.botId)) return;
+  const turn: VoiceTurn = { stage: "act", ...(busyWith.length ? { busyWith } : {}) };
+  if (isRunning(s, threadId) || (thread.queue?.length && !thread.queuePaused)) {
+    enqueue(threadId, { id: uid("q"), kind: "user", text: clean, at: Date.now(), depth: 0, voiceTurn: turn });
+    return;
+  }
+  await dispatchVoice(threadId, clean, turn);
+}
+
+/** "Hey Chief, stop": voice requests still waiting are dropped and the queue isn't left paused. */
+export function clearVoiceQueue(threadId: string): void {
+  updateThread(threadId, (t) => ({ ...t, queue: t.queue?.filter((q) => !q.voiceTurn), queuePaused: false }));
+}
+
+async function dispatchVoice(threadId: string, text: string, turn: VoiceTurn): Promise<void> {
+  append(threadId, { id: uid("m"), author: "user", at: Date.now(), voiceTurn: turn, body: { kind: "text", text } });
+  setThreadStatus(threadId, "active");
   await runAgent(threadId, 0);
 }
 
@@ -1094,7 +1174,16 @@ function showApproval(a: ApprovalRequest): void {
       id: a.approvalId,
       author: "system",
       at: Date.now(),
-      body: { kind: "approval", botId: a.botId, action: a.tool, summary: a.summary, preview: a.preview, status: "pending", ...(a.access ? { access: true } : {}) },
+      body: {
+        kind: "approval",
+        botId: a.botId,
+        action: a.tool,
+        summary: a.summary,
+        preview: a.preview,
+        status: "pending",
+        ...(a.access ? { access: true } : {}),
+        ...(a.confirm ? { confirm: a.confirm } : {}),
+      },
     });
   }
   setAvatar(a.botId, "review");

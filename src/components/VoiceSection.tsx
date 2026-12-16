@@ -1,0 +1,524 @@
+import { useEffect, useRef, useState } from "react";
+import { ENROLL_SECONDS, ENROLL_SENTENCES, STRICTNESS, heardScoreLabel, type Strictness } from "../lib/voiceCheck";
+import { LISTENING_MESSAGE, PARAKEET_MB, type VoiceHeard, type VoiceListenSettings, type VoiceListenStatus } from "../lib/voiceListen";
+import { Switch } from "./Sheet";
+import { Select } from "./Select";
+
+const CONFIRMED_KEY = "clowder.voiceListenConfirmed";
+const FIELD = "h-8 rounded-[8px] bg-field px-2 text-[12.5px] text-ink outline-none ring-1 ring-white/[0.07]";
+const BTN = "h-7 rounded-full bg-white/[0.07] px-3 text-[11.5px] text-ink transition-colors duration-150 hover:bg-white/[0.12]";
+
+function wasConfirmed(): boolean {
+  try {
+    return localStorage.getItem(CONFIRMED_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function clock(ms: number): string {
+  return new Date(ms).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+}
+
+function statusLine(status: VoiceListenStatus): string {
+  if (status.phase === "muted") {
+    const until = status.mutedUntil ?? 0;
+    return until === -1 || until === 0 ? "Muted until you unmute" : `Muted until ${clock(until)}`;
+  }
+  if (status.phase === "listening") return "Listening";
+  return status.message;
+}
+
+/**
+ * The saved mic, when it isn't in this page's device list, so the select can show it and still switch back to Default.
+ * `devices` is null until the list has been read once (nothing is "not connected" before then).
+ */
+export function missingMic(settings: VoiceListenSettings, devices: { id: string; label: string }[] | null): { id: string; label: string } | null {
+  if (!devices || !settings.deviceId || devices.some((d) => d.id === settings.deviceId)) return null;
+  return { id: settings.deviceId, label: `${settings.deviceLabel || "Saved microphone"} (not connected)` };
+}
+
+/** The percentage ticks in with a short fade (transitions.dev subtle number change); off under reduced motion. */
+function Percent({ value }: { value: number }) {
+  return (
+    <span key={value} className="inline-block tabular-nums animate-[fade-in_150ms_ease-out] motion-reduce:animate-none">
+      {value}%
+    </span>
+  );
+}
+
+type EnrollResult = { ok: true; seconds: number } | { ok: false; message: string };
+export interface VoiceprintActions {
+  enroll(): Promise<EnrollResult>;
+  finish(): void;
+  cancel(): void;
+  remove(): void;
+}
+const NO_ACTIONS: VoiceprintActions = {
+  enroll: async () => ({ ok: false, message: "Only in the desktop app." }),
+  finish: () => undefined,
+  cancel: () => undefined,
+  remove: () => undefined,
+};
+const STRICTNESS_LABEL: Record<Strictness, string> = { relaxed: "Relaxed", normal: "Normal", strict: "Strict" };
+
+/** The voice check: teach it your voice (read the sentences for up to 40 s), retrain, delete, and how strict it is. */
+function VoiceCheck({
+  hasPrint,
+  listening,
+  strictness,
+  actions,
+  onStrictness,
+}: {
+  hasPrint: boolean;
+  listening: boolean;
+  strictness: Strictness;
+  actions: VoiceprintActions;
+  onStrictness(s: Strictness): void;
+}) {
+  const [step, setStep] = useState<"idle" | "ready" | "recording" | "confirm-delete">("idle");
+  const [left, setLeft] = useState(ENROLL_SECONDS);
+  const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null);
+  const recording = useRef(false);
+  const act = useRef(actions);
+  act.current = actions;
+
+  // closing Settings mid-recording throws the recording away
+  useEffect(
+    () => () => {
+      if (recording.current) act.current.cancel();
+    },
+    [],
+  );
+  useEffect(() => {
+    if (step !== "recording") return;
+    const started = Date.now();
+    const timer = setInterval(() => setLeft(Math.max(0, ENROLL_SECONDS - Math.floor((Date.now() - started) / 1000))), 250);
+    return () => clearInterval(timer);
+  }, [step]);
+
+  const start = () => {
+    setResult(null);
+    setLeft(ENROLL_SECONDS);
+    setStep("recording");
+    recording.current = true;
+    void actions
+      .enroll()
+      .catch((): EnrollResult => ({ ok: false, message: "Voice training stopped. Try again." }))
+      .then((r) => {
+        recording.current = false;
+        setStep("idle");
+        setResult(r.ok ? { ok: true, text: `Saved your voiceprint from ${Math.round(r.seconds)} s of speech (numbers only, no audio).` } : { ok: false, text: r.message });
+      });
+  };
+
+  return (
+    <div className="px-3.5 py-3">
+      <div className="flex items-center justify-between gap-3">
+        <p className="text-[13px] text-ink">Your voice</p>
+        {step === "idle" && (
+          <div className="flex shrink-0 gap-2">
+            <button type="button" onClick={() => setStep("ready")} disabled={!listening} className={`${BTN} disabled:opacity-40`}>
+              {hasPrint ? "Retrain my voice" : "Teach it your voice"}
+            </button>
+            {hasPrint && (
+              <button type="button" onClick={() => setStep("confirm-delete")} className={BTN}>
+                Delete my voiceprint
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+      {!hasPrint && step === "idle" && (
+        <p className="mt-0.5 text-[11.5px] leading-4 text-ink-tertiary">Anyone in the room can give commands. Teach it your voice so only you can.</p>
+      )}
+      {result && step === "idle" && (
+        <p role={result.ok ? undefined : "alert"} className={`mt-1 text-[11.5px] leading-4 ${result.ok ? "text-ink-secondary" : "text-[#ef4444]"}`}>
+          {result.text}
+        </p>
+      )}
+
+      {(step === "ready" || step === "recording") && (
+        <div className="mt-2">
+          <p className="text-[11.5px] leading-4 text-ink-tertiary">
+            {step === "ready" ? "Press Start, then read these out loud in your normal voice:" : "Listening. Read these out loud in your normal voice:"}
+          </p>
+          <ol className="mt-1.5 list-decimal space-y-1 pl-4 text-[12px] leading-[18px] text-ink-secondary">
+            {ENROLL_SENTENCES.map((s) => (
+              <li key={s}>{s}</li>
+            ))}
+          </ol>
+          <div className="mt-2.5 flex items-center gap-2">
+            {step === "ready" ? (
+              <>
+                <button type="button" onClick={start} className="h-7 rounded-full bg-accent px-3 text-[11.5px] font-medium text-accent-ink transition-opacity hover:opacity-90">
+                  Start
+                </button>
+                <button type="button" onClick={() => setStep("idle")} className={BTN}>
+                  Cancel
+                </button>
+              </>
+            ) : (
+              <>
+                <button type="button" onClick={() => actions.finish()} className={BTN}>
+                  Stop
+                </button>
+                <span className="text-[11.5px] tabular-nums text-ink-tertiary" aria-live="off">
+                  {left} s left
+                </span>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+
+      {step === "confirm-delete" && (
+        <div className="mt-2">
+          <p className="text-[12.5px] leading-[18px] text-ink-secondary">Delete your voiceprint? Anyone in the room will be able to give commands.</p>
+          <div className="mt-2 flex gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                actions.remove();
+                setResult(null);
+                setStep("idle");
+              }}
+              className="h-7 rounded-full bg-[#ef4444]/90 px-3 text-[11.5px] font-medium text-white transition-opacity hover:opacity-90"
+            >
+              Delete
+            </button>
+            <button type="button" onClick={() => setStep("idle")} className={BTN}>
+              Keep it
+            </button>
+          </div>
+        </div>
+      )}
+
+      {hasPrint && step === "idle" && (
+        <div className="mt-3">
+          <p className="text-[12.5px] font-medium text-ink">Voice check</p>
+          <div className="mt-1.5 inline-flex items-center gap-1 rounded-full bg-sunken p-0.5" role="radiogroup" aria-label="Voice check">
+            {STRICTNESS.map((s) => (
+              <button
+                key={s}
+                type="button"
+                role="radio"
+                aria-checked={strictness === s}
+                onClick={() => onStrictness(s)}
+                className={`h-6 rounded-full px-2.5 text-[11.5px] transition-colors duration-150 ${strictness === s ? "bg-white/[0.1] text-ink" : "text-ink-tertiary hover:text-ink"}`}
+              >
+                {STRICTNESS_LABEL[s]}
+              </button>
+            ))}
+          </div>
+          <p className="mt-1.5 text-[11.5px] leading-4 text-ink-tertiary">
+            It&apos;s a filter, not a lock: a recording or a convincing voice clone can fool it, which is why risky actions still ask.
+          </p>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function VoiceCard({
+  settings,
+  status,
+  heard,
+  devices,
+  onChange,
+  onCancel,
+  onRetry,
+  onMute,
+  voiceprint = NO_ACTIONS,
+}: {
+  settings: VoiceListenSettings;
+  status: VoiceListenStatus;
+  heard: VoiceHeard[];
+  /** label is "" when the system gives none; null until the list has been read once */
+  devices: { id: string; label: string }[] | null;
+  onChange(patch: Partial<VoiceListenSettings>): void;
+  onCancel(): void;
+  onRetry(): void;
+  onMute(m: number | "forever" | "unmute"): void;
+  voiceprint?: VoiceprintActions;
+}) {
+  const [confirming, setConfirming] = useState(false);
+  const on = settings.enabled;
+  const flip = (next: boolean) => {
+    if (next && !wasConfirmed()) {
+      setConfirming(true);
+      return;
+    }
+    setConfirming(false);
+    onChange({ enabled: next });
+  };
+  const accept = () => {
+    try {
+      localStorage.setItem(CONFIRMED_KEY, "1");
+    } catch {
+      /* private mode: ask again next time */
+    }
+    setConfirming(false);
+    onChange({ enabled: true });
+  };
+  const pct = Math.round(Math.min(1, Math.max(0, status.progress ?? 0)) * 100);
+  const recent = [...heard].sort((a, b) => b.at - a.at).slice(0, 5);
+  const muted = status.phase === "muted";
+  const busy = status.phase === "downloading" || status.phase === "starting";
+  const missing = missingMic(settings, devices);
+  const notice = status.phase === "listening" && status.message !== LISTENING_MESSAGE ? status.message : "";
+
+  return (
+    <div className="divide-y divide-white/[0.05] overflow-hidden rounded-[12px] bg-card ring-1 ring-white/[0.05]">
+      <div className="flex items-center justify-between gap-4 px-3.5 py-3">
+        <div className="min-w-0">
+          <p className="text-[13px] text-ink">Listen for &quot;Hey Chief&quot;</p>
+          <p className="mt-0.5 text-[11.5px] leading-4 text-ink-tertiary">
+            Your Chief listens for &quot;Hey Chief&quot; and does what you ask. Always asks before sending, deleting or paying. Audio never leaves this PC.
+          </p>
+        </div>
+        <div className="shrink-0">
+          <Switch label={`Listen for "Hey Chief"`} checked={on || confirming} onChange={flip} />
+        </div>
+      </div>
+
+      {confirming && (
+        <div className="px-3.5 py-3">
+          <p className="text-[12.5px] leading-[18px] text-ink-secondary">
+            The microphone stays on while this is on. Only &quot;Hey Chief&quot; wakes your Chief, and audio isn&apos;t kept. The first time, it downloads the speech model ({PARAKEET_MB} MB, once).
+          </p>
+          <div className="mt-2 flex gap-2">
+            <button type="button" onClick={accept} className="h-7 rounded-full bg-accent px-3 text-[11.5px] font-medium text-accent-ink transition-opacity hover:opacity-90">
+              Turn on
+            </button>
+            <button type="button" onClick={() => setConfirming(false)} className={BTN}>
+              Not now
+            </button>
+          </div>
+        </div>
+      )}
+
+      {on && !confirming && (
+        <>
+          <div className="px-3.5 py-3">
+            {status.phase === "error" ? (
+              <div className="flex items-center justify-between gap-3">
+                <p role="alert" className="text-[12.5px] leading-[18px] text-[#ef4444]">
+                  {status.message}
+                </p>
+                {status.retry === "download" && (
+                  <button type="button" onClick={onRetry} className={`${BTN} shrink-0`}>
+                    Try again
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div className="flex items-center justify-between gap-3">
+                <p className="text-[12.5px] text-ink-secondary" aria-live="polite">
+                  <span className={`mr-1.5 inline-block size-1.5 rounded-full align-middle ${status.phase === "listening" ? "bg-[#ef4444]" : "bg-white/30"}`} />
+                  {statusLine(status)}
+                </p>
+                {muted && (
+                  <button type="button" onClick={() => onMute("unmute")} className={BTN}>
+                    Unmute
+                  </button>
+                )}
+              </div>
+            )}
+            {status.phase === "downloading" && (
+              <div className="mt-2.5">
+                <div className="flex items-center justify-between text-[11.5px] text-ink-tertiary">
+                  <span>
+                    Downloading the speech model ({PARAKEET_MB} MB)
+                  </span>
+                  <Percent value={pct} />
+                </div>
+                <div className="mt-1.5 h-1 overflow-hidden rounded-full bg-white/[0.08]" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct}>
+                  <div className="h-full rounded-full bg-accent transition-[width] duration-200 ease-out motion-reduce:transition-none" style={{ width: `${pct}%` }} />
+                </div>
+                <button type="button" onClick={onCancel} className={`${BTN} mt-2.5`}>
+                  Cancel
+                </button>
+              </div>
+            )}
+            {notice && <p className="mt-1 text-[11.5px] leading-4 text-ink-tertiary">{notice}</p>}
+            {status.phase === "listening" && (
+              <p className="mt-1 text-[11.5px] leading-4 text-ink-tertiary">Try it: say &quot;Hey Chief, what time is it?&quot;</p>
+            )}
+          </div>
+
+          <div className="flex items-center justify-between gap-4 px-3.5 py-3">
+            <p className="text-[13px] text-ink">Microphone</p>
+            <Select
+              value={settings.deviceId}
+              onChange={(e) => {
+                const id = e.target.value;
+                // only a real label is saved: the "Microphone N" placeholder wouldn't match anything in the mic window
+                const label = id ? (devices?.find((d) => d.id === id)?.label ?? settings.deviceLabel) : "";
+                onChange({ deviceId: id, deviceLabel: label });
+              }}
+              aria-label="Microphone"
+              disabled={busy}
+              className={FIELD}
+            >
+              <option value="">Default microphone</option>
+              {missing && <option value={missing.id}>{missing.label}</option>}
+              {(devices ?? []).map((d, i) => (
+                <option key={d.id} value={d.id}>
+                  {d.label || `Microphone ${i + 1}`}
+                </option>
+              ))}
+            </Select>
+          </div>
+
+          {!muted && status.phase === "listening" && (
+            <div className="flex items-center justify-between gap-4 px-3.5 py-3">
+              <p className="text-[13px] text-ink">Mute</p>
+              <div className="flex gap-2">
+                <button type="button" onClick={() => onMute(60)} className={BTN}>
+                  1 hour
+                </button>
+                <button type="button" onClick={() => onMute("forever")} className={BTN}>
+                  Until I unmute
+                </button>
+              </div>
+            </div>
+          )}
+
+          {status.phase !== "error" && status.phase !== "downloading" && status.phase !== "needs-models" && (
+            <VoiceCheck
+              hasPrint={status.voiceprint}
+              listening={status.phase === "listening"}
+              strictness={settings.strictness}
+              actions={voiceprint}
+              onStrictness={(s) => onChange({ strictness: s })}
+            />
+          )}
+
+          {recent.length > 0 && (
+            <div className="px-3.5 py-3">
+              <p className="text-[13px] text-ink">Heard</p>
+              <ul className="mt-1.5 space-y-1">
+                {recent.map((h, i) => (
+                  <li key={`${h.at}-${i}`} className="break-words text-[12px] leading-[18px] text-ink-secondary">
+                    {h.text}
+                    {heardScoreLabel(h.voice, h.score) && <span className="ml-1.5 text-[11.5px] tabular-nums text-ink-tertiary">{heardScoreLabel(h.voice, h.score)}</span>}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
+export function VoiceSection() {
+  const api = typeof window === "undefined" ? undefined : window.desktop?.voiceListen;
+  const [settings, setSettings] = useState<VoiceListenSettings | null>(null);
+  const [status, setStatus] = useState<VoiceListenStatus>({ phase: "off", message: "", voiceprint: false });
+  const [heard, setHeard] = useState<VoiceHeard[]>([]);
+  const [devices, setDevices] = useState<{ id: string; label: string }[] | null>(null);
+  const live = useRef(true);
+  const resync = useRef<() => Promise<void>>(async () => undefined);
+
+  useEffect(() => {
+    live.current = true;
+    if (!api) return;
+    let lastPhase = "";
+    const sync = () =>
+      api
+        .get()
+        .then((s) => {
+          if (!live.current) return;
+          setSettings(s.settings);
+          setStatus(s.status);
+          lastPhase = s.status.phase;
+        })
+        .catch(() => {
+          if (live.current) setSettings((prev) => prev ?? { enabled: false, deviceId: "", deviceLabel: "", muteUntil: 0, strictness: "normal" });
+        });
+    resync.current = sync;
+    void sync();
+    // Other places change this too (the title-bar dot, the mute hotkey), so settings follow every phase change
+    // (progress-only pushes during the download don't need a round trip).
+    const offStatus = api.onStatus((s) => {
+      if (!live.current) return;
+      setStatus(s);
+      if (s.phase === lastPhase) return;
+      lastPhase = s.phase;
+      void sync();
+    });
+    const offHeard = api.onHeard((h) => live.current && setHeard((prev) => [h, ...prev].slice(0, 5)));
+    return () => {
+      live.current = false;
+      offStatus();
+      offHeard();
+    };
+  }, [api]);
+
+  const enabled = settings?.enabled ?? false;
+  useEffect(() => {
+    if (!enabled || !navigator.mediaDevices?.enumerateDevices) return;
+    let on = true;
+    void navigator.mediaDevices
+      .enumerateDevices()
+      .then((all) => {
+        if (!on) return;
+        setDevices(
+          all
+            .filter((d) => d.kind === "audioinput" && d.deviceId && d.deviceId !== "default" && d.deviceId !== "communications")
+            .map((d) => ({ id: d.deviceId, label: d.label })),
+        );
+      })
+      .catch(() => undefined);
+    return () => {
+      on = false;
+    };
+  }, [enabled]);
+
+  return (
+    <>
+      <div className="mb-5 pr-8">
+        <h2 className="text-[17px] font-semibold text-ink">Voice</h2>
+        <p className="mt-0.5 text-[12.5px] text-ink-tertiary">Talk to your Chief without touching the keyboard.</p>
+      </div>
+      {!api ? (
+        <p className="text-[12.5px] text-ink-tertiary">Only in the desktop app.</p>
+      ) : !settings ? null : (
+        <VoiceCard
+          settings={settings}
+          status={status}
+          heard={heard}
+          devices={devices}
+          onChange={(patch) => {
+            setSettings((s) => (s ? { ...s, ...patch } : s));
+            void api
+              .set(patch)
+              .then((st) => live.current && setStatus(st))
+              .catch(() => void resync.current());
+          }}
+          onCancel={() => void api.cancelDownload()}
+          onRetry={() =>
+            void api
+              .retryDownload()
+              .then((st) => live.current && setStatus(st))
+              .catch(() => void resync.current())
+          }
+          onMute={(m) => void api.mute(m)}
+          voiceprint={{
+            enroll: () => api.enroll(),
+            finish: () => void api.finishEnroll().catch(() => undefined),
+            cancel: () => void api.cancelEnroll().catch(() => undefined),
+            remove: () =>
+              void api
+                .deleteVoiceprint()
+                .then(() => void resync.current())
+                .catch(() => void resync.current()),
+          }}
+        />
+      )}
+    </>
+  );
+}

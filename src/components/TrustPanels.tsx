@@ -383,7 +383,7 @@ export function AuditSection() {
     <>
       <Heading title="Audit log" sub="Every run, tool call, permission decision and database change — newest first." />
       <div className="mb-3 flex flex-wrap items-center gap-2">
-        {(["all", "tool", "run", "policy", "db"] as const).map((k) => (
+        {(["all", "tool", "run", "policy", "db", "voice"] as const).map((k) => (
           <button
             key={k}
             type="button"
@@ -391,7 +391,7 @@ export function AuditSection() {
             aria-pressed={kind === k}
             className={`h-7 rounded-full px-3 text-[12px] capitalize transition ${kind === k ? "bg-white/[0.1] text-ink" : "text-ink-tertiary hover:text-ink"}`}
           >
-            {({ all: "All", tool: "Tools", run: "Runs", policy: "Rules", db: "Database" } as const)[k]}
+            {({ all: "All", tool: "Tools", run: "Runs", policy: "Rules", db: "Database", voice: "Voice" } as const)[k]}
           </button>
         ))}
         <div className="flex-1" />

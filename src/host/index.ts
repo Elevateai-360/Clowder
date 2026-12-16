@@ -71,6 +71,26 @@ import {
 import { clearMcpCache, setRecall, setWorkspaceAction, setWorkspaceQuery, toolSizes } from "./tools";
 import { browserKey, browserState, go as browserGo, initBrowser, navigate as browserNavigate, setBounds as browserBounds, setUserControl } from "./browser";
 import { initComputer, stopComputer } from "./computer";
+import { initTakeover, setTakeoverSettings, stopTakeover, takeoverCommand, takeoverSettings } from "./takeover";
+import {
+  cancelVoiceDownload,
+  initVoiceListen,
+  isVoiceCaptureWindow,
+  muteVoiceListen,
+  openVoiceFollowUp,
+  resumeVoiceListen,
+  retryVoiceDownload,
+  setVoiceListenSettings,
+  setVoiceSpeaking,
+  stopVoiceListen,
+  voiceListenSettings,
+  voiceListenStatus,
+  enrollVoice,
+  finishEnroll,
+  cancelEnroll,
+  deleteVoiceprint,
+} from "./voiceListen";
+import { destroyTakeoverOverlay, initTakeoverOverlay, isTakeoverWindow, showTakeover } from "./takeoverOverlay";
 import * as memory from "./memory";
 import * as learning from "./learning";
 import { initVoice, transcribe } from "./voice";
@@ -78,7 +98,8 @@ import { apiStatus, applyShared, initBotApi, newHook, newKey, removeHooksFor, re
 import * as devices from "./devices";
 import { Notification } from "electron";
 import type { McpServer } from "../types";
-import { ackRun, activeRuns, attach as attachRuns, cancelAll, cancelRun, complete, initEngine, resolveAccess, resolveApproval, setUnattended, startRun } from "./engine";
+import { ackRun, activeRuns, attach as attachRuns, cancelAll, cancelRun, complete, initEngine, resolveAccess, resolveApproval, screenRunIds, setUnattended, startRun } from "./engine";
+import { escStop } from "./escStop";
 import { initPermissions, listRules, setHostAllows, setRule, setThreadAccess, threadAccess } from "./permissions";
 import type { Decision, HostEvent, RunRequest } from "./protocol";
 import {
@@ -98,7 +119,7 @@ import { setGuard, setSubstitute } from "./transport";
 
 export interface HostDeps {
   ipcMain: IpcMain;
-  app: { getPath(name: "userData"): string; getVersion(): string; on(event: string, fn: (...args: unknown[]) => void): void };
+  app: { getPath(name: "userData"): string; getVersion(): string; isPackaged?: boolean; getAppPath?: () => string; on(event: string, fn: (...args: unknown[]) => void): void };
   BrowserWindow: { getAllWindows(): BW[] };
   /** a vault secret, only if `url` is on the origin it is bound to; never sent to the page */
   secretFor: (id: string, url: string) => string;
@@ -118,6 +139,8 @@ export interface HostDeps {
   worker?: boolean;
   /** another computer asked every computer to update (Devices → Update all) */
   requestUpdate?: () => void;
+  /** tray tooltip: whether "Hey Chief" listening is on (no-op without a tray) */
+  setTrayListening?: (on: boolean) => void;
 }
 
 const DECISIONS = new Set(["allow", "ask", "deny"]);
@@ -128,6 +151,9 @@ export interface HostApi {
   /** cloud desktop: the key for a vault id from the environment, with the origin it may go to */
   workerKey: (id: string) => { key: string; origin: string } | null;
   audit: (summary: string) => void;
+  /** the app window closed or came back: the hidden microphone window must not outlive it */
+  stopVoiceListen: () => void;
+  resumeVoiceListen: () => void;
 }
 
 export function registerHost(deps: HostDeps): HostApi {
@@ -212,7 +238,7 @@ export function registerHost(deps: HostDeps): HostApi {
 
   const broadcast = (channel: string, ...args: unknown[]) => {
     for (const win of deps.BrowserWindow.getAllWindows()) {
-      if (!win.isDestroyed()) win.webContents.send(channel, ...args);
+      if (!win.isDestroyed() && !isTakeoverWindow(win) && !isVoiceCaptureWindow(win)) win.webContents.send(channel, ...args);
     }
   };
 
@@ -538,7 +564,7 @@ export function registerHost(deps: HostDeps): HostApi {
 
   /* ------------------------------------------------- browser and data */
 
-  const mainWindow = () => deps.BrowserWindow.getAllWindows().find((w) => !w.isDestroyed());
+  const mainWindow = () => deps.BrowserWindow.getAllWindows().find((w) => !w.isDestroyed() && !isTakeoverWindow(w) && !isVoiceCaptureWindow(w));
   initBrowser({ window: mainWindow, emit: (s) => broadcast("browser:state", s), log: deps.log });
 
   // SOCKS5 proxy for the agents' browser, kept per computer (not synced)
@@ -606,6 +632,55 @@ export function registerHost(deps: HostDeps): HostApi {
     throw new Error("Unknown cleanup.");
   });
   initComputer(dir);
+  // This PC: an agent waits while the user is using the computer (banner at the bottom of the screen)
+  if (!worker) {
+    initTakeoverOverlay({ command: takeoverCommand });
+    initTakeover({
+      dir,
+      onView: showTakeover,
+      onStop: (runIds) => runIds.forEach((id) => cancelRun(id)),
+      // the key watch: Esc pressed twice stops every run using This PC
+      onEscTwice: () =>
+        escStop({ stopWaiting: () => takeoverCommand("stop"), runIds: screenRunIds, cancel: cancelRun, notify: (stopped) => broadcast("computer:esc-stop", { stopped }) }),
+    });
+  }
+  if (!worker) {
+    initVoiceListen({
+      dir,
+      bundledModels: deps.app.isPackaged
+        ? path.join(process.resourcesPath, "voice-models")
+        : path.join(deps.app.getAppPath?.() ?? process.cwd(), "build", "voice-models"),
+      onStatus: (s) => broadcast("voice-listen:status", s),
+      onHeard: (h) => broadcast("voice-listen:heard", h),
+      onMissed: (m) => broadcast("voice-listen:missed", m),
+      setTray: (on) => deps.setTrayListening?.(on),
+    });
+  }
+  ipcMain.handle("voice-listen:get", () => ({ settings: voiceListenSettings(), status: voiceListenStatus() }));
+  ipcMain.handle("voice-listen:set", (_event, patch: unknown) => {
+    const p = (patch && typeof patch === "object" ? patch : {}) as Record<string, unknown>;
+    return setVoiceListenSettings({
+      ...(typeof p.enabled === "boolean" ? { enabled: p.enabled } : {}),
+      ...(typeof p.deviceId === "string" ? { deviceId: p.deviceId } : {}),
+      ...(typeof p.deviceLabel === "string" ? { deviceLabel: p.deviceLabel } : {}),
+      ...(typeof p.strictness === "string" ? { strictness: p.strictness as import("../lib/voiceCheck").Strictness } : {}), // validated in nextVoiceSettings
+    });
+  });
+  // the voice check: train (up to 40 s of speech), cancel training, forget the voiceprint
+  ipcMain.handle("voice-listen:enroll", () => enrollVoice());
+  ipcMain.handle("voice-listen:enroll-finish", () => finishEnroll());
+  ipcMain.handle("voice-listen:enroll-cancel", () => cancelEnroll());
+  ipcMain.handle("voice-listen:voiceprint-delete", () => deleteVoiceprint());
+  ipcMain.handle("voice-listen:retry", () => retryVoiceDownload());
+  ipcMain.handle("voice-listen:mute", (_event, v: unknown) =>
+    muteVoiceListen(v === "forever" || v === "unmute" ? v : typeof v === "number" ? v : "unmute"),
+  );
+  ipcMain.handle("voice-listen:cancel", () => cancelVoiceDownload());
+  // the page is reading a reply aloud (the wake word is ignored meanwhile), then opens the 8 s follow-up window
+  ipcMain.on("voice-listen:speaking", (_event, on: unknown) => setVoiceSpeaking(on === true));
+  ipcMain.on("voice-listen:follow-up", () => openVoiceFollowUp());
+  ipcMain.handle("computer:takeover-get", () => takeoverSettings());
+  ipcMain.handle("computer:takeover-set", (_event, v: { resumeAfter?: unknown; watchKeys?: unknown }) => setTakeoverSettings(v ?? {}));
   ipcMain.handle("browser:state", (_event, key: string) => browserState(browserKey(key)));
   ipcMain.handle("browser:navigate", (_event, url: string, key: string) => browserNavigate(String(url ?? "").slice(0, 2000), browserKey(key)));
   ipcMain.handle("browser:go", (_event, action: string, key: string) =>
@@ -949,6 +1024,13 @@ export function registerHost(deps: HostDeps): HostApi {
   ipcMain.handle("audit:list", (_event, limit?: number) => recentEvents(Math.min(Math.max(Number(limit) || 200, 1), 500)));
   ipcMain.handle("audit:verify", () => verifyChain());
   ipcMain.handle("audit:path", () => auditPath());
+  // "Hey Chief" requests and spoken approvals: text only, never audio
+  ipcMain.handle("audit:voice", (_event, e: unknown) => {
+    const v = (e && typeof e === "object" ? e : {}) as Record<string, unknown>;
+    const outcome = v.outcome === "ok" || v.outcome === "denied" || v.outcome === "started" ? v.outcome : undefined;
+    if (typeof v.threadId !== "string" || typeof v.summary !== "string" || !outcome) return;
+    record({ kind: "voice", source: "voice", threadId: v.threadId, decidedBy: "user", outcome, summary: v.summary.slice(0, 400) });
+  });
 
   /* ----------------------------------------------------------- database */
 
@@ -980,6 +1062,9 @@ export function registerHost(deps: HostDeps): HostApi {
     stopAllAcp();
     stopAllLocal();
     stopComputer();
+    stopTakeover();
+    stopVoiceListen();
+    destroyTakeoverOverlay();
     privateDesktop.stopPrivateDesktopNow();
     stopBotApi();
     mobile?.stop();
@@ -1001,6 +1086,8 @@ export function registerHost(deps: HostDeps): HostApi {
     audit: (summary) => {
       record({ kind: "policy", decidedBy: "system", summary });
     },
+    stopVoiceListen: () => (worker ? undefined : stopVoiceListen()),
+    resumeVoiceListen: () => (worker ? undefined : resumeVoiceListen()),
   };
 }
 

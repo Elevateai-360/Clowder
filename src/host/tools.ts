@@ -285,7 +285,7 @@ function browserTools(key: string): HostTool[] {
       name: "browser_click",
       description: "Click a link or button in the built-in browser by its number from browser_read.",
       schema: obj({ element: { type: "number", description: "The [number] from browser_read" } }, ["element"]),
-      describe: (input) => "element [" + num(input.element) + "]",
+      describe: (input) => "element [" + num(input.element) + "]" + quoted(browser.elementName(num(input.element), key)),
       run: async (input) => ({ text: await browser.click(num(input.element), key) }),
     },
     {
@@ -327,6 +327,11 @@ function browserTools(key: string): HostTool[] {
 let workspaceQuery: ((sql: string) => Promise<string>) | null = null;
 
 /** The page answers queries: the data lives there, and its sandbox has no file access. */
+/** ' "Name"' for a click's summary (the always-confirm list reads it), or nothing. */
+function quoted(name: string | undefined): string {
+  return name ? ` "${name.replace(/"/g, "'").slice(0, 80)}"` : "";
+}
+
 export function setWorkspaceQuery(fn: (sql: string) => Promise<string>): void {
   workspaceQuery = fn;
 }
@@ -373,7 +378,7 @@ function computerTools(): HostTool[] {
       name: "computer_click",
       description: "Click a control by its number from the last computer_read. Numbers can shift after each click, so read again before the next click. When the task is entering text, numbers or a sum, prefer one computer_type instead of clicking button by button.",
       schema: obj({ control: { type: "number" } }, ["control"]),
-      describe: (input) => "control [" + num(input.control) + "]",
+      describe: (input) => "control [" + num(input.control) + "]" + quoted(computer.controlName(num(input.control))),
       run: async (input) => ({ text: await computer.clickControl(num(input.control)) }),
     },
     {
@@ -382,7 +387,7 @@ function computerTools(): HostTool[] {
       schema: obj({ text: { type: "string" }, control: { type: "number", description: "Optional control number to type into" } }, ["text"]),
       describe: (input) => '"' + str(input.text).slice(0, 40) + '"' + (input.control ? " into [" + num(input.control) + "]" : ""),
       preview: (input) => str(input.text).slice(0, 1200),
-      run: async (input) => ({ text: await computer.typeText(str(input.text), input.control ? num(input.control) : undefined) }),
+      run: async (input, ctx) => ({ text: await computer.typeText(str(input.text), input.control ? num(input.control) : undefined, ctx.signal) }),
     },
     {
       name: "computer_key",

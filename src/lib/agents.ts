@@ -2,6 +2,7 @@ import type { AppState } from "../state/store";
 import type { Bot, Message, Thread } from "../types";
 import type { ChatTurn } from "./llm";
 import { describeSchedule, parseAutomation } from "./schedule";
+import { voicePromptSection } from "./voiceConversation";
 
 const clip = (text: string, max: number) =>
   text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text;
@@ -127,6 +128,13 @@ Your replies are rendered as Markdown in a chat app, so make them easy to scan:
     if (context && parent) {
       parts.push(`## This is a sub-thread of "${parent.title}"\nThe conversation it branched from:\n${context}`);
     }
+  }
+
+  if (thread.voice) {
+    // the turn this run answers: the user's own voice turn, or else a result arriving ("Replies to…")
+    const last = thread.messages.at(-1);
+    const turn = last?.author === "user" && last.voiceTurn?.stage === "act" ? last.voiceTurn : undefined;
+    parts.push(voicePromptSection(turn ? "act" : "report", turn?.busyWith ?? []));
   }
 
   return parts.join("\n\n");

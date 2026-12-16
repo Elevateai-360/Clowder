@@ -11,6 +11,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { takeoverPaused } from "./takeover";
 
 const SCRIPT = String.raw`
 $ErrorActionPreference = 'Stop'
@@ -69,6 +70,22 @@ function BringFront($h) {
   return (IsFront $h)
 }
 function TitleOf($h) { try { return [string]$AE::FromHandle([IntPtr][int64]$h).Current.Name } catch { return 'that window' } }
+# A numbered control must still be what computer_read listed: gone or renamed means the window changed
+# under the agent, and acting would hit something else (e.g. a "Save" that is now "Delete all").
+function Shown($k) { $t, $n = $k -split '\|', 2; if ($n) { return "$t '$n'" } else { return $t } }
+function Recheck($i, $e, $did) {
+  $now = $null
+  try {
+    $c = $e.Current
+    # a control taken out of the window can still answer: no parent or no area on screen means it's gone
+    $r = $c.BoundingRectangle
+    $parent = [System.Windows.Automation.TreeWalker]::ControlViewWalker.GetParent($e)
+    if ($parent -and -not $r.IsEmpty -and $r.Width -gt 0) { $now = ($c.ControlType.ProgrammaticName -replace '^ControlType\.', '') + '|' + [string]$c.Name }
+  } catch {}
+  if ($null -eq $now) { throw "Control [$i] is gone since the last read: the window changed. Nothing was $did. Read the window again (computer_read) and pick from the new list." }
+  $was = $script:seen[[int]$i]
+  if ($was -and $now -ne $was) { throw "Control [$i] changed since the last read: it was $(Shown $was), now it's $(Shown $now). Nothing was $did. Read the window again (computer_read) and check it's still the one you want." }
+}
 function Guard($h) { if ((PidOf $h) -eq $selfPid) { throw "That's Clowder's own window; agents can't use it." } }
 function GuardForeground() { if ((PidOf ([ClowderWin]::GetForegroundWindow())) -eq $selfPid) { throw "Clowder is in front. Focus the window you want first (computer_focus)." } }
 while ($true) {
@@ -93,6 +110,7 @@ while ($true) {
         Guard $req.handle
         $win = $AE::FromHandle([IntPtr][int64]$req.handle)
         $script:cache = @{}
+        $script:seen = @{}
         $script:cacheWin = [int64]$req.handle
         $script:target = [int64]$req.handle
         $items = @()
@@ -110,6 +128,7 @@ while ($true) {
           try { $vp = $e.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern); $value = [string]$vp.Current.Value } catch {}
           $i++
           $script:cache[$i] = $e
+          $script:seen[$i] = "$type|$name"
           if ($name.Length -gt 100) { $name = $name.Substring(0, 100) }
           if ($value.Length -gt 100) { $value = $value.Substring(0, 100) }
           $items += [ordered]@{ i = $i; type = $type; name = $name; value = $value }
@@ -126,6 +145,7 @@ while ($true) {
         $e = $script:cache[[int]$req.index]
         if ($null -eq $e) { throw "There's no control [$($req.index)]. Read the window again to get fresh numbers." }
         Guard $script:cacheWin
+        Recheck $req.index $e 'clicked'
         $what = ''
         try { $what = ($e.Current.ControlType.ProgrammaticName -replace '^ControlType\.', '') + ' "' + [string]$e.Current.Name + '"' } catch {}
         $done = $false
@@ -148,6 +168,7 @@ while ($true) {
         if ($req.index) {
           $e = $script:cache[[int]$req.index]
           if ($null -eq $e) { throw "There's no control [$($req.index)]. Read the window again." }
+          Recheck $req.index $e 'typed'
           $script:target = $script:cacheWin
         }
         if (-not $script:target) { throw "Pick the window first: read it (computer_read) or focus it (computer_focus). Nothing was typed." }
@@ -159,6 +180,12 @@ while ($true) {
         if (-not (IsFront $script:target)) { throw "Another window came to the front, so nothing was typed. Try again." }
         [System.Windows.Forms.SendKeys]::SendWait([string]$req.keys)
         Send @{ id = $req.id; ok = $true; into = (TitleOf $script:target) }
+      }
+      'forget' {
+        # the user used the computer: old control numbers may point at the wrong thing
+        $script:cache = @{}
+        $script:seen = @{}
+        Send @{ id = $req.id; ok = $true }
       }
       default { throw "unknown op" }
     }
@@ -251,9 +278,19 @@ export async function listWindows(): Promise<string> {
   return `Open windows (use the handle number):\n${list.map((w) => `- ${w.handle}: ${w.title}${w.app ? ` (${w.app})` : ""}`).join("\n")}`;
 }
 
+/** Names of the numbered controls from the last read, so an approval card can say what a click hits. */
+const controlNames = new Map<number, string>();
+
+/** The name of control [index] from the last computer_read, if it had one. */
+export function controlName(index: number): string | undefined {
+  return controlNames.get(index) || undefined;
+}
+
 export async function readWindow(handle: number): Promise<string> {
   const res = await call("read", { handle }, 40_000);
   const items = (res.items as { i: number; type: string; name: string; value: string }[]) ?? [];
+  controlNames.clear();
+  for (const it of items) if (it.name) controlNames.set(it.i, it.name);
   const lines = items.map((it) => `[${it.i}] ${it.type}${it.name ? ` "${it.name}"` : ""}${it.value ? ` = "${it.value}"` : ""}`);
   return `${String(res.title ?? "")}\n\n${lines.length ? lines.join("\n") : "No readable controls found (some apps don't expose them)."}`;
 }
@@ -310,10 +347,44 @@ export function keyCombo(combo: string): string {
   return prefix + key;
 }
 
-/** Keys only go to the window the agent last focused or read, brought to the front and checked first. */
-export async function typeText(text: string, index?: number): Promise<string> {
-  const res = await call("type", { keys: sendKeysLiteral(text), index });
-  return `Typed ${text.length} characters into ${index ? `[${index}] in ` : ""}"${String(res.into ?? "the window")}". Read the window to check the result.`;
+/** Long text goes in pieces, so the user taking over stops it partway instead of typing into whatever they clicked. */
+const TYPE_CHUNK = 24;
+
+/** Split text for typing without cutting a surrogate pair or a CRLF in two. */
+export function typingChunks(text: string, size = TYPE_CHUNK): string[] {
+  const chars = Array.from(text.replace(/\r\n/g, "\n"));
+  const out: string[] = [];
+  for (let i = 0; i < chars.length; i += size) out.push(chars.slice(i, i + size).join(""));
+  return out.length ? out : [""];
+}
+
+/**
+ * Keys only go to the window the agent last focused or read, brought to the front and checked first.
+ * A stopped run (Stop, or Esc pressed twice) types nothing more.
+ */
+export async function typeText(text: string, index?: number, signal?: AbortSignal): Promise<string> {
+  const chunks = typingChunks(text);
+  let into = "the window";
+  let typed = 0;
+  for (let i = 0; i < chunks.length; i++) {
+    if (signal?.aborted) return `Stopped after ${typed} of ${Array.from(text).length} characters because the run was stopped. Nothing more was typed.`;
+    if (i > 0 && takeoverPaused()) {
+      const rest = chunks.slice(i).join("");
+      return `Stopped after ${typed} of ${Array.from(text).length} characters because the user started using the computer. The rest wasn't typed: "${rest.slice(0, 300)}${rest.length > 300 ? "…" : ""}". Read the window again before typing the rest.`;
+    }
+    // only the first piece goes into the numbered control; the rest follows the caret
+    const res = await call("type", { keys: sendKeysLiteral(chunks[i]!), index: i === 0 ? index : undefined });
+    into = String(res.into ?? into);
+    typed += Array.from(chunks[i]!).length;
+  }
+  return `Typed ${text.length} characters into ${index ? `[${index}] in ` : ""}"${into}". Read the window to check the result.`;
+}
+
+/** Drop the numbered controls from the last read, if the helper is running. */
+export function forgetControls(): void {
+  controlNames.clear();
+  if (!proc || proc.exitCode !== null) return;
+  void call("forget").catch(() => undefined);
 }
 
 export async function pressKey(combo: string): Promise<string> {

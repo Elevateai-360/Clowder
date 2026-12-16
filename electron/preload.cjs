@@ -310,6 +310,30 @@ try {
         return () => ipcRenderer.removeListener("chatgpt:changed", handler);
       },
     },
+    // This PC: how long an agent waits after the user stops using the computer, and the key watch
+    takeover: {
+      get: () => ipcRenderer.invoke("computer:takeover-get"),
+      set: (v) => ipcRenderer.invoke("computer:takeover-set", v),
+      // Esc pressed twice stopped the agents using this PC
+      onEscStop: (cb) => { const handler = (_event, e) => cb(e); ipcRenderer.on("computer:esc-stop", handler); return () => ipcRenderer.removeListener("computer:esc-stop", handler); },
+    },
+    // "Hey Chief": always-listening voice on this computer
+    voiceListen: {
+      get: () => ipcRenderer.invoke("voice-listen:get"),
+      set: (patch) => ipcRenderer.invoke("voice-listen:set", patch),
+      mute: (v) => ipcRenderer.invoke("voice-listen:mute", v),
+      cancelDownload: () => ipcRenderer.invoke("voice-listen:cancel"),
+      retryDownload: () => ipcRenderer.invoke("voice-listen:retry"),
+      enroll: () => ipcRenderer.invoke("voice-listen:enroll"),
+      finishEnroll: () => ipcRenderer.invoke("voice-listen:enroll-finish"),
+      cancelEnroll: () => ipcRenderer.invoke("voice-listen:enroll-cancel"),
+      deleteVoiceprint: () => ipcRenderer.invoke("voice-listen:voiceprint-delete"),
+      onStatus: (cb) => { const handler = (_event, s) => cb(s); ipcRenderer.on("voice-listen:status", handler); return () => ipcRenderer.removeListener("voice-listen:status", handler); },
+      onHeard: (cb) => { const handler = (_event, h) => cb(h); ipcRenderer.on("voice-listen:heard", handler); return () => ipcRenderer.removeListener("voice-listen:heard", handler); },
+      onMissed: (cb) => { const handler = (_event, m) => cb(m); ipcRenderer.on("voice-listen:missed", handler); return () => ipcRenderer.removeListener("voice-listen:missed", handler); },
+      speaking: (on) => ipcRenderer.send("voice-listen:speaking", on === true),
+      followUp: () => ipcRenderer.send("voice-listen:follow-up"),
+    },
     // this computer as the always-on home for the agents
     alwaysOn: {
       get: () => ipcRenderer.invoke("alwaysOn:get"),
@@ -437,6 +461,7 @@ try {
       list: (limit) => ipcRenderer.invoke("audit:list", limit),
       verify: () => ipcRenderer.invoke("audit:verify"),
       path: () => ipcRenderer.invoke("audit:path"),
+      voice: (entry) => ipcRenderer.invoke("audit:voice", entry),
     },
     db: {
       status: () => ipcRenderer.invoke("db:status"),

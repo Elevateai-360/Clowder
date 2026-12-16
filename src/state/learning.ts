@@ -12,6 +12,7 @@
  * things you keep asking for.
  */
 import { findRepeats, searchPastWork } from "../lib/recall";
+import { agentSteps } from "../host/screenLease";
 import { notify } from "../lib/notify";
 import type { Bot, RepeatSuggestion, SlashCommand } from "../types";
 import { sideComplete, toast, uid, updateBot } from "./actions";
@@ -54,7 +55,7 @@ function transcript(threadId: string): string {
   const lines: string[] = [];
   const tools = new Set<string>();
   for (const m of t.messages.slice(-16)) {
-    for (const a of m.tools ?? []) tools.add(a.name);
+    for (const a of agentSteps(m.tools)) tools.add(a.name);
     if (m.body.kind !== "text" || !m.body.text.trim()) continue;
     const who = m.author === "user" ? "User" : m.author === "bot" ? "Agent" : "Note";
     lines.push(`${who}: ${m.body.text.slice(0, 1200)}`);
@@ -133,7 +134,7 @@ export function maybeLearnFromChat(bot: Bot, threadId: string): void {
   if (!lastUser || lastUser.body.kind !== "text") return;
   const corrected = CORRECTION.test(lastUser.body.text);
   const since = t.messages.slice(t.messages.indexOf(lastUser) + 1);
-  const steps = since.reduce((n, m) => n + (m.tools?.length ?? 0), 0);
+  const steps = since.reduce((n, m) => n + agentSteps(m.tools).length, 0);
   if (!corrected && steps < 3) return;
   if (!corrected && Date.now() - (lastChatLearn.get(threadId) ?? 0) < CHAT_COOLDOWN) return;
   lastChatLearn.set(threadId, Date.now());

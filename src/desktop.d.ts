@@ -10,6 +10,7 @@ import type {
   RunSnapshot,
   PluginCandidate,
 } from "./host/protocol";
+import type { VoiceHeard, VoiceListenSettings, VoiceListenStatus, VoiceMissed } from "./lib/voiceListen";
 import type { CreditsStatus, CrewEvent, CrewPlan, CrewRules } from "./lib/crew";
 import type { AgentPayload, SharePart, ShareSummary } from "./lib/agentSnapshot";
 import type { LocalWriteResult, OpenedShare, ReceivedShare } from "./host/share";
@@ -181,6 +182,15 @@ export interface UpdateState {
   checkedAt?: number;
 }
 
+/** This PC take-over settings (Screen tab) */
+export interface TakeoverSettings {
+  resumeAfter: 0 | 3 | 5 | 10;
+  /** the key watch: notice that a key was pressed (never which one) while agents use this PC */
+  watchKeys: boolean;
+  /** false when this PC couldn't set up the key watch */
+  keysAvailable: boolean;
+}
+
 export interface NetResponseMeta {
   status: number;
   statusText: string;
@@ -281,6 +291,39 @@ declare global {
         control: (on: boolean, key?: string) => Promise<AgentBrowserState>;
         bounds: (rect: { x: number; y: number; width: number; height: number } | null, key?: string) => void;
         onState: (fn: (state: AgentBrowserState) => void) => () => void;
+      };
+      /**
+       * This PC: seconds of stillness before a waiting agent carries on (0 = only on Resume), and the key watch
+       * (keysAvailable is false when this PC couldn't set it up)
+       */
+      takeover?: {
+        get: () => Promise<TakeoverSettings>;
+        set: (v: { resumeAfter?: 0 | 3 | 5 | 10; watchKeys?: boolean }) => Promise<TakeoverSettings>;
+        /** Esc pressed twice stopped the agents using this PC */
+        onEscStop?: (cb: (e: { stopped: number }) => void) => () => void;
+      };
+      /** "Hey Chief": always-listening voice on this computer */
+      voiceListen?: {
+        get: () => Promise<{ settings: VoiceListenSettings; status: VoiceListenStatus }>;
+        set: (patch: { enabled?: boolean; deviceId?: string; deviceLabel?: string; strictness?: VoiceListenSettings["strictness"] }) => Promise<VoiceListenStatus>;
+        mute: (v: number | "forever" | "unmute") => Promise<void>;
+        cancelDownload: () => Promise<void>;
+        /** "Try again" after the model download failed */
+        retryDownload: () => Promise<VoiceListenStatus>;
+        /** train the voice check: resolves when up to 40 s of speech has been heard (or it failed / was cancelled) */
+        enroll: () => Promise<{ ok: true; seconds: number } | { ok: false; message: string }>;
+        /** stop now and save what was heard */
+        finishEnroll: () => Promise<void>;
+        cancelEnroll: () => Promise<void>;
+        deleteVoiceprint: () => Promise<void>;
+        onStatus: (cb: (s: VoiceListenStatus) => void) => () => void;
+        onHeard: (cb: (h: VoiceHeard) => void) => () => void;
+        /** a wake, or a follow-up window, that gave no words */
+        onMissed: (cb: (m: VoiceMissed) => void) => () => void;
+        /** tell the listener Clowder is speaking, so it ignores its own voice */
+        speaking: (on: boolean) => void;
+        /** open the 8 s window for an answer without "Hey Chief" */
+        followUp: () => void;
       };
       alwaysOn?: {
         get: () => Promise<AlwaysOnState>;
@@ -510,6 +553,8 @@ declare global {
         list: (limit?: number) => Promise<AuditEvent[]>;
         verify: () => Promise<{ ok: boolean; brokenAt?: number; count: number }>;
         path: () => Promise<string>;
+        /** a "Hey Chief" request or spoken approval (text only) */
+        voice: (entry: { threadId: string; summary: string; outcome: "started" | "ok" | "denied" }) => Promise<void>;
       };
       db?: {
         status: () => Promise<DbStatus>;

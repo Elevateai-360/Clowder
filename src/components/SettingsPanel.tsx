@@ -16,6 +16,7 @@ import {
   Download,
   LayoutGrid,
   Lock,
+  Mic,
   Network,
   Palette,
   RefreshCw,
@@ -53,7 +54,14 @@ import { AuditSection, DatabaseSection, PermissionsSection } from "./TrustPanels
 import { SpendDashboard } from "./SpendDashboard";
 
 import { Select } from "./Select";
-type Item = { id: string; label: string; icon: typeof Cpu; /** only shown in advanced mode */ advanced?: boolean };
+import { VoiceSection } from "./VoiceSection";
+type Item = {
+  id: string;
+  label: string;
+  icon: typeof Cpu;
+  /** only shown in advanced mode */ advanced?: boolean;
+  /** only shown in the Windows desktop app */ windowsOnly?: boolean;
+};
 type Group = { title: string; items: Item[] };
 
 /**
@@ -75,6 +83,7 @@ const GROUPS: Group[] = [
     items: [
       { id: "ai", label: "AI providers", icon: Sparkles },
       { id: "features", label: "Features", icon: ToggleLeft },
+      { id: "voice", label: "Voice", icon: Mic, windowsOnly: true },
       { id: "spending", label: "Spending", icon: Wallet },
       { id: "vault", label: "Vault", icon: Lock },
       { id: "permissions", label: "Permissions", icon: ShieldCheck, advanced: true },
@@ -103,6 +112,9 @@ const GROUPS: Group[] = [
 ];
 
 const ADVANCED_ONLY = new Set(GROUPS.flatMap((g) => g.items).filter((i) => i.advanced).map((i) => i.id));
+const isWindows = () => typeof window !== "undefined" && window.desktop?.platform === "win32";
+const WINDOWS_ONLY = new Set(GROUPS.flatMap((g) => g.items).filter((i) => i.windowsOnly).map((i) => i.id));
+const visible = (i: Item, advanced: boolean) => (advanced || !i.advanced) && (!i.windowsOnly || isWindows());
 
 const SIDEBAR_COLORS = ["#3b82f6", "#14b8a6", "#eab308", "#ef4444", "#a855f7"];
 const ACCENTS = ["#1084fe", "#7c5cff", "#10b981", "#f59e0b", "#ef4444", "#ec4899"];
@@ -129,10 +141,10 @@ export function SettingsPanel() {
   const q = query.trim().toLowerCase();
   const groups = GROUPS.map((g) => ({
     ...g,
-    items: g.items.filter((i) => (prefs.advanced || !i.advanced) && (!q || `${i.label} ${g.title}`.toLowerCase().includes(q))),
+    items: g.items.filter((i) => visible(i, prefs.advanced) && (!q || `${i.label} ${g.title}`.toLowerCase().includes(q))),
   })).filter((g) => g.items.length);
   // a section hidden by switching advanced mode off falls back to the overview
-  const shown = !prefs.advanced && ADVANCED_ONLY.has(section) ? "computer" : section;
+  const shown = (!prefs.advanced && ADVANCED_ONLY.has(section)) || (WINDOWS_ONLY.has(section) && !isWindows()) ? "computer" : section;
   const ready = updates.phase === "available" || updates.phase === "ready";
 
   return (
@@ -181,7 +193,7 @@ export function SettingsPanel() {
         <div className="flex min-w-0 flex-1 flex-col">
           <div className="flex items-center gap-2 border-b border-white/[0.06] px-5 py-3 pr-14 sm:hidden">
             <Select value={shown} onChange={(e) => setUi({ settingsSection: e.target.value })} className="flex-1 rounded-md bg-field px-2 py-1.5 text-[13px] text-ink">
-              {GROUPS.flatMap((g) => g.items.filter((i) => prefs.advanced || !i.advanced)).map((i) => (
+              {GROUPS.flatMap((g) => g.items.filter((i) => visible(i, prefs.advanced))).map((i) => (
                 <option key={i.id} value={i.id}>{i.label}</option>
               ))}
             </Select>
@@ -222,6 +234,8 @@ function Section({ id }: { id: string }) {
       return <ImportExport />;
     case "features":
       return <FeaturesSection />;
+    case "voice":
+      return <VoiceSection />;
     case "account":
       return <Account />;
     case "billing":

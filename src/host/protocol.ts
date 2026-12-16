@@ -3,6 +3,7 @@
  * both sides; nothing here may touch `window` or Node APIs.
  */
 import type { McpServer, ProviderConnection, ThinkingLevel, ToolActivity } from "../types";
+import type { ConfirmCategory } from "../lib/voiceRisk";
 
 export type Decision = "allow" | "ask" | "deny";
 
@@ -48,7 +49,9 @@ export interface AuditEvent {
   seq: number;
   at: number;
   device: string;
-  kind: "tool" | "run" | "policy" | "db";
+  kind: "tool" | "run" | "policy" | "db" | "voice";
+  /** set for entries about "Hey Chief" requests and spoken approvals (text only, never audio) */
+  source?: "voice";
   runId?: string;
   agentId?: string;
   threadId?: string;
@@ -96,8 +99,13 @@ export const ACP_PRESETS: Record<string, { name: string; command: string; note: 
 export interface RunRequest {
   /** the request id: retrying it returns the same run, never a second one */
   runId: string;
+  /** came from a "Hey Chief" request: always-confirm actions always ask. "chief" = the voice thread
+   *  itself (full access unless set); "teammate" = a thread it asked (keeps its own level). */
+  voice?: "chief" | "teammate";
   threadId: string;
   botId: string;
+  /** the agent's name, shown to other runs waiting for the screen */
+  botName?: string;
   /** the reply message this run writes into */
   messageId: string;
   /** opaque to the host; handed back so the page can finish the run after a reload */
@@ -156,6 +164,8 @@ export interface ApprovalRequest {
   preview?: string;
   /** the thread has no access level yet: ask Full / Semi-governed / No access once, for the whole thread */
   access?: boolean;
+  /** a voice run's always-confirm category: asked whatever the access level */
+  confirm?: ConfirmCategory;
 }
 
 /** How much an agent may do in one thread without asking, chosen once per thread. */
@@ -180,6 +190,25 @@ export function accessDecision(level: ThreadAccess | undefined, key: string): "a
   if (level === "none") return "deny";
   if (level === "semi" && SANDBOX_KEYS.has(key)) return "allow";
   return "ask-action";
+}
+
+/**
+ * The access decision for a "Hey Chief" run. An always-confirm action asks whatever the level allows;
+ * "No access" still denies. The Chief's own voice thread has full access when it has no level (an
+ * access card can't be answered by voice); a teammate the Chief asked keeps its level, and with none
+ * gets its usual access card ("ask-thread").
+ */
+export function voiceDecision(
+  level: ThreadAccess | undefined,
+  forced: boolean,
+  key: string,
+  fullByDefault: boolean,
+): "allow" | "deny" | "ask-action" | "ask-thread" {
+  if (level === "none") return "deny";
+  if (forced) return "ask-action";
+  if (level === undefined && !fullByDefault) return "ask-thread";
+  const step = accessDecision(level ?? "full", key);
+  return step === "ask-thread" ? "ask-action" : step;
 }
 
 /** Every run event carries `seq`, so a page that reattaches skips what it already applied. */

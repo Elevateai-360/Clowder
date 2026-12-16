@@ -16,6 +16,10 @@ export interface ToolOutcome {
   text: string;
   isError?: boolean;
   denied?: boolean;
+  /** paused because the user was using the computer; the action wasn't run */
+  held?: boolean;
+  /** the user pressed Stop on the take-over banner */
+  stopped?: boolean;
   appConnection?: { appId: string; reason?: string };
   /** a file the tool wrote, relative to the working folder */
   path?: string;

@@ -1,0 +1,60 @@
+// Run: npx esbuild src/lib/voiceRisk.check.ts --bundle --platform=node --outfile=node_modules/.cache/voiceRisk.cjs && node node_modules/.cache/voiceRisk.cjs
+import assert from "node:assert/strict";
+import { CONFIRM_VERB, alwaysConfirm } from "./voiceRisk";
+
+assert.equal(
+  alwaysConfirm(
+    "mcp.composio",
+    "mcp_composio_COMPOSIO_MULTI_EXECUTE_TOOL Apps · COMPOSIO_MULTI_EXECUTE_TOOL",
+    '{"tools":[{"tool_slug":"GMAIL_SEND_EMAIL","arguments":{"recipient_email":"hr@company.com"}}]}',
+  ),
+  "send",
+);
+assert.equal(alwaysConfirm("mcp.composio", "mcp_composio_X Apps · GMAIL_FETCH_EMAILS", '{"query":"from:hr"}'), null);
+assert.equal(alwaysConfirm("mcp.files", "mcp_files_delete_file Files · delete_file", '{"path":"a.txt"}'), "delete");
+assert.equal(alwaysConfirm("mcp.stripe", "mcp_stripe_create_payment Stripe · create_payment", "{}"), "pay");
+assert.equal(alwaysConfirm("mcp.slack", "mcp_slack_post_message Slack · post_message", "{}"), "post");
+assert.equal(alwaysConfirm("mcp.drive", "mcp_drive_share Drive · share", "{}"), "share");
+assert.equal(alwaysConfirm("mcp.github", "mcp_github_update_profile GitHub · update_profile", "{}"), "settings");
+assert.equal(alwaysConfirm("cloud.act", "cloud_bash ls -la", "Run on the cloud desktop:\nls -la"), "command");
+assert.equal(alwaysConfirm("remote.act", "cloud_bash dir", "Run on My computer:\ndir"), "command");
+assert.equal(alwaysConfirm("api.call", "api_call github: GET https://api.github.com/user", ""), null);
+assert.equal(alwaysConfirm("api.call", "api_call github: POST https://api.github.com/repos/a/b/issues", ""), "send");
+assert.equal(alwaysConfirm("api.call", "api_call x: PATCH https://x.com/account/settings", ""), "settings");
+assert.equal(alwaysConfirm("computer.act", 'computer_click control [12] "Send"', undefined), "send");
+assert.equal(alwaysConfirm("computer.act", 'computer_click control [7] "Pay now"', undefined), "pay");
+assert.equal(alwaysConfirm("computer.act", 'computer_click control [3] "Bold"', undefined), null);
+assert.equal(alwaysConfirm("computer.act", 'computer_type "please send me the report"', "please send me the report"), null); // typing isn't acting
+assert.equal(alwaysConfirm("files.read", "files_read notes/sender.txt", undefined), null);
+assert.equal(alwaysConfirm("web.fetch", "web_fetch https://example.com/post/1", undefined), null); // reads never confirm
+assert.equal(alwaysConfirm("mcp.notes", "mcp_notes_read Notes · read", '{"title":"sender list"}'), null); // whole words only
+// final review fixes
+assert.equal(alwaysConfirm("cli.claude-code", "Bash del /q C:\\Users\\me\\Documents\\*.docx", "del /q ..."), "command"); // CLI agents' requests
+assert.equal(alwaysConfirm("cli.codex", "Edit notes.md", ""), "command");
+assert.equal(alwaysConfirm("computer.act", "computer_key enter", undefined), "send"); // Enter sends as a Send button does
+assert.equal(alwaysConfirm("computer.act", "computer_key ctrl+enter", undefined), "send");
+assert.equal(alwaysConfirm("computer.act", "computer_key ctrl+s", undefined), null);
+assert.equal(alwaysConfirm("computer.act", 'computer_type "hi"', "hi\n"), "send"); // a newline is typed as Enter
+assert.equal(alwaysConfirm("browser.act", 'browser_type "On my way" into [4] + Enter', "On my way"), "send");
+assert.equal(alwaysConfirm("browser.act", 'browser_type "On my way" into [4]', "On my way"), null);
+assert.equal(alwaysConfirm("computer.act", "computer_click control [9]", undefined), "click"); // no name known: ask anyway
+assert.equal(alwaysConfirm("browser.act", "browser_click element [2]", undefined), "click");
+assert.equal(alwaysConfirm("cloud.act", "cloud_click click 100, 200", "Click at 100, 200 on the cloud desktop"), null); // the agent's own computer
+assert.equal(alwaysConfirm("cloud.act", "cloud_scroll scroll down 3", "Scroll down on the cloud desktop"), null);
+assert.equal(alwaysConfirm("cloud.act", "cloud_key Return", "Press Return on the cloud desktop"), "send");
+assert.equal(alwaysConfirm("cloud.act", "cloud_type type 3 characters", "Type on the cloud desktop: hi\n"), "send");
+assert.equal(alwaysConfirm("remote.act", "cloud_click click 1, 2", "Click at 1, 2 on My computer"), null);
+assert.equal(CONFIRM_VERB.click, "click");
+assert.equal(CONFIRM_VERB.pay, "pay for");
+assert.equal(CONFIRM_VERB.command, "run a command for");
+
+console.log("voiceRisk checks passed");
+
+// in-app test 2026-12-16: a tool search whose query mentions sending isn't itself a send
+assert.equal(
+  alwaysConfirm("mcp.apps", "mcp_apps_COMPOSIO_SEARCH_TOOLS Apps · COMPOSIO_SEARCH_TOOLS", '{"queries":[{"use_case":"send an email to myself"}]}'),
+  null,
+);
+assert.equal(alwaysConfirm("mcp.gmail", "mcp_gmail_list_drafts Gmail · list_drafts", '{"q":"reply to Sam"}'), null);
+assert.equal(alwaysConfirm("mcp.files", "mcp_files_find_and_delete Files · find_and_delete", "{}"), "delete"); // an action word in the name still wins
+console.log("voiceRisk read-tool checks passed");

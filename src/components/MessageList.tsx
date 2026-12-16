@@ -14,7 +14,7 @@ import {
   RotateCcw,
   Split,
   Users,
-  X, ShieldCheck, Volume2, VolumeX, History, Clock, Play } from "lucide-react";
+  X, ShieldCheck, Volume2, VolumeX, History, Clock, Play, Pause } from "lucide-react";
 import { isSpeaking, speak, stopSpeaking } from "../lib/voice";
 import { formatUsd } from "../lib/pricing";
 import { resolveModel } from "../lib/providers";
@@ -491,6 +491,8 @@ function HandoffCard({ message }: { message: Message }) {
 }
 
 const TOOL_LABELS: Record<string, string> = {
+  screen_wait: "Waiting for the screen",
+  screen_waited: "Waited for the screen",
   request_app_connection: "Offered an app connection",
   web_search: "Searched the web",
   web_fetch: "Read a page",
@@ -590,10 +592,12 @@ function ToolChips({ tools }: { tools: ToolActivity[] }) {
               <Loader2 size={12} className="shrink-0 animate-spin text-accent" />
             ) : t.status === "done" ? (
               <Check size={12} strokeWidth={2.6} className="shrink-0 text-[#7ed693]" />
+            ) : t.status === "held" || t.status === "stopped" ? (
+              <Pause size={12} strokeWidth={2.4} className="shrink-0 text-[#f5a524]" />
             ) : (
               <X size={12} strokeWidth={2.6} className="shrink-0" />
             )}
-            <span className="shrink-0">{t.status === "denied" ? "Not allowed:" : label}</span>
+            <span className="shrink-0">{t.status === "denied" ? "Not allowed:" : t.status === "held" ? "Paused, not run:" : t.status === "stopped" ? "Stopped by you:" : label}</span>
             {t.detail && <span className="truncate font-mono text-[11px] text-ink-tertiary">{t.detail}</span>}
           </span>
         );

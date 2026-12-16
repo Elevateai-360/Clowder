@@ -38,6 +38,12 @@ jobs:
       - name: Install
         run: npm ci --no-audit --no-fund
 
+      # npm only installs the voice library for this machine's chip; the Intel app needs the other one too
+      - name: Voice library for both chips
+        run: |
+          V=$(node -p "require('sherpa-onnx-node/package.json').version")
+          npm install --no-save --no-audit --no-fund --force "sherpa-onnx-darwin-arm64@$V" "sherpa-onnx-darwin-x64@$V"
+
       - name: Version matches
         run: test "$(node -p "require('./package.json').version")" = "${{ inputs.version }}"
 
@@ -84,6 +90,21 @@ jobs:
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
         run: npx electron-builder --mac dmg --arm64 --x64 --publish never -c.directories.output=out -c.mac.identity=-
+
+      - name: Voice library in both apps
+        run: |
+          V=$(node -p "require('sherpa-onnx-node/package.json').version")
+          for pair in "mac-arm64:arm64" "mac:x64"; do
+            dir=${pair%%:*}; arch=${pair##*:}
+            lib="out/$dir/Clowder.app/Contents/Resources/app.asar.unpacked/node_modules/sherpa-onnx-darwin-$arch/sherpa-onnx.node"
+            test -f "$lib" || { echo "missing $lib"; exit 1; }
+            file "$lib"
+          done
+          RES="$PWD/out/mac-arm64/Clowder.app/Contents/Resources"
+          got=$(ELECTRON_RUN_AS_NODE=1 out/mac-arm64/Clowder.app/Contents/MacOS/Clowder -e "console.log(require(process.argv[1]).version)" "$RES/app.asar/node_modules/sherpa-onnx-node")
+          echo "loaded sherpa-onnx-node $got"
+          test "$got" = "$V"
+          test -f "$RES/voice-models/speaker/campplus.onnx"
 
       - name: Smoke test (the Apple Silicon app starts and loads its window)
         run: |

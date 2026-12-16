@@ -26,10 +26,12 @@ import type { ToolActivity } from "../types";
 import { runAcp } from "./acp";
 import { record } from "./audit";
 import { check, setThreadAccess, threadAccess } from "./permissions";
+import { alwaysConfirm, type ConfirmCategory } from "../lib/voiceRisk";
 import {
   accessDecision,
   THREAD_ACCESS,
   toolKeyFor,
+  voiceDecision,
   type ApprovalRequest,
   type ThreadAccess,
   type HostEvent,
@@ -41,14 +43,34 @@ import {
 import { memoryPrompt } from "./memory";
 import { learningPrompt } from "./learning";
 import { buildHostTools, type FileApi, type HostTool } from "./tools";
+import { forgetControls } from "./computer";
+import { blockedCommand, cliCommandText } from "./blockedCommands";
+import { actingOnScreen, screenActionApproved, touchTakeover, waitForHandsOff } from "./takeover";
+import { ScreenLease, screenLeaseFor, ScreenOwner } from "./screenLease";
 
 interface LiveRun {
   snap: RunSnapshot;
   controller: AbortController;
   model: string;
+  /** a "Hey Chief" request: see voiceDecision */
+  voice?: "chief" | "teammate";
+  /** the agent's name, shown to runs waiting for the screen */
+  name?: string;
 }
 
 const live = new Map<string, LiveRun>();
+/** one agent on This PC at a time */
+const lease = new ScreenLease();
+/** who last used This PC (an agent in a thread) */
+const screenOwner = new ScreenOwner();
+let leaseWaits = 0;
+/** live runs that used This PC in their current reply (Esc twice stops these) */
+const screenRuns = new Set<string>();
+
+/** ids of live runs that used This PC in their current reply */
+export function screenRunIds(): string[] {
+  return [...screenRuns];
+}
 /** finished runs the page hasn't confirmed yet, plus the live ones' snapshots */
 const snapshots = new Map<string, RunSnapshot>();
 /** a pending approval; an access card resolves with the level chosen for its thread */
@@ -207,7 +229,14 @@ export function resolveAccess(approvalId: string, level: unknown): boolean {
 
 /* ------------------------------------------------------------ approvals */
 
-function waitForUser(run: LiveRun, tool: string, summary: string, preview: string | undefined, access = false): Promise<{ ok: boolean; level?: ThreadAccess }> {
+function waitForUser(
+  run: LiveRun,
+  tool: string,
+  summary: string,
+  preview: string | undefined,
+  access = false,
+  confirm?: ConfirmCategory,
+): Promise<{ ok: boolean; level?: ThreadAccess }> {
   const approvalId = `ap-${randomUUID()}`;
   emit(run.snap, {
     type: "approval",
@@ -219,6 +248,7 @@ function waitForUser(run: LiveRun, tool: string, summary: string, preview: strin
     summary,
     preview,
     ...(access ? { access: true } : {}),
+    ...(confirm ? { confirm } : {}),
   } satisfies ApprovalRequest);
   return new Promise((resolve) => {
     const done = (r: { ok: boolean; level?: ThreadAccess }) => {
@@ -246,12 +276,28 @@ export function setUnattended(on: boolean): void {
  * Ask the permission engine about one action; `ask` shows an approval card.
  * Shared by model tools and CLI agents' permission requests.
  */
-async function permit(run: LiveRun, key: string, what: string, preview?: string): Promise<{ ok: boolean; decidedBy: Decider; unattended?: boolean; thread?: ThreadAccess }> {
+async function permit(run: LiveRun, key: string, what: string, preview?: string): Promise<{ ok: boolean; decidedBy: Decider; unattended?: boolean; thread?: ThreadAccess; asked?: boolean }> {
   const verdict = check(run.snap.botId, key);
   // a "deny" in Permissions always wins, whatever the thread allows
   if (verdict.decision === "deny") return { ok: false, decidedBy: verdict.source };
-  if (verdict.decision === "allow") return { ok: true, decidedBy: verdict.source };
-  // the thread's access level answers before anyone is asked
+  // "Hey Chief": sending, deleting, paying, posting, sharing and settings always ask (spec §6)
+  const forced = run.voice ? alwaysConfirm(key, what, preview) : null;
+  if (verdict.decision === "allow" && !forced) return { ok: true, decidedBy: verdict.source };
+  if (run.voice) {
+    const level = threadAccess(run.snap.threadId);
+    const step = voiceDecision(level, !!forced, key, run.voice === "chief");
+    // a teammate with no level yet: its access card, as any thread (below)
+    if (step === "ask-thread") return permitByThread(run, key, what, preview);
+    if (step !== "ask-action") return { ok: step === "allow", decidedBy: "user", thread: level };
+    if (unattended) return { ok: false, decidedBy: "system", unattended: true };
+    const r = await waitForUser(run, key, what, preview, false, forced ?? undefined);
+    return { ok: r.ok, decidedBy: run.controller.signal.aborted ? "system" : "user", asked: r.ok };
+  }
+  return permitByThread(run, key, what, preview);
+}
+
+/** The thread's access level answers before anyone is asked. */
+async function permitByThread(run: LiveRun, key: string, what: string, preview?: string): Promise<{ ok: boolean; decidedBy: Decider; unattended?: boolean; thread?: ThreadAccess; asked?: boolean }> {
   for (;;) {
     const level = threadAccess(run.snap.threadId);
     const step = accessDecision(level, key);
@@ -259,13 +305,18 @@ async function permit(run: LiveRun, key: string, what: string, preview?: string)
     if (unattended) return { ok: false, decidedBy: "system", unattended: true };
     // no level yet: this card asks once for the whole thread; with a level, it asks about this action
     const r = await waitForUser(run, key, what, preview, step === "ask-thread");
-    if (r.level === undefined) return { ok: r.ok, decidedBy: run.controller.signal.aborted ? "system" : "user" };
+    if (r.level === undefined) return { ok: r.ok, decidedBy: run.controller.signal.aborted ? "system" : "user", asked: r.ok };
     // a level was just chosen: decide this action under it (semi-governed may still ask about it)
   }
 }
 
 /** Clowder tools a CLI agent isn't offered: it reads and writes files itself. */
 const CLI_HAS_ITS_OWN = new Set(["list_files", "read_file", "write_file", "fetch_url"]);
+
+/** What the agent is told when a command is on the never-run list (src/host/blockedCommands.ts). */
+function refusedText(why: string): string {
+  return `Refused: Clowder never runs this command, because ${why}, whatever the permissions. Don't retry it or work around it (no other command, script or tool that does the same). Tell the user what you wanted to do and why; they can run it themselves if they really mean to.`;
+}
 
 /** Put the permission check and audit trail around one tool. */
 function guard(tool: HostTool, run: LiveRun): HostTool {
@@ -275,30 +326,97 @@ function guard(tool: HostTool, run: LiveRun): HostTool {
     run: async (input, ctx): Promise<ToolOutcome> => {
       const { snap } = run;
       const what = `${tool.name} ${tool.describe(input)}`.trim();
-      const { ok, decidedBy, unattended: nobody, thread } = await permit(run, key, what, tool.preview?.(input));
-      const how = thread ? ` (thread: ${thread === "full" ? "full access" : thread === "semi" ? "semi-governed" : "no access"})` : "";
-      const base = { kind: "tool" as const, runId: snap.runId, agentId: snap.botId, threadId: snap.threadId, tool: key, summary: what + how };
-      if (!ok) {
-        record({ ...base, decision: "deny", decidedBy, outcome: run.controller.signal.aborted ? "cancelled" : "denied" });
-        if (thread === "none")
-          return { text: "This thread is set to No access, so nothing that needs permission runs here. Don't retry; say what you wanted to do. The user can change this thread's access with the shield button by the message box.", denied: true };
-        if (nobody)
-          return {
-            text: "This action needs the user's approval, and nobody can approve it on the cloud desktop. Don't retry it. Finish what you can and say exactly what you wanted to do, so the user can allow it in Permissions or run this on their PC.",
-            denied: true,
-          };
-        return decidedBy === "user"
-          ? { text: "The user declined this action.", denied: true }
-          : { text: "This action is blocked by the user's permission settings. Don't retry it; tell the user what you wanted to do.", denied: true };
+      // never run a command that wipes or turns off a computer or runs downloaded code, whatever the permissions
+      const refused = tool.name === "cloud_bash" ? blockedCommand(typeof input.command === "string" ? input.command : "") : null;
+      if (refused) {
+        record({ kind: "tool", runId: snap.runId, agentId: snap.botId, threadId: snap.threadId, tool: key, summary: `${what} (refused: ${refused})`, decision: "deny", decidedBy: "system", outcome: "denied" });
+        return { text: refusedText(refused), denied: true };
       }
-      const started = Date.now();
+      // This PC: watch for the user taking over while an agent uses their screen
+      if (key.startsWith("computer.")) {
+        screenRuns.add(snap.runId);
+        touchTakeover();
+        // one agent on This PC at a time; approval is asked only once this run has the screen
+        const turn = await screenLeaseFor(lease, {
+          runId: snap.runId,
+          key,
+          name: run.name,
+          priority: run.voice === "chief",
+          signal: run.controller.signal,
+          emit: (activity) => emit(snap, { type: "tool", runId: snap.runId, activity }),
+          seq: () => ++leaseWaits,
+        });
+        if (!turn.proceed) {
+          // the screen may have changed under the agent: never act on old control numbers
+          if (turn.outcome.held) forgetControls();
+          record({ kind: "tool", runId: snap.runId, agentId: snap.botId, threadId: snap.threadId, tool: key, summary: `${what} (${turn.outcome.stopped ? "stopped while waiting for the screen" : "waited for the screen, not run"})`, decision: "allow", decidedBy: "system", outcome: "cancelled" });
+          return turn.outcome;
+        }
+      }
+      // someone else used the screen since this agent last did: its control numbers and keyboard target may be
+      // the other agent's. Checked before the approval card, so nobody is asked about an action that won't run.
+      const who = `${snap.botId}:${snap.threadId}`;
+      if (key === "computer.act" && screenOwner.stale(who)) {
+        // not marked as this agent's: it must read (or list) first, so a retry without reading is held again
+        forgetControls();
+        record({ kind: "tool", runId: snap.runId, agentId: snap.botId, threadId: snap.threadId, tool: key, summary: `${what} (another agent used the screen since, not run)`, decision: "allow", decidedBy: "system", outcome: "cancelled" });
+        return {
+          text: "Another agent used the screen since you last looked, so this action was NOT run. Windows, focus and control numbers may have changed: list or read the window again (computer_windows / computer_read) before you act.",
+          held: true,
+        };
+      }
+      // the lease can't run out while this step is in progress (approval card, take-over wait, the action)
+      const leased = key.startsWith("computer.");
+      if (leased) lease.begin(snap.runId);
       try {
-        const outcome = await tool.run(input, ctx);
-        record({ ...base, decision: "allow", decidedBy, outcome: outcome.isError ? "error" : "ok", durationMs: Date.now() - started });
-        return outcome;
-      } catch (error) {
-        record({ ...base, decision: "allow", decidedBy, outcome: "error", summary: `${what}: ${error instanceof Error ? error.message : String(error)}`, durationMs: Date.now() - started });
-        throw error;
+        const { ok, decidedBy, unattended: nobody, thread, asked } = await permit(run, key, what, tool.preview?.(input));
+        const how = thread ? ` (thread: ${thread === "full" ? "full access" : thread === "semi" ? "semi-governed" : "no access"})` : "";
+        const base = { kind: "tool" as const, runId: snap.runId, agentId: snap.botId, threadId: snap.threadId, tool: key, summary: what + how };
+        if (!ok) {
+          record({ ...base, decision: "deny", decidedBy, outcome: run.controller.signal.aborted ? "cancelled" : "denied" });
+          if (thread === "none")
+            return { text: "This thread is set to No access, so nothing that needs permission runs here. Don't retry; say what you wanted to do. The user can change this thread's access with the shield button by the message box.", denied: true };
+          if (nobody)
+            return {
+              text: "This action needs the user's approval, and nobody can approve it on the cloud desktop. Don't retry it. Finish what you can and say exactly what you wanted to do, so the user can allow it in Permissions or run this on their PC.",
+              denied: true,
+            };
+          return decidedBy === "user"
+            ? { text: "The user declined this action.", denied: true }
+            : { text: "This action is blocked by the user's permission settings. Don't retry it; tell the user what you wanted to do.", denied: true };
+        }
+        if (key === "computer.act") {
+          // clicking Allow on this action is the user saying "do it now"
+          if (asked) screenActionApproved();
+          const held = await waitForHandsOff(snap.runId, run.controller.signal);
+          if (held.waitedMs > 0) {
+            // the screen may have changed under the agent: never act on old control numbers
+            forgetControls();
+            const secs = Math.max(1, Math.round(held.waitedMs / 1000));
+            record({ ...base, decision: "allow", decidedBy, outcome: "cancelled", summary: `${what} (held ${secs}s: the user was using the computer${held.stopped ? ", then pressed Stop" : ""})` });
+            if (held.stopped || run.controller.signal.aborted) return { text: "The user pressed Stop while you were paused. Don't touch their screen again in this reply.", stopped: true };
+            return {
+              text: `Paused for about ${secs}s because the user was using the computer, so this action was NOT run. Windows, focus and control numbers may have changed: list or read the window again (computer_windows / computer_read) before you act.`,
+              held: true,
+            };
+          }
+        }
+        const started = Date.now();
+        try {
+          const exec = () => tool.run(input, ctx);
+          const outcome = key === "computer.act" ? await actingOnScreen(tool.name === "computer_click" ? "pointer" : "keys", exec) : await exec();
+          if (leased) {
+            lease.touch(snap.runId);
+            screenOwner.used(who);
+          }
+          record({ ...base, decision: "allow", decidedBy, outcome: outcome.isError ? "error" : "ok", durationMs: Date.now() - started });
+          return outcome;
+        } catch (error) {
+          record({ ...base, decision: "allow", decidedBy, outcome: "error", summary: `${what}: ${error instanceof Error ? error.message : String(error)}`, durationMs: Date.now() - started });
+          throw error;
+        }
+      } finally {
+        if (leased) lease.end(snap.runId);
       }
     },
   };
@@ -391,7 +509,7 @@ export async function startRun(incoming: RunRequest, files: FileApi): Promise<Ru
     startedAt: Date.now(),
   };
   const controller = new AbortController();
-  const run: LiveRun = { snap, controller, model: acp ? acp.preset : req.modelId };
+  const run: LiveRun = { snap, controller, model: acp ? acp.preset : req.modelId, ...(req.voice === "chief" || req.voice === "teammate" ? { voice: req.voice } : {}), ...(typeof req.botName === "string" ? { name: req.botName.slice(0, 80) } : {}) };
   snapshots.set(req.runId, snap);
   live.set(req.runId, run);
   save();
@@ -427,6 +545,11 @@ export async function startRun(incoming: RunRequest, files: FileApi): Promise<Ru
           onTool,
           permit: async (what, preview) => {
             const key = `cli.${acp.preset}`;
+            const refused = blockedCommand(cliCommandText(what, preview));
+            if (refused) {
+              record({ kind: "tool", runId: req.runId, agentId: req.botId, threadId: req.threadId, tool: key, decision: "deny", decidedBy: "system", outcome: "denied", summary: `${what} (refused: ${refused})` });
+              return false;
+            }
             const verdict = await permit(run, key, what, preview);
             record({ kind: "tool", runId: req.runId, agentId: req.botId, threadId: req.threadId, tool: key, decision: verdict.ok ? "allow" : "deny", decidedBy: verdict.decidedBy, outcome: verdict.ok ? "ok" : "denied", summary: what });
             return verdict.ok;
@@ -473,6 +596,8 @@ export async function startRun(incoming: RunRequest, files: FileApi): Promise<Ru
       emit(snap, { type: "error", runId: req.runId, message: e.message, detail: e.detail, aborted });
     } finally {
       live.delete(req.runId);
+      screenRuns.delete(req.runId);
+      lease.release(req.runId);
       for (const [id, pending] of approvals) {
         if (pending.runId === req.runId) {
           approvals.delete(id);

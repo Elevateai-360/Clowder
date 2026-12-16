@@ -129,7 +129,7 @@ async function answer(s: McpSessionTools, msg: Rpc): Promise<unknown | null> {
         const outcome = await running;
         const content: unknown[] = [{ type: "text", text: outcome.text }];
         if (outcome.image) content.push({ type: "image", data: outcome.image.data, mimeType: outcome.image.mediaType });
-        return result(id, { content, isError: !!(outcome.isError || outcome.denied) });
+        return result(id, { content, isError: !!(outcome.isError || outcome.denied || outcome.stopped) });
       } catch (error) {
         return result(id, { content: [{ type: "text", text: `Tool failed: ${error instanceof Error ? error.message : String(error)}` }], isError: true });
       }

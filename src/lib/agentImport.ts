@@ -267,7 +267,7 @@ export function planImport(
   };
   const tool = (x: unknown): ToolActivity | null => {
     if (!isObj(x)) return null;
-    const status = oneOf(x.status, ["running", "done", "error", "denied"] as const, "done");
+    const status = oneOf(x.status, ["running", "done", "error", "denied", "held", "stopped"] as const, "done");
     return {
       id: newId("tool"),
       name: str(x.name, 100),

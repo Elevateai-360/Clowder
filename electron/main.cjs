@@ -237,6 +237,8 @@ async function createWindow() {
   win.once("ready-to-show", () => log("event: ready-to-show"));
   win.on("closed", () => {
     mainWindow = null;
+    // the hidden microphone window would keep the app alive (window-all-closed never fires)
+    if (hostApi) hostApi.stopVoiceListen();
     log("event: closed");
   });
   // always-on: closing the window keeps Clowder and its agents running in the tray
@@ -771,6 +773,9 @@ try {
   hostApi = require("./host.cjs").registerHost({
     ipcMain,
     app,
+    setTrayListening: (on) => {
+      if (tray) tray.setToolTip(on ? 'Clowder is listening for "Hey Chief"' : "Clowder is running");
+    },
     BrowserWindow,
     secretFor,
     hasSecret: (id) => (WORKER ? !!(hostApi && hostApi.workerKey(id)) : !!readVault()[id]),
@@ -1160,7 +1165,9 @@ app.whenReady().then(() => {
     powerMonitor.on("on-battery", syncPlugBlocker);
   }
   app.on("activate", () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow().catch(fatal);
+    // the hidden microphone window doesn't count as an open window
+    if (!mainWindow || mainWindow.isDestroyed()) createWindow().catch(fatal);
+    if (hostApi) hostApi.resumeVoiceListen();
   });
 }).catch(fatal);
 

@@ -1,0 +1,104 @@
+// Utility-process entry for the "Hey Chief" voice engine. The main process sends
+// "init" (with the audio MessagePort), then 16 kHz mono frames arrive on that
+// port; wake/heard/nothing events go back over the parent port. Voiceprint
+// enrolment (enroll-start/enroll-stop) answers with enrolled/enroll-failed.
+import { AUDIO_FORMAT_ERROR, FRAME, Pipeline, type PipelineEvent } from "./pipeline";
+import { createEngines, type EngineDirs } from "./sherpaEngines";
+import type { VoiceResult } from "../../lib/voiceCheck";
+
+export type ToWorker =
+  | { type: "init"; dirs: EngineDirs; scratch: string; voiceprint?: number[] } // with the audio MessagePort in ports[0]
+  | { type: "speaking"; on: boolean }
+  | { type: "follow-up" }
+  | { type: "set-voiceprint"; vector: number[] | null }
+  | { type: "enroll-start" }
+  | { type: "enroll-stop" };
+export type FromWorker =
+  | { type: "ready" }
+  | { type: "audio" } // once, on the first well-formed audio frame
+  | { type: "wake" }
+  | { type: "heard"; text: string; seconds: number; followUp: boolean; voice: VoiceResult; score: number | null }
+  | { type: "nothing"; followUp: boolean }
+  | { type: "enrolled"; vector: number[]; seconds: number }
+  | { type: "enroll-failed"; message: string }
+  | { type: "error"; message: string };
+
+interface ParentPort {
+  on(event: "message", cb: (e: { data: ToWorker; ports: AudioPort[] }) => void): void;
+  postMessage(msg: FromWorker): void;
+}
+interface AudioPort {
+  on(event: "message", cb: (e: { data: unknown }) => void): void;
+  start(): void;
+}
+
+const parent = (process as unknown as { parentPort: ParentPort }).parentPort;
+const send = (m: FromWorker) => parent.postMessage(m);
+const describe = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+function toMessage(ev: PipelineEvent): FromWorker {
+  if (ev.kind === "wake") return { type: "wake" };
+  if (ev.kind === "heard") return { type: "heard", text: ev.text, seconds: ev.seconds, followUp: ev.followUp, voice: ev.voice, score: ev.score };
+  if (ev.kind === "enrolled") return { type: "enrolled", vector: ev.vector, seconds: ev.seconds };
+  if (ev.kind === "enroll-failed") return { type: "enroll-failed", message: ev.message };
+  return { type: "nothing", followUp: ev.followUp };
+}
+
+let pipeline: Pipeline | null = null;
+
+parent.on("message", (e) => {
+  const msg = e.data;
+  if (msg.type === "init") {
+    if (pipeline) return;
+    const port = e.ports[0];
+    if (!port) {
+      send({ type: "error", message: "No audio port." });
+      return;
+    }
+    try {
+      pipeline = new Pipeline(createEngines(msg.dirs, msg.scratch), () => performance.now());
+      if (msg.voiceprint) pipeline.setVoiceprint(Float32Array.from(msg.voiceprint));
+    } catch (err) {
+      send({ type: "error", message: describe(err) });
+      process.exitCode = 1;
+      setTimeout(() => process.exit(1), 50); // let the parent receive the message first
+      return;
+    }
+    const p = pipeline;
+    let gotAudio = false;
+    let badFormat = false;
+    port.on("message", (m) => {
+      if (!(m.data instanceof Float32Array) || m.data.length !== FRAME) {
+        if (!badFormat) {
+          badFormat = true;
+          send({ type: "error", message: AUDIO_FORMAT_ERROR });
+        }
+        return;
+      }
+      if (!gotAudio) {
+        gotAudio = true;
+        send({ type: "audio" });
+      }
+      try {
+        for (const ev of p.push(m.data)) send(toMessage(ev));
+      } catch (err) {
+        send({ type: "error", message: describe(err) });
+      }
+    });
+    port.start();
+    send({ type: "ready" });
+  } else if (msg.type === "speaking") pipeline?.setSpeaking(msg.on);
+  else if (msg.type === "follow-up") pipeline?.openFollowUp();
+  else if (msg.type === "set-voiceprint") pipeline?.setVoiceprint(msg.vector ? Float32Array.from(msg.vector) : null);
+  else if (msg.type === "enroll-start") pipeline?.startEnroll();
+  else if (msg.type === "enroll-stop") {
+    if (!pipeline) send({ type: "enroll-failed", message: "Turn on listening first." });
+    else {
+      try {
+        send(toMessage(pipeline.stopEnroll()));
+      } catch (err) {
+        send({ type: "enroll-failed", message: describe(err) });
+      }
+    }
+  }
+});

@@ -215,6 +215,14 @@ const READ_SCRIPT = `(() => {
   return { title: document.title, url: location.href, text: text.slice(0, 12000), more: text.length > 12000, elements: out, scroll: Math.round(scrollY), height: document.documentElement.scrollHeight, viewport: innerHeight };
 })()`;
 
+/** The numbered elements from each session's last browser_read, so an approval card can say what a click hits. */
+const elementNames = new Map<string, Map<number, string>>();
+
+/** What element [index] was in the last browser_read of this session. */
+export function elementName(index: number, key = SHARED): string | undefined {
+  return elementNames.get(key)?.get(index);
+}
+
 export async function readPage(key = SHARED): Promise<string> {
   assertAgentTurn(key);
   const wc = web(key);
@@ -230,6 +238,12 @@ export async function readPage(key = SHARED): Promise<string> {
     height: number;
     viewport: number;
   };
+  const names = new Map<number, string>();
+  for (const line of page.elements) {
+    const m = line.match(/^\[(\d+)\]\s*(.+)$/);
+    if (m) names.set(Number(m[1]), m[2]!);
+  }
+  elementNames.set(key, names);
   const where = page.height > page.viewport ? ` · scrolled ${Math.round((page.scroll / Math.max(1, page.height - page.viewport)) * 100)}%` : "";
   return [
     `${page.title || "(untitled)"}\n${page.url}${where}`,

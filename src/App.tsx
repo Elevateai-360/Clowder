@@ -9,6 +9,7 @@ import { applyTheme, findTheme } from "./lib/themes";
 import { answerWorkspaceActions } from "./state/workspaceActions";
 import { answerBotApi } from "./state/botApiBridge";
 import { answerMobile } from "./state/mobileBridge";
+import { answerVoice } from "./state/voiceBridge";
 import { answerRecall } from "./state/learning";
 import { startCloudLoop } from "./state/cloud";
 import { WorkerScreen } from "./components/CloudDesktop";
@@ -181,6 +182,10 @@ export default function App() {
   useEffect(() => answerBotApi(), []);
   // a paired phone follows this desktop and sends decisions back
   useEffect(() => answerMobile(), []);
+  // "Hey Chief": what the user says goes to the Chief of Staff, and its replies are read aloud
+  useEffect(() => answerVoice(), []);
+  // the key watch: Esc pressed twice stopped the agents using this PC
+  useEffect(() => window.desktop?.takeover?.onEscStop?.(() => toast("Stopped computer use (Esc pressed twice)")), []);
   useEffect(() => answerRecall(), []);
   // clicking a system notification opens its thread
   useEffect(

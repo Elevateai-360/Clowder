@@ -1,0 +1,845 @@
+/// <reference types="node" />
+/**
+ * "Hey Chief" listening, main-process side: the settings, the one-time model
+ * download, and the two pieces that do the work (a hidden window that captures
+ * the microphone, and a utility process that runs the speech engine). Audio goes
+ * straight from the window to the worker over a MessagePort; this file only
+ * starts, stops and watches them. Electron is loaded lazily so the pure parts
+ * (and their check) run under plain node.
+ */
+import fs from "node:fs";
+import path from "node:path";
+import type { BrowserWindow, UtilityProcess } from "electron";
+import { PARAKEET_FILES, downloadModels, modelsReady, parakeetDir } from "./voice/models";
+import { AUDIO_FORMAT_ERROR } from "./voice/pipeline";
+import type { FromWorker, ToWorker } from "./voice/worker";
+import { STRICTNESS, type Strictness } from "../lib/voiceCheck";
+import { LISTENING_MESSAGE, type VoiceHeard, type VoiceListenPhase, type VoiceListenSettings, type VoiceListenStatus, type VoiceMissed } from "../lib/voiceListen";
+
+export type { VoiceHeard, VoiceListenPhase, VoiceListenSettings, VoiceListenStatus, VoiceMissed } from "../lib/voiceListen";
+export { PARAKEET_MB } from "../lib/voiceListen";
+
+/* ------------------------------------------------------------------ pure */
+
+export function validVoiceSettings(raw: unknown): VoiceListenSettings {
+  const o = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  const mu = o.muteUntil;
+  return {
+    enabled: typeof o.enabled === "boolean" ? o.enabled : false,
+    deviceId: typeof o.deviceId === "string" ? o.deviceId.slice(0, 500) : "",
+    deviceLabel: typeof o.deviceLabel === "string" ? o.deviceLabel.slice(0, 500) : "",
+    muteUntil: typeof mu === "number" && Number.isFinite(mu) && (mu === -1 || mu > 0) ? mu : 0,
+    strictness: STRICTNESS.includes(o.strictness as Strictness) ? (o.strictness as Strictness) : "normal",
+  };
+}
+
+/* voiceprint storage: numbers only (never audio), encrypted with the OS keystore, never uploaded */
+
+export const NO_SECURE_STORAGE = "This PC can't store the voiceprint securely, so it wasn't saved.";
+
+export function encodeVoiceprint(v: number[]): Buffer {
+  const b = Buffer.alloc(v.length * 4);
+  v.forEach((x, i) => b.writeFloatLE(x, i * 4));
+  return b;
+}
+
+export function decodeVoiceprint(b: Buffer): Float32Array | null {
+  if (b.length === 0 || b.length % 4 !== 0) return null;
+  const out = new Float32Array(b.length / 4);
+  for (let i = 0; i < out.length; i++) out[i] = b.readFloatLE(i * 4);
+  return out;
+}
+
+/** Encrypt and write the voiceprint; an error message, or null when saved. No plain-text fallback. */
+export function saveVoiceprint(
+  v: number[],
+  crypto: { available: () => boolean; encrypt: (s: string) => Buffer },
+  write: (b: Buffer) => void,
+): string | null {
+  if (!crypto.available()) return NO_SECURE_STORAGE;
+  try {
+    write(crypto.encrypt(encodeVoiceprint(v).toString("base64")));
+    return null;
+  } catch {
+    return "The voiceprint couldn't be saved. Try again.";
+  }
+}
+
+/** The saved voiceprint, or null when there is none or it can't be read (another user, a broken file). */
+export function loadVoiceprint(read: () => Buffer | null, crypto: { available: () => boolean; decrypt: (b: Buffer) => string }): Float32Array | null {
+  try {
+    const raw = read();
+    if (!raw || !crypto.available()) return null;
+    return decodeVoiceprint(Buffer.from(crypto.decrypt(raw), "base64"));
+  } catch {
+    return null;
+  }
+}
+
+export function removeVoiceprintFile(file: string): void {
+  fs.rmSync(file, { force: true });
+}
+
+/** Apply a settings change; turning listening on starts unmuted. */
+export function nextVoiceSettings(before: VoiceListenSettings, patch: Partial<VoiceListenSettings>): VoiceListenSettings {
+  const next = validVoiceSettings({ ...before, ...patch });
+  if (next.enabled && !before.enabled) next.muteUntil = 0;
+  return next;
+}
+
+/** macOS microphone permission (systemPreferences.getMediaAccessStatus) → what to do before opening the mic. */
+export function macMicStep(status: string): "start" | "ask" | "denied" {
+  if (status === "granted") return "start";
+  if (status === "denied" || status === "restricted") return "denied";
+  return "ask";
+}
+
+export const WINDOWS_ONLY = "Voice listening is Windows-only for now.";
+
+export interface ListenEnv {
+  windows: boolean;
+  modelsReady: boolean;
+  downloading: boolean;
+  /** the Windows lock screen is up (lock-screen until unlock-screen) */
+  screenLocked: boolean;
+  /** the PC is asleep (suspend until resume) */
+  asleep: boolean;
+  failed: string | null;
+  running: boolean;
+  now: number;
+}
+
+export function listenPhase(s: VoiceListenSettings, env: ListenEnv): VoiceListenPhase {
+  if (!s.enabled) return "off";
+  if (!env.windows || env.failed !== null) return "error";
+  if (env.downloading) return "downloading";
+  if (!env.modelsReady) return "needs-models";
+  if (env.screenLocked || env.asleep) return "locked";
+  if (s.muteUntil === -1 || s.muteUntil > env.now) return "muted";
+  return env.running ? "listening" : "starting";
+}
+
+/** What to do when a download ends because it was aborted. */
+export function afterAbort(o: { userCancelled: boolean; enabled: boolean; suspended: boolean }): "cancelled" | "retry" | "none" {
+  if (o.userCancelled) return "cancelled";
+  return o.enabled && !o.suspended ? "retry" : "none";
+}
+
+/** Lock and sleep are tracked apart: waking from sleep at the lock screen must not reopen the mic. */
+export function powerState(
+  st: { screenLocked: boolean; asleep: boolean },
+  ev: "lock-screen" | "unlock-screen" | "suspend" | "resume",
+): { screenLocked: boolean; asleep: boolean } {
+  if (ev === "lock-screen") return { ...st, screenLocked: true };
+  if (ev === "unlock-screen") return { ...st, screenLocked: false };
+  if (ev === "suspend") return { ...st, asleep: true };
+  return { ...st, asleep: false };
+}
+
+/** Download progress in whole percent steps, so the page hears ~100 updates instead of one per network chunk. */
+export function progressStep(fraction: number): number {
+  return Math.floor(Math.min(1, Math.max(0, fraction)) * 100) / 100;
+}
+
+/** What to tell the user when the model download fails (not cancelled). */
+export function downloadErrorMessage(e: unknown): string {
+  const msg = e instanceof Error ? e.message : String(e);
+  if (/didn't match/.test(msg)) return msg; // checksum: our own message already says to try again
+  const disk = (e && typeof e === "object" && "syscall" in e) || /couldn't be written/.test(msg);
+  if (disk) return "The speech model couldn't be saved. Check there's free disk space and try again.";
+  return "The download stopped. Check your connection and try again.";
+}
+
+export const NO_SOUND = "The microphone isn't sending any sound. Check the microphone in Settings → Voice.";
+
+/**
+ * The no-sound watchdog starts only once the worker is ready (the speech model can take
+ * seconds to load from a cold disk) and the mic window has started, whichever is second.
+ */
+export function shouldArmAudioWatchdog(s: { workerReady: boolean; captureStarted: boolean; audioSeen: boolean; armed: boolean }): boolean {
+  return s.workerReady && s.captureStarted && !s.audioSeen && !s.armed;
+}
+
+/** What to show when no audio arrived in time: the worker's format error if it reported one. */
+export function noAudioMessage(workerFormatError: boolean): string {
+  return workerFormatError ? AUDIO_FORMAT_ERROR : NO_SOUND;
+}
+
+/** At most `max` restarts within `windowMs`. */
+export class RestartBudget {
+  private times: number[] = [];
+  constructor(
+    private max: number,
+    private windowMs: number,
+    private now: () => number,
+  ) {}
+  allow(): boolean {
+    const t = this.now();
+    this.times = this.times.filter((x) => t - x < this.windowMs);
+    if (this.times.length >= this.max) return false;
+    this.times.push(t);
+    return true;
+  }
+}
+
+/* ------------------------------------------------------------ controller */
+
+interface Deps {
+  dir: string;
+  bundledModels: string;
+  onStatus: (s: VoiceListenStatus) => void;
+  onHeard: (h: VoiceHeard) => void;
+  /** a wake (or a follow-up window) that gave no words */
+  onMissed: (m: VoiceMissed) => void;
+  setTray: (listening: boolean) => void;
+}
+
+const SHORTCUT = "CommandOrControl+Alt+M";
+
+/** Development only: the voice events in the terminal running the app (text only, never audio). */
+function devLog(event: string, detail: string): void {
+  if (process.defaultApp) console.log(`[voice] ${event} ${detail}`.trimEnd());
+}
+const FILE = "voice-listen.json";
+const VOICEPRINT_FILE = "voiceprint.bin";
+
+let deps: Deps | null = null;
+let settings: VoiceListenSettings = { enabled: false, deviceId: "", deviceLabel: "", muteUntil: 0, strictness: "normal" };
+let voiceprint: Float32Array | null = null;
+type EnrollResult = { ok: true; seconds: number } | { ok: false; message: string };
+let enrolling: ((r: EnrollResult) => void) | null = null;
+let discardEnroll = 0; // results of cancelled enrolments still on their way from the worker
+let worker: UtilityProcess | null = null;
+let captureWin: BrowserWindow | null = null;
+let workerReady = false;
+let captureStarted = false;
+let failed: string | null = null;
+let failedDownload = false; // `failed` came from the model download: the card offers "Try again"
+let note = "";
+let power = { screenLocked: false, asleep: false };
+let audioSeen = false; // the worker has received real microphone frames
+let audioFormatError = false; // the worker said frames arrive in the wrong shape
+let audioWatchdog: NodeJS.Timeout | undefined;
+let micFallback = false; // the chosen mic wasn't found; the default one is in use
+let lastTray: boolean | null = null;
+let downloadAbort: AbortController | null = null;
+let progress = 0;
+let muteTimer: NodeJS.Timeout | undefined;
+let budget = new RestartBudget(3, 60000, () => Date.now());
+let gen = 0; // bumps on every start/stop so stale events are ignored
+let shortcutOn = false;
+let powerHooked = false;
+let lastStatus = "";
+let lastWorkerError = 0;
+let speaking = false;
+let suspended = false; // the app window is closed (or we are quitting): nothing may restart until resume
+let userCancelled = false;
+let lastWorkerMessage = "";
+
+const isMac = process.platform === "darwin";
+const isWindows = process.platform === "win32";
+const MIC_FALLBACK = "Your chosen microphone isn't connected; using the default one.";
+const AUDIO_WAIT_MS = 3000;
+
+function electron(): typeof import("electron") {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  return require("electron") as typeof import("electron");
+}
+
+export function isVoiceCaptureWindow(w: { id: number } | null | undefined): boolean {
+  return !!w && !!captureWin && !captureWin.isDestroyed() && w.id === captureWin.id;
+}
+
+const modelDir = () => parakeetDir(deps!.dir);
+const ready = () => !!deps && modelsReady(modelDir(), PARAKEET_FILES);
+const running = () => workerReady && captureStarted;
+
+function phase(): VoiceListenPhase {
+  return listenPhase(settings, {
+    windows: isWindows,
+    modelsReady: ready(),
+    downloading: downloadAbort !== null,
+    screenLocked: power.screenLocked,
+    asleep: power.asleep,
+    failed,
+    running: running(),
+    now: Date.now(),
+  });
+}
+
+function messageFor(p: VoiceListenPhase): string {
+  switch (p) {
+    case "off":
+      return "Voice listening is off.";
+    case "needs-models":
+      return note || "Clowder needs to download its speech model before it can listen.";
+    case "downloading":
+      return "Downloading the speech model…";
+    case "starting":
+      return "Starting up…";
+    case "listening":
+      return micFallback ? MIC_FALLBACK : LISTENING_MESSAGE;
+    case "muted":
+      return settings.muteUntil === -1 ? "Muted until you turn it back on." : "Muted for a while.";
+    case "locked":
+      return "Paused while the screen is locked.";
+    case "error":
+      return isWindows ? (failed ?? "Something went wrong.") : WINDOWS_ONLY;
+  }
+}
+
+export function voiceListenStatus(): VoiceListenStatus {
+  const p = phase();
+  const s: VoiceListenStatus = { phase: p, message: messageFor(p), voiceprint: !!voiceprint };
+  if (p === "downloading") s.progress = progress;
+  if (p === "muted" && settings.muteUntil > 0) s.mutedUntil = settings.muteUntil;
+  if (p === "error" && isWindows && failedDownload) s.retry = "download";
+  return s;
+}
+
+export function voiceListenSettings(): VoiceListenSettings {
+  return { ...settings };
+}
+
+function save(): void {
+  if (!deps) return;
+  try {
+    fs.mkdirSync(deps.dir, { recursive: true });
+    fs.writeFileSync(path.join(deps.dir, FILE), JSON.stringify(settings), "utf8");
+  } catch {
+    // a read-only profile: the setting just won't survive a restart
+  }
+}
+
+function emit(force = false): void {
+  if (!deps) return;
+  const s = voiceListenStatus();
+  const key = JSON.stringify(s);
+  if (!force && key === lastStatus) return;
+  lastStatus = key;
+  deps.onStatus(s);
+  const listening = s.phase === "listening";
+  if (listening === lastTray) return;
+  lastTray = listening;
+  try {
+    deps.setTray(listening);
+  } catch {
+    // the tray is optional
+  }
+}
+
+function toWorker(msg: ToWorker): void {
+  try {
+    worker?.postMessage(msg);
+  } catch {
+    // the worker is going away
+  }
+}
+
+function stopEngine(): void {
+  gen++;
+  discardEnroll = 0;
+  settleEnroll({ ok: false, message: "Listening stopped, so voice training was cancelled." });
+  const w = worker;
+  const c = captureWin;
+  worker = null;
+  captureWin = null;
+  workerReady = false;
+  captureStarted = false;
+  audioSeen = false;
+  audioFormatError = false;
+  micFallback = false;
+  if (audioWatchdog) clearTimeout(audioWatchdog);
+  audioWatchdog = undefined;
+  try {
+    if (c && !c.isDestroyed()) c.destroy();
+  } catch {
+    // already gone
+  }
+  try {
+    w?.kill();
+  } catch {
+    // already gone
+  }
+}
+
+function micMessage(reason: string): string {
+  if (reason === "no-device") return "No microphone found. Plug one in or pick another in Settings → Voice.";
+  if (reason === "denied")
+    return `Clowder isn't allowed to use the microphone. Allow it in ${isMac ? "System Settings → Privacy & Security → Microphone" : "Windows Settings → Privacy & security → Microphone"}.`;
+  return "The microphone couldn't be opened.";
+}
+
+function fail(message: string): void {
+  failed = message;
+  failedDownload = false;
+  stopEngine();
+  emit();
+}
+
+/** The worker (after ready) or the microphone window died: restart from the budget, or give up. */
+function crashed(): void {
+  stopEngine();
+  if (budget.allow()) evaluate();
+  else if (settings.enabled) {
+    failed = "Voice listening stopped after repeated errors. Turn it off and on to retry.";
+    emit();
+  }
+}
+
+let askingMic = false;
+
+function startEngine(): void {
+  if (!deps || worker || askingMic) return;
+  if (isMac) {
+    // macOS asks once for the microphone; unreachable while Hey Chief is Windows-only (listenPhase)
+    const { systemPreferences } = electron();
+    const step = macMicStep(systemPreferences.getMediaAccessStatus("microphone"));
+    if (step === "denied") return fail(micMessage("denied"));
+    if (step === "ask") {
+      askingMic = true;
+      const myGen = gen;
+      void systemPreferences
+        .askForMediaAccess("microphone")
+        .catch(() => false)
+        .then((ok) => {
+          askingMic = false;
+          if (myGen !== gen) return;
+          if (!ok) fail(micMessage("denied"));
+          else evaluate();
+        });
+      return;
+    }
+  }
+  try {
+    launch(deps);
+  } catch (e) {
+    fail(`The voice engine couldn't start: ${e instanceof Error ? e.message : String(e)}`);
+  }
+}
+
+function launch(d: Deps): void {
+  const { utilityProcess, BrowserWindow, MessageChannelMain, ipcMain } = electron();
+  const myGen = ++gen;
+  lastWorkerMessage = "";
+  workerReady = false;
+  captureStarted = false;
+  audioSeen = false;
+  audioFormatError = false;
+  micFallback = false;
+  const root = path.join(__dirname, "..");
+  const init: ToWorker = {
+    type: "init",
+    dirs: { bundled: d.bundledModels, parakeet: modelDir() },
+    scratch: path.join(d.dir, "voice-scratch"),
+    ...(voiceprint ? { voiceprint: Array.from(voiceprint) } : {}),
+  };
+  fs.mkdirSync(init.scratch, { recursive: true }); // before forking, so a failure leaves nothing running
+  const { port1, port2 } = new MessageChannelMain();
+  const w = utilityProcess.fork(path.join(__dirname, "voice-worker.cjs"), [], { serviceName: "Clowder voice" });
+  worker = w;
+  const armWatchdog = () => {
+    if (myGen !== gen || !shouldArmAudioWatchdog({ workerReady, captureStarted, audioSeen, armed: !!audioWatchdog })) return;
+    audioWatchdog = setTimeout(() => {
+      audioWatchdog = undefined;
+      if (myGen === gen && !audioSeen) fail(noAudioMessage(audioFormatError));
+    }, AUDIO_WAIT_MS);
+    audioWatchdog.unref?.();
+  };
+  w.on("message", (m: FromWorker) => {
+    if (myGen !== gen || !m) return;
+    if (m.type === "wake" || m.type === "heard" || m.type === "nothing") devLog(m.type, m.type === "heard" ? JSON.stringify(m.text) + (m.followUp ? " (follow-up)" : "") : m.type === "nothing" ? (m.followUp ? "(follow-up window passed)" : "(after wake)") : "");
+    if (m.type === "ready") {
+      workerReady = true;
+      if (speaking) toWorker({ type: "speaking", on: true });
+      armWatchdog();
+      emit();
+    } else if (m.type === "audio") {
+      audioSeen = true;
+      if (audioWatchdog) clearTimeout(audioWatchdog);
+      audioWatchdog = undefined;
+    } else if (m.type === "heard") {
+      deps?.onHeard({ text: m.text, seconds: m.seconds, followUp: m.followUp, at: Date.now(), voice: m.voice, score: m.score });
+    } else if (m.type === "enrolled" || m.type === "enroll-failed") {
+      if (discardEnroll > 0) discardEnroll--;
+      else if (m.type === "enroll-failed") settleEnroll({ ok: false, message: m.message });
+      else enrolled(m.vector, m.seconds);
+    } else if (m.type === "nothing") {
+      deps?.onMissed({ followUp: m.followUp, at: Date.now() });
+    } else if (m.type === "error") {
+      lastWorkerMessage = m.message;
+      if (m.message === AUDIO_FORMAT_ERROR) audioFormatError = true;
+      const now = Date.now();
+      if (now - lastWorkerError > 10000) {
+        lastWorkerError = now;
+        console.error(`voice: ${m.message}`);
+      }
+    }
+  });
+  w.on("exit", () => {
+    if (myGen !== gen) return;
+    if (!workerReady) {
+      // never got going: restarting would fail the same way
+      fail(lastWorkerMessage || "The voice engine couldn't start.");
+      return;
+    }
+    crashed();
+  });
+  w.postMessage(init, [port1]);
+
+  const win = new BrowserWindow({
+    show: false,
+    focusable: false,
+    skipTaskbar: true,
+    webPreferences: {
+      preload: path.join(root, "electron", "voice-capture-preload.cjs"),
+      backgroundThrottling: false,
+      sandbox: true,
+      contextIsolation: true,
+      autoplayPolicy: "no-user-gesture-required",
+    },
+  });
+  captureWin = win;
+  const wc = win.webContents;
+  wc.on("will-navigate", (e) => e.preventDefault());
+  wc.setWindowOpenHandler(() => ({ action: "deny" }));
+  const onStarted = (e: Electron.IpcMainEvent, info: unknown) => {
+    if (myGen !== gen || e.sender !== wc) return;
+    captureStarted = true;
+    micFallback = !!info && typeof info === "object" && (info as { fallback?: unknown }).fallback === true;
+    armWatchdog();
+    emit();
+  };
+  const onFailed = (e: Electron.IpcMainEvent, reason: unknown, _msg: unknown) => {
+    if (myGen !== gen || e.sender !== wc) return;
+    const r = reason === "no-device" || reason === "denied" ? reason : "other";
+    fail(micMessage(r));
+  };
+  ipcMain.on("voice:capture-started", onStarted);
+  ipcMain.on("voice:capture-failed", onFailed);
+  win.on("closed", () => {
+    ipcMain.removeListener("voice:capture-started", onStarted);
+    ipcMain.removeListener("voice:capture-failed", onFailed);
+    if (myGen === gen) crashed(); // closed by something other than our own stop
+  });
+  wc.on("render-process-gone", () => {
+    if (myGen === gen) crashed();
+  });
+  wc.once("did-finish-load", () => {
+    if (myGen !== gen || win.isDestroyed()) return;
+    wc.postMessage("voice:port", null, [port2]);
+  });
+  wc.once("did-fail-load", () => {
+    if (myGen === gen) fail("The microphone window couldn't start.");
+  });
+  const url = new URL("file:///" + path.join(root, "electron", "voice-capture.html").replace(/\\/g, "/").replace(/^\/+/, ""));
+  url.search = `?device=${encodeURIComponent(settings.deviceId)}&label=${encodeURIComponent(settings.deviceLabel)}`;
+  void win.loadURL(url.toString()).catch(() => undefined);
+}
+
+/* ------------------------------------------------------------ voiceprint */
+
+function crypto() {
+  const { safeStorage } = electron();
+  return {
+    available: () => safeStorage.isEncryptionAvailable(),
+    encrypt: (s: string) => safeStorage.encryptString(s),
+    decrypt: (b: Buffer) => safeStorage.decryptString(b),
+  };
+}
+
+const voiceprintFile = () => path.join(deps!.dir, VOICEPRINT_FILE);
+
+function settleEnroll(r: EnrollResult): void {
+  const done = enrolling;
+  enrolling = null;
+  done?.(r);
+}
+
+function enrolled(vector: number[], seconds: number): void {
+  if (!deps || !enrolling) return;
+  const file = voiceprintFile();
+  const err = saveVoiceprint(vector, crypto(), (b) => {
+    fs.mkdirSync(deps!.dir, { recursive: true });
+    fs.writeFileSync(file + ".tmp", b);
+    fs.renameSync(file + ".tmp", file);
+  });
+  if (err) return settleEnroll({ ok: false, message: err });
+  voiceprint = Float32Array.from(vector);
+  toWorker({ type: "set-voiceprint", vector });
+  emit(true);
+  settleEnroll({ ok: true, seconds });
+}
+
+/** Train the voice check: the worker collects up to 40 s of speech and answers with a voiceprint. */
+export function enrollVoice(): Promise<EnrollResult> {
+  if (!deps || !workerReady || phase() !== "listening") return Promise.resolve({ ok: false, message: "Turn on listening first." });
+  if (enrolling) return Promise.resolve({ ok: false, message: "Voice training is already running." });
+  try {
+    if (!crypto().available()) return Promise.resolve({ ok: false, message: NO_SECURE_STORAGE });
+  } catch {
+    return Promise.resolve({ ok: false, message: NO_SECURE_STORAGE });
+  }
+  devLog("enroll", "start");
+  return new Promise((resolve) => {
+    enrolling = resolve;
+    toWorker({ type: "enroll-start" });
+  });
+}
+
+/** Stop training now and save what was heard (the worker answers with the voiceprint or why not). */
+export function finishEnroll(): void {
+  if (!enrolling) return;
+  devLog("enroll", "finished early");
+  toWorker({ type: "enroll-stop" });
+}
+
+/** Stop training without saving anything. */
+export function cancelEnroll(): void {
+  if (!enrolling) return;
+  devLog("enroll", "cancelled");
+  discardEnroll++;
+  toWorker({ type: "enroll-stop" });
+  settleEnroll({ ok: false, message: "Voice training was cancelled." });
+}
+
+/** Forget the voiceprint: anyone can give commands again, from the next request on. */
+export function deleteVoiceprint(): void {
+  if (!deps) return;
+  try {
+    removeVoiceprintFile(voiceprintFile());
+  } catch {
+    // locked file: still forgotten for this session
+  }
+  voiceprint = null;
+  toWorker({ type: "set-voiceprint", vector: null });
+  emit(true);
+}
+
+/** Bring the processes in line with the settings. */
+function evaluate(): void {
+  if (!deps) return;
+  if (suspended) {
+    if (worker) stopEngine();
+    emit();
+    return;
+  }
+  const p = phase();
+  const want = p === "starting" || p === "listening";
+  if (want && !worker) startEngine();
+  if (!want && worker) stopEngine();
+  armMuteTimer();
+  syncShortcut();
+  emit();
+}
+
+function armMuteTimer(): void {
+  if (muteTimer) clearTimeout(muteTimer);
+  muteTimer = undefined;
+  if (settings.enabled && settings.muteUntil > 0) {
+    const ms = settings.muteUntil - Date.now();
+    muteTimer = setTimeout(
+      () => {
+        if (suspended) return;
+        if (settings.muteUntil > 0 && settings.muteUntil <= Date.now()) {
+          settings = { ...settings, muteUntil: 0 };
+          save();
+        }
+        evaluate();
+      },
+      Math.max(0, Math.min(ms, 2 ** 31 - 1)) + 50,
+    );
+    muteTimer.unref?.();
+  }
+}
+
+function syncShortcut(): void {
+  const { globalShortcut } = electron();
+  const want = settings.enabled;
+  if (want && !shortcutOn) {
+    try {
+      shortcutOn = globalShortcut.register(SHORTCUT, () => {
+        const muted = settings.muteUntil === -1 || settings.muteUntil > Date.now();
+        muteVoiceListen(muted ? "unmute" : "forever");
+      });
+    } catch {
+      shortcutOn = false;
+    }
+  } else if (!want && shortcutOn) {
+    try {
+      globalShortcut.unregister(SHORTCUT);
+    } catch {
+      // already gone
+    }
+    shortcutOn = false;
+  }
+}
+
+async function ensureModels(): Promise<void> {
+  if (!deps || !isWindows || suspended || ready() || downloadAbort) return;
+  userCancelled = false;
+  const abort = new AbortController();
+  downloadAbort = abort;
+  progress = 0;
+  note = "";
+  let again = false;
+  emit();
+  try {
+    await downloadModels(modelDir(), PARAKEET_FILES, (f) => {
+      const step = progressStep(f);
+      if (step === progress) return; // whole-percent steps only: one network chunk is not worth an IPC round
+      progress = step;
+      emit();
+    }, abort.signal);
+  } catch (e) {
+    if (abort.signal.aborted) {
+      const what = afterAbort({ userCancelled, enabled: settings.enabled, suspended });
+      if (what === "cancelled") note = "The download was cancelled. Turn listening on again to resume.";
+      else if (what === "retry") again = true;
+    } else {
+      failed = downloadErrorMessage(e);
+      failedDownload = true;
+    }
+  } finally {
+    if (downloadAbort === abort) downloadAbort = null;
+  }
+  if (again) return ensureModels(); // turned off and on again while the old download was winding down
+  evaluate();
+}
+
+function hookPower(): void {
+  if (powerHooked) return;
+  powerHooked = true;
+  const { powerMonitor } = electron();
+  for (const ev of ["lock-screen", "unlock-screen", "suspend", "resume"] as const) {
+    powerMonitor.on(ev as "lock-screen", () => {
+      power = powerState(power, ev);
+      evaluate();
+    });
+  }
+}
+
+/** Never throws: a broken voice setup must not stop the rest of the host from registering. */
+export function initVoiceListen(d: Deps): void {
+  deps = d;
+  try {
+    settings = validVoiceSettings(JSON.parse(fs.readFileSync(path.join(d.dir, FILE), "utf8")));
+  } catch {
+    settings = validVoiceSettings({});
+  }
+  try {
+    voiceprint = loadVoiceprint(() => (fs.existsSync(path.join(d.dir, VOICEPRINT_FILE)) ? fs.readFileSync(path.join(d.dir, VOICEPRINT_FILE)) : null), crypto());
+  } catch {
+    voiceprint = null;
+  }
+  try {
+    hookPower();
+    if (settings.enabled) {
+      if (ready()) evaluate();
+      else void ensureModels().catch(() => undefined);
+    }
+    emit(true);
+  } catch (e) {
+    console.error("voice: init failed", e);
+  }
+}
+
+export async function setVoiceListenSettings(patch: Partial<VoiceListenSettings>): Promise<VoiceListenStatus> {
+  if (!deps) return voiceListenStatus();
+  const before = settings;
+  settings = nextVoiceSettings(before, patch);
+  const deviceChanged = settings.deviceId !== before.deviceId || settings.deviceLabel !== before.deviceLabel;
+  if ((settings.enabled && !before.enabled) || deviceChanged) {
+    failed = null;
+    failedDownload = false;
+    budget = new RestartBudget(3, 60000, () => Date.now());
+  }
+  if (!settings.enabled) {
+    downloadAbort?.abort();
+    failed = null;
+    failedDownload = false;
+    note = "";
+  }
+  save();
+  if (deviceChanged && worker) stopEngine();
+  if (settings.enabled && !ready() && !downloadAbort && failed === null) {
+    void ensureModels();
+    emit();
+  } else {
+    evaluate();
+  }
+  return voiceListenStatus();
+}
+
+export function muteVoiceListen(minutes: number | "forever" | "unmute"): void {
+  if (!deps) return;
+  let until = 0;
+  if (minutes === "forever") until = -1;
+  else if (typeof minutes === "number" && Number.isFinite(minutes) && minutes > 0) until = Date.now() + Math.min(minutes, 24 * 60) * 60000;
+  settings = { ...settings, muteUntil: until };
+  save();
+  evaluate();
+}
+
+/** "Try again" after the model download failed. */
+export function retryVoiceDownload(): VoiceListenStatus {
+  if (!deps || !settings.enabled || !failedDownload) return voiceListenStatus();
+  failed = null;
+  failedDownload = false;
+  void ensureModels();
+  emit();
+  return voiceListenStatus();
+}
+
+export function cancelVoiceDownload(): void {
+  userCancelled = true;
+  downloadAbort?.abort();
+}
+
+/** The longest reply (4000 characters) takes about 4.5 minutes; past this, "speaking" is assumed stuck. */
+const SPEAKING_MAX_MS = 5 * 60_000;
+let speakingTimer: NodeJS.Timeout | undefined;
+
+export function setVoiceSpeaking(on: boolean): void {
+  devLog("speaking", String(on));
+  speaking = on;
+  if (speakingTimer) clearTimeout(speakingTimer);
+  speakingTimer = undefined;
+  // a page that crashes or reloads mid-sentence never says it stopped: the wake word must not stay ignored
+  if (on) {
+    speakingTimer = setTimeout(() => setVoiceSpeaking(false), SPEAKING_MAX_MS);
+    speakingTimer.unref?.();
+  }
+  if (workerReady) toWorker({ type: "speaking", on });
+}
+
+export function openVoiceFollowUp(): void {
+  devLog("follow-up window", workerReady ? "opened" : "dropped (worker not ready)");
+  if (workerReady) toWorker({ type: "follow-up" });
+}
+
+/** Destroy the window and the worker (quit, or the app window closed). Settings are untouched. */
+export function stopVoiceListen(): void {
+  suspended = true;
+  if (muteTimer) clearTimeout(muteTimer);
+  muteTimer = undefined;
+  downloadAbort?.abort();
+  stopEngine();
+  if (shortcutOn) {
+    try {
+      electron().globalShortcut.unregister(SHORTCUT);
+    } catch {
+      // already gone
+    }
+    shortcutOn = false;
+  }
+  emit();
+}
+
+/** The app window is back: pick up where the settings say we should be. */
+export function resumeVoiceListen(): void {
+  suspended = false;
+  if (!deps || !settings.enabled) return;
+  if (ready()) evaluate();
+  else void ensureModels();
+}

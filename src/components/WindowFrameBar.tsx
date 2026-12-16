@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Minus, PanelLeft, Settings, Square, X } from "lucide-react";
 import { openSheet } from "../state/actions";
+import { ListeningDot } from "./ListeningDot";
 
 interface WindowFrameBarProps {
   sidebarOpen: boolean;
@@ -44,6 +45,8 @@ export function WindowFrameBar({ sidebarOpen, onToggleSidebar }: WindowFrameBarP
       </span>
 
       <div className="flex-1" />
+
+      <ListeningDot />
 
       <button
         type="button"
