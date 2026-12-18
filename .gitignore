@@ -12,6 +12,7 @@ out/
 # built from src/host by scripts/build-host.mjs
 electron/host.cjs
 electron/voice-worker.cjs
+electron/speech-worker.cjs
 tsconfig.tsbuildinfo
 # empty files left by mistyped shell commands
 /node

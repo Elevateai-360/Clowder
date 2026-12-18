@@ -5,6 +5,8 @@
  */
 import { getState } from "../state/store";
 import type { ProviderConnection } from "../types";
+import { naturalSid, type NaturalVoiceStatus } from "./naturalVoice";
+import { NaturalSpeaker, type Playing } from "./naturalSpeaker";
 
 /* ---------------------------------------------------------------- speak */
 
@@ -29,10 +31,91 @@ export function speakable(text: string): string {
 
 let speaking: SpeechSynthesisUtterance | null = null;
 
-/** Read text aloud. onStart: the sound has begun. */
-export function speak(text: string, voiceName?: string, onStart?: () => void): Promise<void> {
+/* Natural voice (Supertonic 3, made on this computer by the desktop app; Windows only). */
+let naturalStatus: NaturalVoiceStatus = { state: "missing" };
+let natural: NaturalSpeaker | null = null;
+let audioCtx: AudioContext | null = null;
+
+function naturalApi() {
+  return typeof window === "undefined" ? undefined : window.desktop?.naturalVoice;
+}
+
+/** Follow the download status from the first use on. */
+function watchNatural(): void {
+  const api = naturalApi();
+  if (!api || natural) return;
+  natural = new NaturalSpeaker({ make: (t, sid, id) => api.say(t, sid, id), play: playAudio, cancel: () => api.stop(), drop: (id) => api.drop?.(id) });
+  void api.get().then((s) => (naturalStatus = s), () => {});
+  api.onStatus((s) => (naturalStatus = s));
+}
+if (naturalApi()) watchNatural();
+
+function playAudio(a: { samples: Float32Array; sampleRate: number }, onStart: () => void): Playing {
+  audioCtx ??= new AudioContext();
+  if (audioCtx.state === "suspended") void audioCtx.resume();
+  const buf = audioCtx.createBuffer(1, a.samples.length, a.sampleRate);
+  buf.copyToChannel(a.samples as Float32Array<ArrayBuffer>, 0);
+  const src = audioCtx.createBufferSource();
+  src.buffer = buf;
+  src.connect(audioCtx.destination);
+  let end!: () => void;
+  const done = new Promise<void>((r) => (end = r));
+  src.onended = () => end();
+  src.start();
+  onStart();
+  return {
+    done,
+    stop: () => {
+      try {
+        src.stop();
+      } catch {
+        /* never started */
+      }
+      end();
+    },
+  };
+}
+
+function naturalReady(): boolean {
+  watchNatural();
+  return !!natural && naturalStatus.state === "ready";
+}
+
+/** Start making the first part of `text` now when `voiceName` is a natural voice, so speaking it starts at once. */
+export function prepareSpeech(text: string, voiceName?: string): void {
+  const sid = naturalSid(voiceName);
+  if (sid === null || !naturalReady()) return;
+  natural!.prepare(speakable(text), sid);
+}
+
+/**
+ * Read text aloud. onStart: the sound has begun. A natural voice ("natural:<n>") that isn't available, or
+ * fails part-way, continues with `fallbackVoice` (the Chief's remembered voice), else the default voice.
+ * Always resolves.
+ */
+export async function speak(text: string, voiceName?: string, onStart?: () => void, fallbackVoice?: string): Promise<void> {
+  const sid = naturalSid(voiceName);
+  if (sid === null) return speakSystem(text, voiceName, onStart);
+  const fallback = naturalSid(fallbackVoice) === null ? fallbackVoice : undefined;
+  if (!naturalReady()) return speakSystem(text, fallback, onStart);
+  if (typeof speechSynthesis !== "undefined") speechSynthesis.cancel();
+  speaking = null;
+  let started = false;
+  const once = () => {
+    if (started) return;
+    started = true;
+    onStart?.();
+  };
+  const r = await natural!.speak(speakable(text), sid, once);
+  if (r !== "fallback") return;
+  console.warn("[voice] the natural voice couldn't finish this reply; using the Windows voice for the rest");
+  return speakSystem(natural!.lastRest, fallback, once);
+}
+
+function speakSystem(text: string, voiceName?: string, onStart?: () => void): Promise<void> {
   if (typeof speechSynthesis === "undefined") return Promise.resolve();
-  stopSpeaking();
+  speechSynthesis.cancel();
+  natural?.halt();
   const u = new SpeechSynthesisUtterance(speakable(text));
   const v = voiceName ? voices().find((x) => x.name === voiceName) : undefined;
   if (v) u.voice = v;
@@ -52,10 +135,11 @@ export function speak(text: string, voiceName?: string, onStart?: () => void): P
 export function stopSpeaking(): void {
   if (typeof speechSynthesis !== "undefined") speechSynthesis.cancel();
   speaking = null;
+  natural?.stop();
 }
 
 export function isSpeaking(): boolean {
-  return !!speaking && typeof speechSynthesis !== "undefined" && speechSynthesis.speaking;
+  return !!natural?.speaking || (!!speaking && typeof speechSynthesis !== "undefined" && speechSynthesis.speaking);
 }
 
 /* --------------------------------------------------------------- listen */

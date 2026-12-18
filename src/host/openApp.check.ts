@@ -10,6 +10,7 @@ const apps: StartApp[] = [
   { name: "LibreOffice Calc", id: "TheDocumentFoundation.LibreOffice.Calc" },
   { name: "LibreOffice Writer", id: "TheDocumentFoundation.LibreOffice.Writer" },
   { name: "Calculator", id: "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App" },
+  { name: "Snipping Tool", id: "Microsoft.ScreenSketch_8wekyb3d8bbwe!App" },
   { name: "Node.js website", id: "https://nodejs.org/" },
   { name: "Git Release Notes", id: "{6D809377}\\Git\\ReleaseNotes.html" },
   { name: "Sample UWP Apps", id: "{7C5A40EF}\\Shortcuts\\UWPAppsSamples.url" },
@@ -41,6 +42,24 @@ for (const bad of ["Node.js website", "Git Release Notes", "Sample UWP Apps", "U
   assert.throws(() => pickApp(apps, bad), /Nothing was opened/, bad);
 // Clowder's own window is off limits
 assert.throws(() => pickApp(apps, "Clowder"), /own/);
+
+// a misheard name ("Hey Chief, open the Snipping Tool" heard as "Snapping Tour"): nothing opens, the error names the close app
+assert.throws(() => pickApp(apps, "Snapping Tour"), (e: Error) => /Did you mean Snipping Tool\?/.test(e.message) && /Nothing was opened/.test(e.message), "suggests, doesn't open");
+assert.throws(() => pickApp(apps, "notpad"), /Did you mean Notepad\?/, "a letter missing");
+assert.throws(() => pickApp([...apps, { name: "Microsoft Teams", id: "MSTeams" }], "teems"), /Did you mean Microsoft Teams\?/, "close to one word of a longer name");
+// nothing close: no suggestion
+assert.throws(() => pickApp(apps, "Photoshop"), (e: Error) => !/Did you mean/.test(e.message), "nothing close to Photoshop");
+// never suggests what can't be opened: links, uninstallers, Clowder itself; never for a path or command
+for (const asked of ["Uninstal", "Clowdr", "Node.js websit", "C:\\Windows\\notepad", "notepad.exe C:\\x.txt"])
+  assert.throws(() => pickApp(apps, asked), (e: Error) => !/Did you mean/.test(e.message), `no suggestion for ${asked}`);
+// several close names: up to three, closest first
+{
+  const many: StartApp[] = ["Paint", "Paint 3D", "Pain Tool", "Point", "Print"].map((n) => ({ name: n, id: n }));
+  assert.throws(() => pickApp(many, "Pant"), (e: Error) => {
+    const named = /Did you mean ([^?]+)\?/.exec(e.message)?.[1]?.split(/, | or /) ?? [];
+    return named.length >= 1 && named.length <= 3 && named.every((n) => many.some((a) => a.name === n));
+  }, "at most three real names");
+}
 
 /* ---- which window is the one that opened */
 const before: Win[] = [

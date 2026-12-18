@@ -338,6 +338,21 @@ try {
       timing: (t) => ipcRenderer.send("voice-listen:timing", t),
       pill: (view) => ipcRenderer.send("voice-listen:pill", view),
     },
+    // natural voice (Supertonic 3, made on this computer): Windows only for now
+    ...(process.platform === "win32"
+      ? {
+          naturalVoice: {
+            get: () => ipcRenderer.invoke("natural-voice:get"),
+            download: () => ipcRenderer.invoke("natural-voice:download"),
+            cancel: () => ipcRenderer.invoke("natural-voice:cancel"),
+            remove: () => ipcRenderer.invoke("natural-voice:remove"),
+            say: (text, sid, id) => ipcRenderer.invoke("natural-voice:say", text, sid, id),
+            stop: () => ipcRenderer.send("natural-voice:stop"),
+            drop: (id) => ipcRenderer.send("natural-voice:drop", id),
+            onStatus: (cb) => { const handler = (_event, s) => cb(s); ipcRenderer.on("natural-voice:status", handler); return () => ipcRenderer.removeListener("natural-voice:status", handler); },
+          },
+        }
+      : {}),
     // this computer as the always-on home for the agents
     alwaysOn: {
       get: () => ipcRenderer.invoke("alwaysOn:get"),

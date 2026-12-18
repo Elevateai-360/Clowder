@@ -392,6 +392,7 @@ function MessageActions({ message, thread, mine }: { message: Message; thread: T
 
 function ListenButton({ text, botId }: { text: string; botId: string }) {
   const voice = useApp((s) => s.bots.find((b) => b.id === botId)?.voice);
+  const voiceBefore = useApp((s) => s.bots.find((b) => b.id === botId)?.voiceBefore);
   const [playing, setPlaying] = useState(false);
   return (
     <ActionButton
@@ -403,7 +404,7 @@ function ListenButton({ text, botId }: { text: string; botId: string }) {
           return;
         }
         setPlaying(true);
-        void speak(text, voice || undefined).finally(() => setPlaying(false));
+        void speak(text, voice || undefined, undefined, voiceBefore || undefined).finally(() => setPlaying(false));
       }}
     >
       {playing ? <VolumeX size={12.5} /> : <Volume2 size={12.5} />}

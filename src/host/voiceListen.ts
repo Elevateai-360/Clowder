@@ -16,9 +16,10 @@ import type { FromWorker, ToWorker } from "./voice/worker";
 import { STRICTNESS, type Strictness } from "../lib/voiceCheck";
 import type { VoiceTiming } from "../lib/voiceTiming";
 import { chime } from "../lib/chime";
-import { pillActive, pillEnded, pillLocked, pillWake, takePillMs, warmVoicePill } from "./voicePill";
+import { pillActive, pillEnded, pillLocked, pillUnderstanding, pillWake, takePillMs, warmVoicePill } from "./voicePill";
 import { appendTiming, lastFirstWord } from "./voiceTimingLog";
-import { cloudPrompt, voiceWordList } from "../lib/voiceWords";
+import { cloudPrompt, nextStartApps, voiceWordList } from "../lib/voiceWords";
+import { ByRequest, InOrder } from "./voice/heardQueue";
 import { requestText } from "./voice/cloudRequest";
 import { transcribeRequest } from "./voice";
 import { wavBytes } from "./voice/wav";
@@ -253,27 +254,32 @@ interface Deps {
 }
 
 const SHORTCUT = "CommandOrControl+Alt+M";
-const START_APPS_EVERY_MS = 10 * 60_000;
 
 /* the word list the worker leans towards: sent when it changed, on ready and on each wake */
 let startApps: string[] = [];
-let startAppsAt = -Infinity;
+let startAppsDue = 0; // when the Start-menu names may be read again
 let sentWords = "";
 
 function refreshStartApps(): void {
-  if (!deps?.startApps || Date.now() - startAppsAt < START_APPS_EVERY_MS) return;
-  startAppsAt = Date.now();
-  deps.startApps().then(
-    (names) => {
-      startApps = names;
+  if (!deps?.startApps || Date.now() < startAppsDue) return;
+  startAppsDue = Infinity; // one read at a time
+  deps
+    .startApps()
+    .catch(() => [] as string[])
+    .then((got) => {
+      // a failed read comes back empty: keep the good list and try again sooner
+      const next = nextStartApps(startApps, got);
+      startApps = next.names;
+      startAppsDue = Date.now() + next.retryMs;
       sendWords();
-    },
-    () => undefined,
-  );
+    });
 }
 
-let stops = 0; // bumps when the user stops: a cloud answer arriving later is dropped
-let lastCloud: { ms: number; fellBack: boolean } | undefined; // for the next timing record
+let stops = 0; // bumps when the user stops or voice training starts: a cloud answer arriving later is dropped
+/** cloud times per request (keyed by when its text was ready), for its timing record */
+const cloudTimes = new ByRequest<{ ms: number; fellBack: boolean }>();
+/** requests reach the page in the order they were heard, even if a later cloud answer comes back first */
+const heardOrder = new InOrder();
 
 function names(): { bots: string[]; apps: string[] } {
   try {
@@ -587,32 +593,36 @@ function launch(d: Deps): void {
       playChime("wake");
       deps?.onWake();
     } else if (m.type === "heard") {
-      const deliver = (text: string) => {
+      const myStops = stops;
+      const wanted = () => myGen === gen && myStops === stops;
+      type Got = Awaited<ReturnType<typeof cloudHeard>>;
+      const deliver = (r: Got) => {
+        if (!r || !wanted()) return; // stopped meanwhile: nothing is delivered
+        const at = Date.now();
+        if (r.cloud) {
+          cloudTimes.put(at, { ms: r.cloud.ms, fellBack: r.cloud.fellBack });
+          devLog("recognition", r.cloud.fellBack ? `this PC (${r.cloud.why ?? "?"})` : `cloud ${r.cloud.ms} ms`);
+        }
         pillEnded();
-        deps?.onHeard({ text, seconds: m.seconds, followUp: m.followUp, at: Date.now(), voice: m.voice, score: m.score, endedMs: m.endedMs, wakeConfirmed: m.wakeConfirmed });
+        deps?.onHeard({ text: r.text, seconds: m.seconds, followUp: m.followUp, at, voice: m.voice, score: m.score, endedMs: m.endedMs, wakeConfirmed: m.wakeConfirmed });
       };
       if (!m.audio) {
-        deliver(m.text);
+        heardOrder.add<Got>({ text: m.text }, deliver);
       } else {
-        // the pill keeps showing it's thinking while the cloud call is out
-        const myStops = stops;
-        void cloudHeard({
-          text: m.text,
-          followUp: m.followUp,
-          wakeConfirmed: m.wakeConfirmed,
-          audio: m.audio,
-          groq: deps?.groq?.(),
-          prompt: cloudPrompt(names()),
-          transcribe: transcribeRequest,
-          stillWanted: () => myGen === gen && myStops === stops,
-        }).then((r) => {
-          if (!r) return;
-          if (r.cloud) {
-            lastCloud = { ms: r.cloud.ms, fellBack: r.cloud.fellBack };
-            devLog("recognition", r.cloud.fellBack ? `this PC (${r.cloud.why ?? "?"})` : `cloud ${r.cloud.ms} ms`);
-          }
-          deliver(r.text);
-        });
+        pillUnderstanding(); // heard: the pill says the words are being worked out, not "Listening…"
+        heardOrder.add(
+          cloudHeard({
+            text: m.text,
+            followUp: m.followUp,
+            wakeConfirmed: m.wakeConfirmed,
+            audio: m.audio,
+            groq: deps?.groq?.(),
+            prompt: cloudPrompt(names()),
+            transcribe: transcribeRequest,
+            stillWanted: wanted,
+          }),
+          deliver,
+        );
       }
     } else if (m.type === "enrolled" || m.type === "enroll-failed") {
       if (discardEnroll > 0) discardEnroll--;
@@ -737,6 +747,7 @@ export function enrollVoice(): Promise<EnrollResult> {
   }
   devLog("enroll", "start");
   // a request or reply window open right now is dropped: the page must not wait for it
+  stops++; // and a cloud answer still on its way is dropped too
   deps.onMissed({ followUp: true, at: Date.now() });
   pillEnded();
   return new Promise((resolve) => {
@@ -1000,8 +1011,7 @@ export function stopVoice(): void {
 export function recordVoiceTiming(t: VoiceTiming): void {
   if (!deps) return;
   const pillMs = takePillMs();
-  const cloud = lastCloud;
-  lastCloud = undefined;
+  const cloud = cloudTimes.take(t.at);
   appendTiming(path.join(deps.dir, TIMING_FILE), {
     ...t,
     ...(pillMs === undefined ? {} : { pillMs }),

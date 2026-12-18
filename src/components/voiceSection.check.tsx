@@ -1,7 +1,9 @@
 /** Run: esbuild this file to a temp .cjs (bundle, platform=node), then node it. Not part of the app bundle. */
 import assert from "node:assert/strict";
 import { renderToStaticMarkup } from "react-dom/server";
-import { Choice, VoiceCard, missingMic } from "./VoiceSection";
+import { Choice, NaturalVoiceCard, VoiceCard, missingMic } from "./VoiceSection";
+import type { NaturalVoiceStatus } from "../lib/naturalVoice";
+import { NaturalVoiceDownload, naturalOptions } from "./NaturalVoicePick";
 import { dotLabel } from "./ListeningDot";
 import { DEFAULT_VOICE_SETTINGS, LISTENING_MESSAGE, type VoiceHeard, type VoiceListenSettings, type VoiceListenStatus } from "../lib/voiceListen";
 
@@ -175,6 +177,11 @@ assert.equal(dotLabel(true, true), "Hey Chief is in use"); // muted while a requ
   assert.ok(!/aria-disabled="true"[^>]*>Cloud \(Groq\)/.test(ready), "Groq ready: Cloud can be picked");
   const cloud = render({ enabled: true, recognition: "cloud" }, listening, [], undefined, true);
   assert.ok(cloud.includes("Your request is sent to Groq after &quot;Hey Chief&quot;. Listening for &quot;Hey Chief&quot; stays on this computer."));
+  // Cloud picked, then Groq removed: requests are really understood on this PC, so the hint says so
+  const gone = render({ enabled: true, recognition: "cloud" }, listening);
+  assert.ok(!gone.includes("Your request is sent to Groq"), "no Groq: nothing is sent, so it mustn't say it is");
+  assert.ok(gone.includes("Groq isn&#x27;t connected, so requests are understood on this computer for now. Connect Groq in Settings → AI to use the cloud."), "says what really happens");
+  assert.ok(!gone.includes("Connect Groq in Settings → AI to use this."), "one hint, not two");
 }
 
 // a disabled choice can't be picked; the others can
@@ -191,3 +198,38 @@ assert.equal(dotLabel(true, true), "Hey Chief is in use"); // muted while a requ
 }
 
 console.log("voiceSection.check: ok");
+
+// Natural voice row
+{
+  const nat = (status: NaturalVoiceStatus) => renderToStaticMarkup(<NaturalVoiceCard status={status} onDownload={noop} onCancel={noop} onRemove={noop} />);
+  const missing = nat({ state: "missing" });
+  assert.ok(missing.includes("Natural voice"), "title");
+  assert.ok(missing.includes("Speak with a natural voice made on this computer. Free and private; a one-time 145 MB download."), "hint");
+  assert.ok(missing.includes(">Download<"), "download button");
+  assert.ok(missing.includes("Uses Supertonic 3 by Supertone"), "credit");
+  assert.ok(missing.includes("https://huggingface.co/Supertone/supertonic-3/blob/main/LICENSE"), "licence link");
+  const down = nat({ state: "downloading", fraction: 0.4 });
+  assert.ok(down.includes("40%") && down.includes(">Cancel<"), "progress and cancel");
+  assert.ok(!down.includes(">Download<"));
+  const ready = nat({ state: "ready" });
+  assert.ok(ready.includes(">Remove<") && !ready.includes(">Download<"), "remove when ready");
+  const failed = nat({ state: "failed", message: "No internet connection." });
+  assert.ok(failed.includes("No internet connection.") && failed.includes(">Try again<"), "failed + try again");
+}
+
+// each agent's voice list: the natural group only where the natural voice exists (the Windows desktop app)
+{
+  const g = globalThis as Record<string, unknown>;
+  const list = () => renderToStaticMarkup(<select>{naturalOptions()}</select>);
+  const dl = (voice: string) => renderToStaticMarkup(<NaturalVoiceDownload voice={voice} />);
+  assert.ok(!list().includes("Natural"), "no natural voices without the desktop app");
+  assert.equal(dl("natural:4"), "");
+  g.window = { desktop: { naturalVoice: { get: () => new Promise(() => undefined), onStatus: () => () => undefined, download: () => Promise.resolve() } } };
+  const html = list();
+  assert.ok(html.includes("Natural (on this computer)"), "group heading");
+  assert.ok(html.includes('value="natural:1"') && html.includes("Natural voice 10"), "ten natural voices");
+  assert.ok(html.indexOf("Natural (on this computer)") < html.indexOf("Natural voice 1"), "heading first");
+  assert.ok(dl("natural:4").includes(">Download<"), "picked before the download: Download in place");
+  assert.equal(dl("Microsoft Zira"), "", "nothing for a Windows voice");
+  delete g.window;
+}

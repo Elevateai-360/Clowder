@@ -510,7 +510,7 @@ export async function runAgent(threadId: string, depth = 0, voiceFrom?: string):
   if (outcome.ok && depth === 0 && isChatThread(thread2)) {
     if (bot.checkBeforeDone && !thread2.voice) outcome = await checkBeforeDone(bot, threadId, depth, voiceFrom, outcome);
     if (outcome.ok && getState().prefs.suggestReplies !== false) void suggestReplies(bot, threadId);
-    if (outcome.ok && bot.speakReplies && !inCall() && !thread2.voice && outcome.text.trim()) void speak(outcome.text, bot.voice || undefined);
+    if (outcome.ok && bot.speakReplies && !inCall() && !thread2.voice && outcome.text.trim()) void speak(outcome.text, bot.voice || undefined, undefined, bot.voiceBefore || undefined);
     if (outcome.ok) maybeLearnFromChat(bot, threadId);
   }
   // tell the user only once every backup has been tried

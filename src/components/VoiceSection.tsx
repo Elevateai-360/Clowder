@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ENROLL_SECONDS, ENROLL_SENTENCES, heardScoreLabel, type Strictness } from "../lib/voiceCheck";
+import { NATURAL_MB, type NaturalVoiceStatus } from "../lib/naturalVoice";
+import { useNaturalVoiceStatus } from "./NaturalVoicePick";
 import { DEFAULT_VOICE_SETTINGS, LISTENING_MESSAGE, PARAKEET_MB, type Recognition, type RepeatBack, type VoiceHeard, type VoiceListenSettings, type VoiceListenStatus } from "../lib/voiceListen";
 import { Switch } from "./Sheet";
 import { Select } from "./Select";
@@ -383,8 +385,15 @@ export function VoiceCard({
               onChange={(recognition) => onChange({ recognition })}
               disabled={cloudReady ? [] : ["cloud"]}
             />
-            <p className="mt-1.5 text-[11.5px] leading-4 text-ink-tertiary">{RECOGNITION_HINT[settings.recognition]}</p>
-            {!cloudReady && <p className="text-[11.5px] leading-4 text-ink-tertiary">Connect Groq in Settings → AI to use this.</p>}
+            {settings.recognition === "cloud" && !cloudReady ? (
+              // Cloud picked, then Groq removed: requests really are understood on this PC
+              <p className="mt-1.5 text-[11.5px] leading-4 text-ink-tertiary">Groq isn't connected, so requests are understood on this computer for now. Connect Groq in Settings → AI to use the cloud.</p>
+            ) : (
+              <>
+                <p className="mt-1.5 text-[11.5px] leading-4 text-ink-tertiary">{RECOGNITION_HINT[settings.recognition]}</p>
+                {!cloudReady && <p className="text-[11.5px] leading-4 text-ink-tertiary">Connect Groq in Settings → AI to use this.</p>}
+              </>
+            )}
           </div>
 
           <div className="flex items-center justify-between gap-4 px-3.5 py-3">
@@ -467,6 +476,95 @@ export function VoiceCard({
         </>
       )}
     </div>
+  );
+}
+
+const SUPERTONIC_LICENCE = "https://huggingface.co/Supertone/supertonic-3/blob/main/LICENSE";
+
+/** Settings → Voice: the natural voice (Supertonic 3, made on this computer). Download → progress → Remove. */
+export function NaturalVoiceCard({
+  status,
+  onDownload,
+  onCancel,
+  onRemove,
+}: {
+  status: NaturalVoiceStatus;
+  onDownload(): void;
+  onCancel(): void;
+  onRemove(): void;
+}) {
+  const pct = status.state === "downloading" ? Math.round(Math.min(1, Math.max(0, status.fraction)) * 100) : 0;
+  return (
+    <div className="mt-3 overflow-hidden rounded-[12px] bg-card px-3.5 py-3 ring-1 ring-white/[0.05]">
+      <div className="flex items-center justify-between gap-4">
+        <div className="min-w-0">
+          <p className="text-[13px] text-ink">Natural voice</p>
+          <p className="mt-0.5 text-[11.5px] leading-4 text-ink-tertiary">
+            {status.state === "ready"
+              ? "Downloaded. Pick a natural voice for any agent; your Chief uses Natural voice 4."
+              : `Speak with a natural voice made on this computer. Free and private; a one-time ${NATURAL_MB} MB download.`}
+          </p>
+        </div>
+        <div className="shrink-0">
+          {status.state === "missing" && (
+            <button type="button" onClick={onDownload} className={BTN}>
+              Download
+            </button>
+          )}
+          {status.state === "ready" && (
+            <button type="button" onClick={onRemove} className={BTN}>
+              Remove
+            </button>
+          )}
+        </div>
+      </div>
+      {status.state === "downloading" && (
+        <div className="mt-2.5">
+          <div className="flex items-center justify-between text-[11.5px] text-ink-tertiary">
+            <span>Downloading the natural voice ({NATURAL_MB} MB)</span>
+            <Percent value={pct} />
+          </div>
+          <div className="mt-1.5 h-1 overflow-hidden rounded-full bg-white/[0.08]" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct}>
+            <div className="h-full rounded-full bg-accent transition-[width] duration-200 ease-out motion-reduce:transition-none" style={{ width: `${pct}%` }} />
+          </div>
+          <button type="button" onClick={onCancel} className={`${BTN} mt-2.5`}>
+            Cancel
+          </button>
+        </div>
+      )}
+      {status.state === "failed" && (
+        <div className="mt-2.5 flex items-center justify-between gap-3">
+          <p role="alert" className="text-[12.5px] leading-[18px] text-[#ef4444]">
+            {status.message}
+          </p>
+          <button type="button" onClick={onDownload} className={`${BTN} shrink-0`}>
+            Try again
+          </button>
+        </div>
+      )}
+      <p className="mt-2 text-[11px] leading-4 text-ink-tertiary">
+        Uses Supertonic 3 by Supertone (
+        <a href={SUPERTONIC_LICENCE} target="_blank" rel="noreferrer" className="text-accent hover:underline">
+          licence
+        </a>
+        ).
+      </p>
+    </div>
+  );
+}
+
+/** Settings → Voice: the natural voice row, following the download live. */
+function NaturalVoiceRow() {
+  const api = typeof window === "undefined" ? undefined : window.desktop?.naturalVoice;
+  const status = useNaturalVoiceStatus();
+  if (!api || !status) return null;
+  return (
+    <NaturalVoiceCard
+      status={status}
+      onDownload={() => void api.download()}
+      onCancel={() => void api.cancel()}
+      onRemove={() => void api.remove()}
+    />
   );
 }
 
@@ -577,6 +675,7 @@ export function VoiceSection({ cloudReady = false }: { cloudReady?: boolean }) {
           }}
         />
       )}
+      {api && settings && <NaturalVoiceRow />}
     </>
   );
 }

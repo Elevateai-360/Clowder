@@ -333,6 +333,20 @@ declare global {
         /** what the pill shows; null hides it */
         pill: (view: import("./lib/voicePill").PillView | null) => void;
       };
+      /** natural voice (Supertonic 3, made on this computer); Windows only */
+      naturalVoice?: {
+        get: () => Promise<import("./lib/naturalVoice").NaturalVoiceStatus>;
+        download: () => Promise<void>;
+        cancel: () => Promise<void>;
+        remove: () => Promise<void>;
+        /** make one piece (sid 0-9); rejects if it failed or was stopped */
+        say: (text: string, sid: number, id?: number) => Promise<{ samples: Float32Array; sampleRate: number }>;
+        /** drop every piece still being made */
+        stop: () => void;
+        /** drop one piece (by the id given to say) that's no longer wanted */
+        drop: (id: number) => void;
+        onStatus: (cb: (s: import("./lib/naturalVoice").NaturalVoiceStatus) => void) => () => void;
+      };
       alwaysOn?: {
         get: () => Promise<AlwaysOnState>;
         set: (on: boolean) => Promise<AlwaysOnState>;

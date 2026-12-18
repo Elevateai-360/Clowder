@@ -1,0 +1,20 @@
+[
+  { "say": "Hey Chief, open Notepad.", "pause": false },
+  { "say": "Hey Chief, open Notepad and type hello.", "pause": false },
+  { "say": "Hey Chief, open the calculator.", "pause": false },
+  { "say": "Hey Chief, open Paint.", "pause": false },
+  { "say": "Hey Chief, open File Explorer … and go to my downloads.", "pause": true },
+  { "say": "Hey Chief, open Settings.", "pause": false },
+  { "say": "Hey Chief, open Chrome and search for the weather.", "pause": false },
+  { "say": "Hey Chief, play something on Spotify.", "pause": false },
+  { "say": "Hey Chief, open WhatsApp.", "pause": false },
+  { "say": "Hey Chief, open Excel … and start a new sheet.", "pause": true },
+  { "say": "Hey Chief, open Word.", "pause": false },
+  { "say": "Hey Chief, check Outlook for new mail.", "pause": false },
+  { "say": "Hey Chief, open Task Manager.", "pause": false },
+  { "say": "Hey Chief, open the Snipping Tool.", "pause": false },
+  { "say": "Hey Chief, open Obsidian.", "pause": false },
+  { "say": "Hey Chief, switch to Telegram.", "pause": false },
+  { "say": "Hey Chief, close Discord.", "pause": false },
+  { "say": "Hey Chief, open Teams … and join my next meeting.", "pause": true }
+]

@@ -64,6 +64,7 @@ import {
 } from "./state/actions";
 import { useActiveBot, useActiveThread } from "./state/selectors";
 import { applyRemote, DEFAULT_PREFS, getState, setUi, useApp } from "./state/store";
+import { watchNaturalVoiceSwitch } from "./state/naturalVoiceSwitch";
 
 /** Fallback when the preload cannot report the platform it was launched with. */
 function detectPlatform(): "win32" | "darwin" | "linux" {
@@ -184,6 +185,8 @@ export default function App() {
   useEffect(() => answerMobile(), []);
   // "Hey Chief": what the user says goes to the Chief of Staff, and its replies are read aloud
   useEffect(() => answerVoice(), []);
+  // the natural voice: the Chief switches to it when it's downloaded, and back when it's removed
+  useEffect(() => watchNaturalVoiceSwitch(), []);
   // the key watch: Esc pressed twice stopped the agents using this PC
   useEffect(() => window.desktop?.takeover?.onEscStop?.(() => toast("Stopped computer use (Esc pressed twice)")), []);
   useEffect(() => answerRecall(), []);

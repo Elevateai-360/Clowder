@@ -96,4 +96,20 @@ for (const next of ["page", "wake"] as const) {
 assert.deepEqual(validPillView({ kind: "working", text: "x", compact: true, extra: 1 }), { kind: "working", text: "x", compact: true });
 assert.deepEqual(validPillView({ kind: "yourTurn" }), { kind: "yourTurn" });
 for (const bad of [null, "x", {}, { kind: "thinking" }, { kind: "nope", text: "x" }]) assert.equal(validPillView(bad), null);
+// the request was heard and the cloud is working out the words: not "Listening…" any more, and Stop works
+{
+  const { s, shown, due } = make();
+  s.wake();
+  s.understanding();
+  assert.deepEqual(shown.at(-1), { kind: "working", text: "Understanding…", compact: false });
+  assert.equal(due().length, 0, "stays up while the cloud is out");
+  s.ended(); // the words arrived and went to the page
+  assert.equal(due().length, 1, "then the usual wait for the page");
+}
+// stopped before it was heard: nothing to show
+{
+  const { s, shown } = make();
+  s.understanding();
+  assert.deepEqual(shown, [], "no conversation under way: the pill stays hidden");
+}
 console.log("voicePill host checks passed");

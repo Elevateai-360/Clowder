@@ -1,12 +1,15 @@
 // Records the lines in voice-tune-lines.json for scripts/voice-tune.mjs. Nothing leaves this PC.
 // Run from Windows Terminal: npx electron scripts/voice-record.cjs
+// Another set of lines in its own folder: npx electron scripts/voice-record.cjs --set apps
+//   (reads voice-tune-lines-apps.json, saves to clowder-voice-tuning\apps)
 const { app, BrowserWindow, ipcMain } = require("electron");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 
-const dir = path.join(process.env.LOCALAPPDATA || os.homedir(), "clowder-voice-tuning");
-const lines = JSON.parse(fs.readFileSync(path.join(__dirname, "voice-tune-lines.json"), "utf8"));
+const base = path.join(process.env.LOCALAPPDATA || os.homedir(), "clowder-voice-tuning");
+let dir = base;
+let lines = [];
 
 /** 16 kHz mono 16-bit WAV. */
 function wav(samples) {
@@ -21,7 +24,15 @@ function wav(samples) {
 
 app.setPath("userData", path.join(os.tmpdir(), "clowder-voice-record")); // not Clowder's own data
 app.whenReady().then(async () => {
-  const { insideGitRepo } = await import("./voice-tune.mjs");
+  const { insideGitRepo, recordingSet } = await import("./voice-tune.mjs");
+  try {
+    const set = recordingSet(process.argv, base, __dirname);
+    dir = set.dir;
+    lines = JSON.parse(fs.readFileSync(set.linesFile, "utf8"));
+  } catch (e) {
+    console.error(e instanceof Error ? e.message : String(e));
+    return app.exit(1);
+  }
   if (insideGitRepo(path.dirname(dir))) {
     console.error(`${dir} is inside a git repository. Recordings must stay outside it.`);
     return app.exit(1);

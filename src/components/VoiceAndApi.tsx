@@ -8,6 +8,7 @@ import type { BotApiStatus } from "../desktop";
 import { Switch } from "./Sheet";
 
 import { Select } from "./Select";
+import { NaturalVoiceDownload, naturalOptions } from "./NaturalVoicePick";
 const box = "rounded-[12px] bg-white/[0.03] p-3 ring-1 ring-white/[0.06]";
 const select = "h-8 w-full rounded-[8px] bg-field px-2 text-[12.5px] text-ink outline-none ring-1 ring-white/[0.07]";
 const smallBtn = "h-8 rounded-[8px] px-3 text-[12px] text-ink ring-1 ring-white/[0.1] transition hover:bg-white/[0.06] disabled:opacity-40";
@@ -45,12 +46,14 @@ export function AgentVoice({ voice, speakReplies, onVoice, onSpeak }: { voice: s
       <div className="flex items-center gap-2">
         <Select value={voice} onChange={(e) => onVoice(e.target.value)} aria-label="Voice" className={select}>
           <option value="">System default voice</option>
+          {naturalOptions()}
           {list.map((v) => (
             <option key={v.name} value={v.name}>
               {v.name} ({v.lang})
             </option>
           ))}
         </Select>
+        <NaturalVoiceDownload voice={voice} />
         <button type="button" onClick={() => void speak("Hi, this is how I sound.", voice || undefined)} className={smallBtn}>
           Try
         </button>
@@ -282,7 +285,7 @@ export function CallButton({ bot, className }: { bot: Bot; className?: string })
         .at(-1);
       if (reply?.body.kind === "text" && reply.body.text.trim()) {
         setPhase("speaking");
-        await speak(reply.body.text, bot.voice || undefined);
+        await speak(reply.body.text, bot.voice || undefined, undefined, bot.voiceBefore || undefined);
       }
     }
   };

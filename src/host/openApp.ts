@@ -24,6 +24,32 @@ function isApp(a: StartApp): boolean {
 const clean = (s: string) => s.toLowerCase().replace(/\s+/g, " ").trim();
 const wordsOf = (s: string) => clean(s).split(/[^\p{L}\p{N}+#]+/u).filter(Boolean);
 
+/** Letters that differ between two names (edits needed to turn one into the other). */
+function edits(a: string, b: string): number {
+  let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const row = [i];
+    for (let j = 1; j <= b.length; j++) row[j] = Math.min(prev[j]! + 1, row[j - 1]! + 1, prev[j - 1]! + (a[i - 1] === b[j - 1] ? 0 : 1));
+    prev = row;
+  }
+  return prev[b.length]!;
+}
+
+/** Apps whose names are close to a misheard or misspelled one ("Snapping Tour" → Snipping Tool), closest first, at most three. */
+function closeNames(usable: StartApp[], want: string): string[] {
+  return usable
+    .map((a) => {
+      const like = (n: string) => 1 - edits(want, n) / Math.max(want.length, n.length);
+      // the whole name, or one longer word of it ("teems" → Microsoft Teams)
+      const words = want.includes(" ") ? [] : wordsOf(a.name).filter((w) => w.length >= 4);
+      return { name: a.name, like: Math.max(like(clean(a.name)), ...words.map(like)) };
+    })
+    .filter((x) => x.like >= 0.7)
+    .sort((x, y) => y.like - x.like)
+    .slice(0, 3)
+    .map((x) => x.name);
+}
+
 /** The one app meant by this name, or an error that says what to do instead. */
 export function pickApp(apps: StartApp[], asked: string): StartApp {
   const want = clean(asked).replace(/[.!?]+$/, "").replace(/^the /, "").replace(/ app(lication)?$/, "").replace(/\.exe$/, "");
@@ -43,6 +69,12 @@ export function pickApp(apps: StartApp[], asked: string): StartApp {
         throw new Error(`More than one app fits "${asked.trim().slice(0, 60)}": ${names}${fits.length > 8 ? "…" : ""}. Nothing was opened. Use one of these names exactly.`);
       }
     }
+  }
+  // a near miss (often a misheard voice request): name the close apps, but open none of them
+  const close = /[\\/:|<>"]/.test(want) ? [] : closeNames(usable, want);
+  if (close.length) {
+    const list = close.length === 1 ? close[0] : `${close.slice(0, -1).join(", ")} or ${close.at(-1)}`;
+    throw new Error(`"${asked.trim().slice(0, 60)}" isn't in the Start menu. Did you mean ${list}? Nothing was opened. If one of these is what the user asked for, open it by that exact name; if not, tell the user it isn't installed.`);
   }
   throw new Error(`"${asked.trim().slice(0, 60)}" isn't in the Start menu, so it can't be opened. Nothing was opened. Give just the app's name, or tell the user it isn't installed; don't start it another way.`);
 }

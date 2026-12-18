@@ -37,3 +37,15 @@ export function cloudPrompt(o: { bots: string[]; apps: string[] }): string {
   }
   return prompt;
 }
+
+const START_APPS_EVERY_MS = 10 * 60_000;
+const START_APPS_RETRY_MS = 60_000;
+
+/**
+ * A fresh read of the Start-menu names, or nothing when the read failed. A failed read keeps the
+ * good list and tries again sooner; a working one is used and read again in 10 minutes.
+ */
+export function nextStartApps(prev: string[], got: string[]): { names: string[]; retryMs: number } {
+  if (got.length) return { names: got, retryMs: START_APPS_EVERY_MS };
+  return { names: prev, retryMs: START_APPS_RETRY_MS };
+}

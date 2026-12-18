@@ -42,6 +42,10 @@ export class PillState {
   page(v: PillView | null): void {
     this.set(v);
   }
+  /** The request was heard and the cloud is working out its words. Only while a conversation is shown. */
+  understanding(): void {
+    if (this.view) this.set({ kind: "working", text: "Understanding…", compact: false });
+  }
   /** The engine heard something, or nothing, or stopped. A page that is gone must not leave the pill up. */
   ended(): void {
     if (!this.view) return;
@@ -257,6 +261,9 @@ export function pillWake(): void {
   wokeAt = Date.now();
   pillMs = undefined;
   state.wake();
+}
+export function pillUnderstanding(): void {
+  state.understanding();
 }
 export function pillEnded(): void {
   state.ended();

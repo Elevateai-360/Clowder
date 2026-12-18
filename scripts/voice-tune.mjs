@@ -19,6 +19,18 @@ export function insideGitRepo(dir) {
   }
 }
 
+/**
+ * Which lines to record and where (`--set <name>`): no set keeps the original folder and
+ * voice-tune-lines.json; a named set gets its own subfolder and voice-tune-lines-<name>.json.
+ */
+export function recordingSet(argv, base, scriptsDir) {
+  const i = argv.indexOf("--set");
+  if (i < 0) return { dir: base, linesFile: path.join(scriptsDir, "voice-tune-lines.json") };
+  const name = argv[i + 1] ?? "";
+  if (!/^[a-z0-9-]+$/.test(name)) throw new Error(`Bad set name ${JSON.stringify(name)}: use lowercase letters, digits and dashes.`);
+  return { dir: path.join(base, name), linesFile: path.join(scriptsDir, `voice-tune-lines-${name}.json`) };
+}
+
 /** The shortest wait that cuts off no clip the full wait doesn't; null = keep the full wait. */
 export function chooseEarly(rows) {
   const cutBy = (earlyMs) => rows.filter((r) => r.earlyMs === earlyMs && r.cut).map((r) => r.name);
@@ -27,9 +39,9 @@ export function chooseEarly(rows) {
   return tried.find((e) => cutBy(e).every((name) => anyway.has(name))) ?? null;
 }
 
-async function loadPipeline() {
+export async function loadPipeline(tag = "") {
   const { build } = await import("esbuild");
-  const outfile = path.join(root, "node_modules", ".cache", "voice-tune-pipeline.cjs");
+  const outfile = path.join(root, "node_modules", ".cache", `voice-tune-pipeline${tag}.cjs`);
   await build({
     stdin: { contents: 'export * from "./src/host/voice/pipeline"; export { createEngines } from "./src/host/voice/sherpaEngines";', resolveDir: root, loader: "ts" },
     bundle: true, platform: "node", format: "cjs", external: ["sherpa-onnx-node"], outfile, logLevel: "warning",

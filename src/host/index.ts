@@ -72,6 +72,9 @@ import { clearMcpCache, setRecall, setWorkspaceAction, setWorkspaceQuery, toolSi
 import { browserKey, browserState, go as browserGo, initBrowser, navigate as browserNavigate, setBounds as browserBounds, setUserControl } from "./browser";
 import { initComputer, startAppNames, stopComputer } from "./computer";
 import { groqReady } from "../lib/voiceListen";
+import { cancelNaturalSpeech, cancelNaturalVoice, downloadNaturalVoice, dropNatural, initNaturalVoice, naturalVoiceStatus, removeNaturalVoice, sayNatural, warmNaturalVoice } from "./naturalVoice";
+import { chiefUsesNatural } from "../lib/naturalVoice";
+import { supertonicDir } from "./voice/naturalModels";
 import { initTakeover, setTakeoverSettings, stopTakeover, takeoverCommand, takeoverSettings, watchForVoice } from "./takeover";
 import {
   cancelVoiceDownload,
@@ -668,7 +671,11 @@ export function registerHost(deps: HostDeps): HostApi {
         ? path.join(process.resourcesPath, "voice-models")
         : path.join(deps.app.getAppPath?.() ?? process.cwd(), "build", "voice-models"),
       onStatus: (s) => broadcast("voice-listen:status", s),
-      onWake: () => broadcast("voice-listen:wake"),
+      onWake: () => {
+        broadcast("voice-listen:wake");
+        // load the natural voice while the user is still talking, so the first word isn't held up by it
+        if (chiefUsesNatural((loadSnapshot() as { bots?: { chief?: boolean; hidden?: boolean; voice?: string }[] } | null)?.bots)) warmNaturalVoice();
+      },
       onHeard: (h) => broadcast("voice-listen:heard", h),
       onMissed: (m) => broadcast("voice-listen:missed", m),
       onStop: () => broadcast("voice-listen:stop"),
@@ -680,6 +687,10 @@ export function registerHost(deps: HostDeps): HostApi {
       },
       startApps: startAppNames,
       groq: () => groqReady((loadSnapshot() as { connections?: import("../types").ProviderConnection[] } | null)?.connections ?? []),
+    });    initNaturalVoice({
+      dir: supertonicDir(dir),
+      windows: process.platform === "win32",
+      onStatus: (s) => broadcast("natural-voice:status", s),
     });
   }
   ipcMain.handle("voice-listen:get", () => ({ settings: voiceListenSettings(), status: voiceListenStatus() }));
@@ -706,6 +717,20 @@ export function registerHost(deps: HostDeps): HostApi {
     muteVoiceListen(v === "forever" || v === "unmute" ? v : typeof v === "number" ? v : "unmute"),
   );
   ipcMain.handle("voice-listen:cancel", () => cancelVoiceDownload());
+  // natural voice (Supertonic 3, made on this computer)
+  ipcMain.handle("natural-voice:get", () => naturalVoiceStatus());
+  ipcMain.handle("natural-voice:download", () => downloadNaturalVoice());
+  ipcMain.handle("natural-voice:cancel", () => cancelNaturalVoice());
+  ipcMain.handle("natural-voice:remove", () => removeNaturalVoice());
+  ipcMain.handle("natural-voice:say", (_event, text: unknown, sid: unknown, id: unknown) =>
+    typeof text === "string" && Number.isInteger(sid) && (sid as number) >= 0 && (sid as number) < 10
+      ? sayNatural(text.slice(0, 1000), sid as number, Number.isInteger(id) ? (id as number) : undefined)
+      : Promise.reject(new Error("Bad speech request.")),
+  );
+  ipcMain.on("natural-voice:stop", () => cancelNaturalSpeech());
+  ipcMain.on("natural-voice:drop", (_event, id: unknown) => {
+    if (Number.isInteger(id)) dropNatural(id as number);
+  });
   // the page is reading a reply aloud (the wake word is ignored meanwhile), then opens the 8 s follow-up window
   ipcMain.on("voice-listen:speaking", (_event, on: unknown) => setVoiceSpeaking(on === true));
   ipcMain.on("voice-listen:follow-up", () => openVoiceFollowUp());

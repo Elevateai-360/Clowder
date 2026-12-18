@@ -85,8 +85,10 @@ export interface Bot {
   browserProfile?: string;
   /** its own working folder (shown here; the desktop app keeps the real choice) */
   workingFolder?: string;
-  /** system voice name for read-aloud and call mode ("" = default) */
+  /** voice for read-aloud and call mode: a system voice name, "natural:<n>" (made on this computer), or "" = default */
   voice?: string;
+  /** the voice it had before the natural voice was switched on (the Chief): used if the natural voice fails, restored by Remove */
+  voiceBefore?: string;
   /** read each new reply aloud */
   speakReplies?: boolean;
   /** learns lessons and playbooks from finished work (default on, needs memory) */
@@ -600,6 +602,8 @@ export interface FirstTask {
 }
 
 export interface Prefs {
+  /** the Chief was switched to the natural voice when it finished downloading (once; cleared by Remove) */
+  naturalVoiceSwitched?: boolean;
   /** crew agents removed just for me: not added again on the next sync */
   removedCrewAgents?: string[];
   /** the welcome flow has been finished or skipped */

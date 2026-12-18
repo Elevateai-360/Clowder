@@ -17,7 +17,7 @@ import {
   type ConvEvent,
   type ConvState,
 } from "../lib/voiceConversation";
-import { speak, stopSpeaking } from "../lib/voice";
+import { prepareSpeech, speak, stopSpeaking } from "../lib/voice";
 import { endsSentence, nextToSay } from "../lib/speakEarly";
 import type { Bot, Thread } from "../types";
 import {
@@ -61,7 +61,7 @@ function trace(...parts: unknown[]): void {
   if (import.meta.env.DEV) console.info("[voice]", ...parts.map((p) => (typeof p === "string" ? p : JSON.stringify(p))));
 }
 
-function chiefOf(s: AppState): Bot | undefined {
+export function chiefOf(s: AppState): Bot | undefined {
   return s.bots.find((b) => b.chief && !b.hidden);
 }
 
@@ -231,7 +231,8 @@ export function answerVoice(): () => void {
     pillBusy();
     showPill();
     try {
-      await speak(text, chiefOf(getState())?.voice || undefined, () => markTiming("firstWord"));
+      const chief = chiefOf(getState());
+      await speak(text, chief?.voice || undefined, () => markTiming("firstWord"), chief?.voiceBefore || undefined);
     } finally {
       // a newer utterance owns the "speaking" flag now; only the latest one clears it
       if (current === token) {
@@ -301,6 +302,7 @@ export function answerVoice(): () => void {
         const threadId = voiceThreadId(chief);
         sends++;
         interrupt("send");
+        stopSpeaking(); // also between sentences: what was made ahead for the last reply isn't wanted
         startTiming(chief, a.stage === "restate" ? "restate" : "act");
         if (a.stage === "restate") {
           restating = stops;
@@ -357,6 +359,7 @@ export function answerVoice(): () => void {
   function stopAll(why: string): void {
     stops++;
     interrupt(why);
+    stopSpeaking(); // also between sentences: what was made ahead isn't wanted
     const s = getState();
     const chief = chiefOf(s);
     const thread = chief && voiceThreadOf(s, chief.id);
@@ -506,8 +509,12 @@ export function answerVoice(): () => void {
 
   /** Queue these sentences of a reply after the ones before them; resolves true if the last played to the end. */
   function queueSay(id: string, e: NonNullable<ReturnType<typeof early.get>>, text: string): Promise<boolean> {
+    // a natural voice starts making it now, so it's ready when its turn comes; not while the user is talking
+    const prepare = () => prepareSpeech(text, chiefOf(getState())?.voice || undefined);
+    if (!pill.collecting && !pill.deciding) prepare();
     e.chain = e.chain.then(async (ok) => {
       if (!ok || !(await turnToSpeak(id, e))) return false;
+      prepare(); // no-op when it was made ahead
       const ended = await say(text);
       nextCard(); // a card raised meanwhile is asked between sentences
       return ended;

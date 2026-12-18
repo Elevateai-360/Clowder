@@ -20,7 +20,12 @@ let writing: Promise<void> = Promise.resolve();
 const on = (name: string) => (cb: Cb) => ((engine[name] = cb), () => undefined);
 
 /** the line being "spoken"; finish() plays it to the end */
-let playing = null as { text: string; onstart?: () => void; onend?: () => void; onerror?: () => void } | null;
+let playing = null as { text: string; voice?: { name: string }; onstart?: () => void; onend?: () => void; onerror?: () => void } | null;
+/** natural voice: pieces asked of the speech worker, sounds playing, and the "speaking" flag as sent */
+const says: { text: string; sid: number; resolve: (a: { samples: Float32Array; sampleRate: number }) => void; reject: (e: Error) => void }[] = [];
+const sources: { end: () => void }[] = [];
+const speakingFlags: boolean[] = [];
+let naturalStops = 0;
 const spoken: string[] = [];
 /** the host's side of the pill, as voiceListen.ts drives it */
 const host = new PillState({
@@ -40,8 +45,24 @@ const g = globalThis as Record<string, unknown>;
 g.SpeechSynthesisUtterance = class {
   constructor(public text: string) {}
 };
+g.AudioContext = class {
+  state = "running";
+  destination = {};
+  createBuffer() {
+    return { copyToChannel: () => undefined };
+  }
+  createBufferSource() {
+    const src: { onended?: () => void; connect: () => void; start: () => void; stop: () => void } = {
+      connect: () => undefined,
+      start: () => void sources.push({ end: () => src.onended?.() }),
+      stop: () => undefined,
+    };
+    return src;
+  }
+  resume() {}
+};
 g.speechSynthesis = {
-  getVoices: () => [],
+  getVoices: () => [{ name: "Microsoft Zira" }],
   speak: (u: NonNullable<typeof playing>) => {
     playing = u;
     spoken.push(u.text);
@@ -76,6 +97,16 @@ g.window = Object.assign(globalThis, {
       attach: () => Promise.resolve([]),
       complete: () => writing.then(() => ({ text: "Shall I do that?", input: 1, output: 1 })),
     },
+    naturalVoice: {
+      get: () => Promise.resolve({ state: "ready" }),
+      onStatus: () => () => undefined,
+      say: (text: string, sid: number) => new Promise((resolve, reject) => says.push({ text, sid, resolve, reject })),
+      stop: () => void naturalStops++,
+      drop: () => undefined,
+      download: () => Promise.resolve(),
+      cancel: () => Promise.resolve(),
+      remove: () => Promise.resolve(),
+    },
     voiceListen: {
       get: () => gate.then(() => ({ settings: { strictness: "normal", repeatBack }, status: { voiceprint: false } })),
       onStatus: on("status"),
@@ -83,7 +114,7 @@ g.window = Object.assign(globalThis, {
       onHeard: on("heard"),
       onMissed: on("missed"),
       onStop: on("stop"),
-      speaking: () => undefined,
+      speaking: (on: boolean) => void speakingFlags.push(on),
       followUp: () => {
         followUps++;
         // what openVoiceFollowUp does when the engine is off
@@ -431,6 +462,38 @@ async function main(): Promise<void> {
   assert.equal(run().threadId, taskRun.threadId);
   assert.equal(run().voice, "teammate");
   emit("stop");
+
+  // natural voice: the next sentence is made while the first plays, "speaking" covers the making, and a
+  // sentence that fails is said in the Chief's remembered voice
+  setState((s) => ({ bots: s.bots.map((b) => (b.chief ? { ...b, voice: "natural:4", voiceBefore: "Microsoft Zira" } : b)) }));
+  says.length = 0;
+  speakingFlags.length = 0;
+  const stopsBefore = naturalStops;
+  emit("wake");
+  hear("plan my morning");
+  await settle();
+  assert.ok(naturalStops > stopsBefore, "a new request drops sentences made ahead for the last reply, even between sentences");
+  event("text", { delta: "First a call. Then lunch. Then" });
+  await settle();
+  assert.deepEqual(says.map((x) => x.text), ["First a call.", "Then lunch."], "the next sentence is made ahead");
+  assert.equal(says[0].sid, 3, "Natural voice 4");
+  assert.equal(speakingFlags.at(-1), true, "speaking while the first sentence is still being made");
+  says[0].resolve({ samples: new Float32Array(10), sampleRate: 44100 });
+  await settle();
+  assert.equal(sources.length, 1, "the first sentence plays");
+  assert.equal(speakingFlags.at(-1), true);
+  says[1].reject(new Error("bad piece"));
+  sources[0].end();
+  await settle();
+  assert.equal(spoken.at(-1), "Then lunch.", "the failed sentence is still said");
+  const nowPlaying = (): typeof playing => playing;
+  assert.equal(nowPlaying()?.voice?.name, "Microsoft Zira", "in the remembered voice");
+  emit("stop");
+  await settle();
+  const idleStops = naturalStops;
+  emit("stop");
+  assert.ok(naturalStops > idleStops, "Stop between sentences drops what was made ahead too");
+  setState((s) => ({ bots: s.bots.map((b) => (b.chief ? { ...b, voice: undefined, voiceBefore: undefined } : b)) }));
 
   // the page goes away: so does the pill
   off();
