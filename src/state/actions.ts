@@ -7,6 +7,8 @@ import { learnFromJob, maybeLearnFromChat, scanRepeats } from "./learning";
 import { inCall, speak } from "../lib/voice";
 import { approvalQuestionPrompt, fallbackApprovalQuestion, fallbackRestatement, restatePrompt, spokenText, voicePromptSection } from "../lib/voiceConversation";
 import type { ConfirmCategory } from "../lib/voiceRisk";
+import type { RepeatBack } from "../lib/voiceListen";
+import { isVoiceCard, planVoiceStop, voiceFromOf, voiceRunKind } from "../lib/voiceWork";
 import { buildSystemPrompt, buildTurns, demoReply, parseAsks, parseMentions, parseTells, threadsOf, type AskRequest } from "../lib/agents";
 import { streamChat, ProviderError } from "../lib/llm";
 import { costFor, formatUsd, spendSince, startOfMonth } from "../lib/pricing";
@@ -127,6 +129,7 @@ export function newThread(
     teaching?: Thread["teaching"];
     meeting?: string;
     voice?: Thread["voice"];
+    voiceFrom?: string;
   } = {},
 ): string {
   const thread: Thread = {
@@ -141,6 +144,7 @@ export function newThread(
     teaching: opts.teaching,
     meeting: opts.meeting,
     voice: opts.voice,
+    voiceFrom: opts.voiceFrom,
     cloud: isCloud() || undefined,
     messages: [],
     at: Date.now(),
@@ -260,6 +264,8 @@ interface RunCtx {
   depth: number;
   connectionId: string;
   modelId: string;
+  /** the voice thread this run works for; its hand-offs and cards keep it */
+  voiceFrom?: string;
 }
 
 export interface RunOutcome {
@@ -309,6 +315,8 @@ type Outcome =
 
 /** live runs by thread, and how to stop each */
 const activeByThread = new Map<string, { runId: string; stop: () => void }>();
+/** runs "stop" ended: one that had just finished anyway must not hand anything on */
+const cancelledRuns = new Set<string>();
 /** callers awaiting a run started in this page (routines) */
 const waiters = new Map<string, (o: RunOutcome) => void>();
 /** host runs this page is applying events for */
@@ -341,7 +349,7 @@ function botById(s: AppState, id: string): Bot | undefined {
 
 function toolsSection(names: string[]): string {
   if (!names.length) return "";
-  let text = `\n\n## Tools\nYou can call these tools: ${names.join(", ")}. Call a tool only when the request actually needs outside information or an action — never to test it, and never for questions you or a teammate can answer. When you do use one, say briefly what you did.`;
+  let text = `\n\n## Tools\nYou can call these tools: ${names.join(", ")}. Call a tool only when the request actually needs outside information or an action — never to test it, and never for questions you or a teammate can answer. When you do use one, say briefly what you did. Never say you checked, opened, typed or did something unless you called a tool for it in this same reply; live facts (weather, news, prices, the time) always need one.`;
   if (names.includes("write_file")) text += " File tools work inside the user's working folder only; paths are relative to it.";
   return text;
 }
@@ -408,7 +416,7 @@ function lastText(threadId: string, author: "user" | "bot"): Message | undefined
 }
 
 /** Check before done: up to 3 checks and 2 fixes per answer, each fix a full turn. */
-async function checkBeforeDone(bot: Bot, threadId: string, depth: number, first: RunOutcome): Promise<RunOutcome> {
+async function checkBeforeDone(bot: Bot, threadId: string, depth: number, voiceFrom: string | undefined, first: RunOutcome): Promise<RunOutcome> {
   const ask = lastText(threadId, "user");
   const request = ask?.body.kind === "text" ? ask.body.text : "";
   let outcome = first;
@@ -438,7 +446,7 @@ async function checkBeforeDone(bot: Bot, threadId: string, depth: number, first:
     fixes++;
     notes.push(fix.slice(0, 400));
     append(threadId, { id: uid("m"), author: "system", at: Date.now(), body: { kind: "text", text: "Check before done: " + fix.slice(0, 600) + "\nRevise your answer and give the complete corrected version." } });
-    outcome = await runAgentOnce(threadId, depth);
+    outcome = await runAgentOnce(threadId, depth, voiceFrom);
     if (!outcome.ok) return outcome;
   }
   return outcome;
@@ -478,9 +486,10 @@ const FALLBACK_ERROR = /\b(429|5\d\d)\b|rate.?limit|quota|usage limit|overloaded
  * Start one agent turn in a thread. When the agent's model fails with a
  * limit or an outage and it has backup models, the same turn is tried on
  * each in order; the reply says which model finally answered.
+ * `voiceFrom`: this one turn works for a "Hey Chief" request, though the thread itself doesn't.
  */
-export async function runAgent(threadId: string, depth = 0): Promise<RunOutcome> {
-  let outcome = await runAgentOnce(threadId, depth);
+export async function runAgent(threadId: string, depth = 0, voiceFrom?: string): Promise<RunOutcome> {
+  let outcome = await runAgentOnce(threadId, depth, voiceFrom);
   if (outcome.refused) return outcome;
   const s = getState();
   const thread = s.threads[threadId];
@@ -493,13 +502,13 @@ export async function runAgent(threadId: string, depth = 0): Promise<RunOutcome>
       const { model } = resolveModel(ref, getState().connections);
       dropLastError(threadId);
       toast(bot.name + ": switching to backup " + model.label);
-      outcome = await runAgentOnce(threadId, depth, ref);
+      outcome = await runAgentOnce(threadId, depth, voiceFrom, ref);
       if (outcome.ok || outcome.refused) break;
     }
   }
   const thread2 = getState().threads[threadId];
   if (outcome.ok && depth === 0 && isChatThread(thread2)) {
-    if (bot.checkBeforeDone && !thread2.voice) outcome = await checkBeforeDone(bot, threadId, depth, outcome);
+    if (bot.checkBeforeDone && !thread2.voice) outcome = await checkBeforeDone(bot, threadId, depth, voiceFrom, outcome);
     if (outcome.ok && getState().prefs.suggestReplies !== false) void suggestReplies(bot, threadId);
     if (outcome.ok && bot.speakReplies && !inCall() && !thread2.voice && outcome.text.trim()) void speak(outcome.text, bot.voice || undefined);
     if (outcome.ok) maybeLearnFromChat(bot, threadId);
@@ -510,7 +519,7 @@ export async function runAgent(threadId: string, depth = 0): Promise<RunOutcome>
   return outcome;
 }
 
-async function runAgentOnce(threadId: string, depth = 0, modelOverride?: string): Promise<RunOutcome> {
+async function runAgentOnce(threadId: string, depth = 0, voiceMark?: string, modelOverride?: string): Promise<RunOutcome> {
   const s = getState();
   const thread = s.threads[threadId];
   const bot = thread && botById(s, thread.botId);
@@ -555,6 +564,8 @@ async function runAgentOnce(threadId: string, depth = 0, modelOverride?: string)
     }
   }
 
+  const voiceFrom = voiceFromOf(thread, { voiceFrom: voiceMark });
+  const voice = voiceRunKind(thread, voiceFrom);
   const ctx: RunCtx = {
     runId: uid("run"),
     threadId,
@@ -563,6 +574,7 @@ async function runAgentOnce(threadId: string, depth = 0, modelOverride?: string)
     depth,
     connectionId: engine ? "" : connection.id,
     modelId: engine ? "" : model.id,
+    ...(voiceFrom ? { voiceFrom } : {}),
   };
   append(threadId, {
     id: ctx.messageId,
@@ -570,6 +582,7 @@ async function runAgentOnce(threadId: string, depth = 0, modelOverride?: string)
     at: Date.now(),
     streaming: true,
     runId: ctx.runId,
+    ...(voiceFrom ? { voiceFrom } : {}),
     model: engine ? undefined : modelRef(connection.id, model.id),
     body: { kind: "text", text: "" },
   });
@@ -593,7 +606,7 @@ async function runAgentOnce(threadId: string, depth = 0, modelOverride?: string)
     try {
       const snap = await host.run({
         runId: ctx.runId,
-        ...(voiceRunKind(s, thread) ? { voice: voiceRunKind(s, thread) } : {}),
+        ...(voice ? { voice } : {}),
         threadId,
         botId: bot.id,
         botName: bot.name,
@@ -696,6 +709,7 @@ function finishRun(ctx: RunCtx, outcome: Outcome): void {
   const t = tracked.get(ctx.runId);
   if (t) window.clearTimeout(t.flushTimer);
   tracked.delete(ctx.runId);
+  if (cancelledRuns.delete(ctx.runId)) outcome = { kind: "aborted" };
   if (activeByThread.get(ctx.threadId)?.runId === ctx.runId) activeByThread.delete(ctx.threadId);
   const settle = (result: RunOutcome) => {
     void window.desktop?.host?.ack(ctx.runId);
@@ -740,8 +754,8 @@ function finishRun(ctx: RunCtx, outcome: Outcome): void {
       cost,
       body: { kind: "text", text: text || (m.tools?.length ? "Done." : "") },
     }));
-    if (asks.length) startAsks(ctx.threadId, bot.id, asks, ctx.depth + 1);
-    for (const tell of tells) deliverTell(bot, tell.botId, tell.question, ctx.depth + 1);
+    if (asks.length) startAsks(ctx.threadId, bot.id, asks, ctx.depth + 1, ctx.voiceFrom);
+    for (const tell of tells) deliverTell(bot, tell.botId, tell.question, ctx.depth + 1, ctx.voiceFrom);
     afterReply(bot.id, ctx.threadId);
     if (!thread.title.startsWith("⏱") && !thread.title.startsWith("🧠")) notify("reply", bot.name + " replied", summarize(text) || "Done.", ctx.threadId);
     result = { ok: true, text };
@@ -796,7 +810,7 @@ function afterReply(botId: string, threadId: string): void {
  * Open a thread on each teammate's side with the question and start it; a
  * hand-off card in the asking thread tracks each one.
  */
-function startAsks(sourceThreadId: string, fromBotId: string, asks: AskRequest[], depth: number): void {
+function startAsks(sourceThreadId: string, fromBotId: string, asks: AskRequest[], depth: number, voiceFrom?: string): void {
   const s = getState();
   const fromName = fromBotId === "user" ? s.prefs.displayName || "You" : botById(s, fromBotId)?.name ?? "Teammate";
   const batchId = uid("batch");
@@ -804,6 +818,7 @@ function startAsks(sourceThreadId: string, fromBotId: string, asks: AskRequest[]
     const target = newThread(ask.botId, {
       title: clip(`${fromName}: ${ask.question}`, 44),
       origin: { botId: fromBotId, threadId: sourceThreadId },
+      voiceFrom,
       open: false,
     });
     append(target, {
@@ -833,6 +848,7 @@ function reportToParent(child: Thread, outcome: RunOutcome): void {
   patchMessage(parentId, cardId, (m) =>
     m.body.kind === "handoff" ? { ...m, body: { ...m.body, status: outcome.ok ? "answered" : "failed", answer: outcome.text } } : m,
   );
+  if (child.voiceCancelled) return;
   const parent = getState().threads[parentId];
   const card = parent?.messages.find((m) => m.id === cardId);
   if (!parent || card?.body.kind !== "handoff") return;
@@ -849,6 +865,7 @@ function reportToParent(child: Thread, outcome: RunOutcome): void {
     .filter(Boolean)
     .join("\n\n");
   const first = batch[0]!.body;
+  const voiceFrom = voiceFromOf(child);
   enqueue(parentId, {
     id: uid("q"),
     kind: "notice",
@@ -857,14 +874,15 @@ function reportToParent(child: Thread, outcome: RunOutcome): void {
     at: Date.now(),
     depth: card.body.depth ?? MAX_DEPTH,
     relay: true,
+    ...(voiceFrom ? { voiceFrom } : {}),
   });
 }
 
 /** @tell: drop a message into the teammate's current thread; it runs when they're free. */
-function deliverTell(from: Bot, toBotId: string, text: string, depth: number): void {
+function deliverTell(from: Bot, toBotId: string, text: string, depth: number, voiceFrom?: string): void {
   const s = getState();
   const target = activeThreadId(s, toBotId) ?? newThread(toBotId, { title: clip(`${from.name}: ${text}`, 44), open: false });
-  enqueue(target, { id: uid("q"), kind: "notice", fromBotId: from.id, text: `**${from.name}** says: ${text}`, at: Date.now(), depth });
+  enqueue(target, { id: uid("q"), kind: "notice", fromBotId: from.id, text: `**${from.name}** says: ${text}`, at: Date.now(), depth, ...(voiceFrom ? { voiceFrom } : {}) });
 }
 
 function onThreadIdle(threadId: string, outcome: RunOutcome): void {
@@ -903,7 +921,7 @@ async function deliver(threadId: string, item: QueuedItem): Promise<void> {
     ...(item.relay ? { relay: true } : {}),
     body: { kind: "text", text: item.text },
   });
-  await runAgent(threadId, item.depth);
+  await runAgent(threadId, item.depth, item.voiceFrom);
 }
 
 /** Post what the user typed and start the agent (or the teammates they @mentioned). */
@@ -918,10 +936,14 @@ async function dispatchUser(threadId: string, text: string): Promise<void> {
   const mentions = s.prefs.features.delegation ? parseMentions(text, s.bots, bot.id) : [];
   if (mentions.length) {
     // the teammates answer in parallel; the owner reads their replies when they land
-    startAsks(threadId, "user", mentions.map((m) => ({ botId: m.id, question: text })), 1);
+    startAsks(threadId, "user", mentions.map((m) => ({ botId: m.id, question: text })), 1, voiceFromOf(thread));
     return;
   }
   await runAgent(threadId, 0);
+}
+
+function auditVoiceRequest(threadId: string, said: string, note?: string): void {
+  void window.desktop?.audit?.voice({ threadId, summary: "Voice request: " + said + (note ? " " + note : ""), outcome: "started" }).catch(() => undefined);
 }
 
 /**
@@ -941,8 +963,8 @@ export async function restateVoiceRequest(threadId: string, text: string, voiceN
     .map((m) => ({ author: m.author as "user" | "bot", text: m.body.kind === "text" ? clip(m.body.text, 400) : "" }));
   append(threadId, { id: uid("m"), author: "user", at: Date.now(), voiceTurn: { stage: "restate" }, body: { kind: "text", text: said } });
   setThreadStatus(threadId, "active");
-  void window.desktop?.audit?.voice({ threadId, summary: "Voice request: " + said + (voiceNote ? " " + voiceNote : ""), outcome: "started" }).catch(() => undefined);
-  const system = `You are ${bot.name}, an AI agent in the Clowder desktop app. Your role: ${bot.role}.\n\n` + voicePromptSection("restate", []);
+  auditVoiceRequest(threadId, said, voiceNote);
+  const system = `You are ${bot.name}, an AI agent in the Clowder desktop app. Your role: ${bot.role}.\n\n` + voicePromptSection("restate", [], "strict");
   const reply = spokenText((await sideComplete(bot, system, restatePrompt(recent, said), "Voice repeat-back")) ?? "");
   append(threadId, {
     id: uid("m"),
@@ -955,12 +977,6 @@ export async function restateVoiceRequest(threadId: string, text: string, voiceN
   });
 }
 
-/** A run that came from a "Hey Chief" request: the voice thread ("chief"), or a teammate it asked ("teammate"). */
-export function voiceRunKind(s: AppState, thread: Thread): "chief" | "teammate" | undefined {
-  if (thread.voice) return "chief";
-  return thread.origin && s.threads[thread.origin.threadId]?.voice ? "teammate" : undefined;
-}
-
 /** An approval card as one spoken yes/no question (a plain completion; a fixed line without one). */
 export async function voiceApprovalQuestion(botId: string, summary: string, preview: string | undefined, confirm: ConfirmCategory | undefined): Promise<string> {
   const bot = botById(getState(), botId);
@@ -970,16 +986,17 @@ export async function voiceApprovalQuestion(botId: string, summary: string, prev
 }
 
 /**
- * Post what the user said after a repeat-back (or as a follow-up) and run the agent. Sent as typed,
- * without @mention parsing. While a reply is running it waits in the queue; a queue paused by Stop
+ * Post what the user said and run the agent: a Relaxed request, the answer to a repeat-back or a
+ * follow-up. `fresh`: it wasn't repeated back, so it goes in the audit log here. Sent as typed, without @mention parsing. While a reply is running it waits in the queue; a queue paused by Stop
  * doesn't hold a new voice request back.
  */
-export async function sendVoiceMessage(threadId: string, text: string, busyWith: string[] = []): Promise<void> {
+export async function sendVoiceMessage(threadId: string, text: string, o: { busyWith?: string[]; mode: RepeatBack; fresh?: boolean; note?: string }): Promise<void> {
   const s = getState();
   const thread = s.threads[threadId];
   const clean = text.trim();
   if (!thread || !clean || !botById(s, thread.botId)) return;
-  const turn: VoiceTurn = { stage: "act", ...(busyWith.length ? { busyWith } : {}) };
+  const turn: VoiceTurn = { stage: "act", mode: o.mode, ...(o.busyWith?.length ? { busyWith: o.busyWith } : {}) };
+  if (o.fresh) auditVoiceRequest(threadId, clean, o.note);
   if (isRunning(s, threadId) || (thread.queue?.length && !thread.queuePaused)) {
     enqueue(threadId, { id: uid("q"), kind: "user", text: clean, at: Date.now(), depth: 0, voiceTurn: turn });
     return;
@@ -987,9 +1004,28 @@ export async function sendVoiceMessage(threadId: string, text: string, busyWith:
   await dispatchVoice(threadId, clean, turn);
 }
 
-/** "Hey Chief, stop": voice requests still waiting are dropped and the queue isn't left paused. */
-export function clearVoiceQueue(threadId: string): void {
-  updateThread(threadId, (t) => ({ ...t, queue: t.queue?.filter((q) => !q.voiceTurn), queuePaused: false }));
+/**
+ * "Hey Chief, stop": everything the voice thread's requests started ends, however far it was handed on.
+ * Messages the user typed stay in their queues, and go next where a run was stopped to make room.
+ */
+export function cancelVoiceWork(voiceId: string): void {
+  const s = getState();
+  const plan = planVoiceStop(s.threads, (id) => isRunning(s, id), voiceId);
+  for (const t of Object.values(s.threads)) {
+    for (const m of t.messages) if (isApprovalLive(m.id) && isVoiceCard(t, m, voiceId)) resolveApproval(m.id, false);
+  }
+  for (const id of plan.cancel) updateThread(id, (t) => ({ ...t, voiceCancelled: true }));
+  for (const [id, queue] of Object.entries(plan.queues)) {
+    const resume = id === voiceId || !queue.length || plan.stop.includes(id);
+    updateThread(id, (t) => ({ ...t, queue, queuePaused: resume ? false : t.queuePaused }));
+  }
+  // not stopThread: that pauses the queue
+  for (const id of plan.stop) {
+    const run = activeByThread.get(id);
+    if (!run) continue;
+    cancelledRuns.add(run.runId);
+    run.stop();
+  }
 }
 
 async function dispatchVoice(threadId: string, text: string, turn: VoiceTurn): Promise<void> {
@@ -1170,10 +1206,12 @@ function showApproval(a: ApprovalRequest): void {
   if (exists) {
     patchMessage(a.threadId, a.approvalId, (m) => (m.body.kind === "approval" ? { ...m, body: { ...m.body, status: "pending" } } : m));
   } else {
+    const voiceFrom = tracked.get(activeByThread.get(a.threadId)?.runId ?? "")?.ctx.voiceFrom;
     append(a.threadId, {
       id: a.approvalId,
       author: "system",
       at: Date.now(),
+      ...(voiceFrom ? { voiceFrom } : {}),
       body: {
         kind: "approval",
         botId: a.botId,
@@ -1262,6 +1300,7 @@ export async function reattachRuns(): Promise<void> {
         depth: Number(meta.depth ?? 0),
         connectionId: String(meta.connectionId ?? ""),
         modelId: String(meta.modelId ?? ""),
+        ...(meta.voiceFrom ? { voiceFrom: String(meta.voiceFrom) } : {}),
       };
       const thread = getState().threads[ctx.threadId];
       if (!thread || tracked.has(ctx.runId)) {
@@ -1275,7 +1314,7 @@ export async function reattachRuns(): Promise<void> {
       }
       const live = snap.status === "accepted" || snap.status === "running";
       if (!message) {
-        append(ctx.threadId, { id: ctx.messageId, author: "bot", at: snap.startedAt, runId: ctx.runId, streaming: live, body: { kind: "text", text: snap.text } });
+        append(ctx.threadId, { id: ctx.messageId, author: "bot", at: snap.startedAt, runId: ctx.runId, streaming: live, ...(ctx.voiceFrom ? { voiceFrom: ctx.voiceFrom } : {}), body: { kind: "text", text: snap.text } });
       }
       patchMessage(ctx.threadId, ctx.messageId, (m) => ({ ...m, streaming: live, tools: snap.tools, body: { kind: "text", text: snap.text } }));
       if (live) {
@@ -1347,7 +1386,7 @@ function hostToolNames(tools: RunRequest["tools"], protocol: string): string[] {
       "workspace_create_agent, workspace_update_agent, workspace_create_automation, workspace_update_automation, workspace_create_task, workspace_update_task and workspace_set_theme: as Chief of Staff you can add and change agents, automations (scheduled routines, e.g. daily reminders) and tasks, and restyle the app's look, yourself — do it directly when asked instead of giving the user steps; the user approves each change on a card",
     );
   if (tools.computer)
-    names.push("computer_windows, computer_read, computer_focus, computer_click, computer_type and computer_key: the user's other windows on this PC, read as text — list windows, read one, then act; each action may need the user's OK, so use as few as you can: focus the window and enter a whole value with one computer_type (e.g. \"12*8=\" in Calculator) rather than clicking button by button, and read the window again before each click because the numbers shift");
+    names.push("computer_windows, computer_read, computer_open, computer_media, computer_focus, computer_click, computer_type and computer_key: the user's other windows on this PC, read as text — list windows, read one, then act; each action may need the user's OK, so use as few as you can: focus the window and enter a whole value with one computer_type (e.g. \"12*8=\" in Calculator) rather than clicking button by button, and read the window again before each click because the numbers shift. To start an app use computer_open, which gives you a new window and reads it, so don't read it again: never start one by typing into a terminal. To check what you typed in the same reply, call computer_read without a window; never guess a window number. To pause or play a video or music use computer_media, never a key, whatever you did earlier in this chat; before saying whether something is playing or paused, check with its \"list\". After pressing a key or clicking, read the window before you say it worked; if you can't tell, say so. Unless the user asked for it, don't type into a terminal, or into a note or document that was already open: it's theirs");
   for (const server of tools.mcpServers) names.push(`${server.name} (MCP tools)`);
   const broker = getState().apps.find((a) => a.id === "composio")?.connected;
   if (tools.apps.length || broker) {
@@ -1669,8 +1708,9 @@ export function dropLastError(threadId: string): void {
 
 /** The error card's Retry: drop the error and run the turn again. */
 export function retryLast(threadId: string): void {
+  const voiceFrom = getState().threads[threadId]?.messages.at(-1)?.voiceFrom; // it keeps the rules it ran under
   dropLastError(threadId);
-  void runAgent(threadId, 0);
+  void runAgent(threadId, 0, voiceFrom);
 }
 
 /* ------------------------------------------------------------------ bots */

@@ -30,6 +30,23 @@ const WORDS: [Exclude<ConfirmCategory, "command" | "click">, string[]][] = [
 /** Tool names with one of these only look things up. */
 const READ_WORDS = ["search", "list", "get", "fetch", "find", "read", "query", "retrieve", "lookup", "view", "show"];
 
+/** A button with one of these commits the user to something, even when what it does isn't clear. */
+const COMMIT_WORDS = ["confirm", "book", "reserve", "order", "ok", "okay", "yes", "apply", "agree", "accept", "proceed", "subscribe", "sign", "finish", "allow", "authorize", "authorise", "approve", "connect", "continue", "done", "save"];
+
+/** Words that don't say what a click does, only that it's there, where, or what it looks like: as good as no name. */
+const VAGUE_WORDS = new Set(
+  (
+    "the a an this that one button btn link icon image element control here it item screen window page area spot box " +
+    "blue green red orange yellow purple pink white black grey gray dark light colored coloured highlighted " +
+    "big small large little tiny round circle circular square rectangle rectangular main primary " +
+    "top bottom left right upper lower center centre middle corner side edge first second third last " +
+    "at in on of to from near next by below above under beside with and " +
+    "paper plane airplane arrow check checkmark tick cross plus dots"
+  ).split(" "),
+);
+/** Longer names are cut in the summary, so what they end with isn't known. */
+export const CLICK_NAME_MAX = 300;
+
 /** Lowercase words, with "_", "-" and punctuation as breaks, padded so " word " matches whole words and phrases. */
 function words(text: string): string {
   return ` ${text.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim()} `;
@@ -41,10 +58,26 @@ function byWords(text: string): ConfirmCategory | null {
   return null;
 }
 
-/** Enter (alone or with a modifier) sends a message or submits a form, the same as a Send button. */
-function isEnter(keys: string): boolean {
-  return /^((ctrl|control|cmd|command|meta|super|shift|alt)\+)*(enter|return|kp_enter)$/i.test(keys.trim());
+/**
+ * Enter (alone or with a modifier) sends a message or submits a form, the same as a Send button.
+ * A card summary also names the window the key goes to: 'enter in "Untitled - Notepad"'.
+ */
+export function isEnter(keys: string): boolean {
+  return /^((ctrl|control|cmd|command|meta|super|shift|alt)\+)*(enter|return|kp_enter)$/i.test(keys.replace(/ in ".*$/s, "").trim());
 }
+
+/** A click by the name of what it hits, in quotes in the card summary. No name, or one that says nothing: ask. */
+function clickRisk(what: string): ConfirmCategory | null {
+  const full = what.match(/"([^"]*)"/)?.[1] ?? "";
+  const name = words(full);
+  const named = byWords(name);
+  if (named) return named;
+  const said = name.split(" ").filter((x) => x && !VAGUE_WORDS.has(x));
+  return full.length >= CLICK_NAME_MAX || said.length === 0 || said.some((x) => COMMIT_WORDS.includes(x)) ? "click" : null;
+}
+
+/** Apps where typing runs commands or changes Windows itself. */
+const SHELL_APP = /\b(terminal|command prompt|cmd|powershell|pwsh|bash|shell|console|wt|wsl|ubuntu|debian|registry editor|regedit|run)\b/i;
 
 export function alwaysConfirm(key: string, what: string, preview?: string): ConfirmCategory | null {
   if (key === "web.fetch" || key.endsWith(".read")) return null;
@@ -53,10 +86,11 @@ export function alwaysConfirm(key: string, what: string, preview?: string): Conf
   const tool = what.trim().split(/\s+/)[0] ?? "";
   const rest = what.trim().slice(tool.length).trim();
   if (key === "cloud.act" || key === "remote.act") {
-    // the agent's own computer: clicks and scrolls stay in the sandbox, the shell and anything that sends ask
+    // the agent's own computer is signed in to real accounts: the shell, and anything that sends or commits, ask
     if (tool === "cloud_bash") return "command";
     if (tool === "cloud_key") return isEnter(rest) ? "send" : null;
     if (tool === "cloud_type") return /[\r\n]/.test(preview ?? "") ? "send" : null;
+    if (tool === "cloud_click") return clickRisk(what);
     return null;
   }
   if (key === "api.call") {
@@ -67,13 +101,12 @@ export function alwaysConfirm(key: string, what: string, preview?: string): Conf
   }
   if (key === "computer.act" || key === "browser.act") {
     // Enter, a typed newline or a typed-then-submitted field sends, as a Send button does
+    if (tool === "computer_open") return SHELL_APP.test(rest) ? "command" : null;
     if (tool === "computer_key") return isEnter(rest) ? "send" : null;
     if (tool === "computer_type") return /[\r\n]/.test(preview ?? "") ? "send" : null;
     if (tool === "browser_type") return /\+ Enter$/.test(rest) ? "send" : null;
-    // a click's target is the control name the host put in quotes; with no name, ask anyway
     if (tool !== "computer_click" && !/^browser_.*click/.test(tool)) return null;
-    const name = what.match(/"([^"]*)"/)?.[1];
-    return name ? byWords(name) : "click";
+    return clickRisk(what);
   }
   // a file write's content would match almost anything, so files are judged by the tool name only
   if (key.startsWith("files.")) return byWords(tool);

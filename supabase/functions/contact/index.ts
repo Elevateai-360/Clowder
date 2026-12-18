@@ -56,6 +56,7 @@ function resendSender(): ((m: ContactInput) => Promise<boolean>) | null {
         html: `<p style="white-space:pre-wrap">${esc(m.message)}</p><p>From: ${esc(m.name)} &lt;${esc(m.email)}&gt;</p>`,
       }),
     });
+    if (!res.ok) console.error("contact: resend rejected", res.status, (await res.text()).slice(0, 500));
     return res.ok;
   };
 }

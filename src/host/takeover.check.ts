@@ -14,6 +14,7 @@ import {
   afterWatcherExit,
   watcherLine,
   watcherSession,
+  watchPlan,
   watcherRunning,
   watchScript,
   type ResumeAfter,
@@ -319,6 +320,38 @@ async function main() {
     release2();
     await typing;
   }
+  // Hey Chief needs only Esc twice: which watcher runs, for an agent on the screen and for a voice conversation
+  {
+    const w = (o: object) => watchPlan({ screen: false, voice: false, watchKeys: true, rawBroken: false, ...o });
+    assert.equal(w({}), null);
+    assert.equal(w({ voice: true }), "raw");
+    assert.equal(w({ voice: true, watchKeys: false }), null); // the setting is off: the pill's Stop only
+    assert.equal(w({ voice: true, rawBroken: true }), null); // the poll can't see Esc
+    assert.equal(w({ screen: true }), "raw");
+    assert.equal(w({ screen: true, watchKeys: false }), "poll"); // as today
+    assert.equal(w({ screen: true, rawBroken: true, voice: true }), "poll");
+    assert.equal(w({ screen: true, voice: true }), "raw");
+  }
+
+  // voice only: typing and mouse moves say nothing to the take-over core; Esc twice still counts
+  {
+    let screen = false;
+    const t = new Takeover({ resumeAfter: () => 3, onView: () => undefined, onStop: () => undefined });
+    const line = watcherSession("raw", t, new EscTwice(), () => screen);
+    for (const l of ["k", "c", "m", "p", "u", "i"]) assert.equal(line(l), null);
+    screen = true; // an agent starts using the screen right after: nothing is held against it
+    assert.equal(t.paused(), false);
+    assert.equal((await t.wait("r1")).waitedMs, 0);
+    screen = false;
+    assert.equal(line("e"), null);
+    assert.equal(line("e"), "esc-twice");
+    assert.equal(line("fallback"), "fallback");
+    screen = true;
+    line("k");
+    assert.equal(t.paused(), true); // and with an agent on the screen, typing pauses it as before
+    t.dispose();
+  }
+
   // review fix 3: poll mode is today's script with no raw input in it; a raw watcher that dies before ready falls back to it
   {
     const poll = watchScript("poll");

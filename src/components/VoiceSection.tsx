@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { ENROLL_SECONDS, ENROLL_SENTENCES, STRICTNESS, heardScoreLabel, type Strictness } from "../lib/voiceCheck";
-import { LISTENING_MESSAGE, PARAKEET_MB, type VoiceHeard, type VoiceListenSettings, type VoiceListenStatus } from "../lib/voiceListen";
+import { ENROLL_SECONDS, ENROLL_SENTENCES, heardScoreLabel, type Strictness } from "../lib/voiceCheck";
+import { DEFAULT_VOICE_SETTINGS, LISTENING_MESSAGE, PARAKEET_MB, type Recognition, type RepeatBack, type VoiceHeard, type VoiceListenSettings, type VoiceListenStatus } from "../lib/voiceListen";
 import { Switch } from "./Sheet";
 import { Select } from "./Select";
 
@@ -60,7 +60,34 @@ const NO_ACTIONS: VoiceprintActions = {
   cancel: () => undefined,
   remove: () => undefined,
 };
-const STRICTNESS_LABEL: Record<Strictness, string> = { relaxed: "Relaxed", normal: "Normal", strict: "Strict" };
+const STRICTNESS_LABEL: Record<Strictness, string> = { relaxed: "Anyone", normal: "Mostly me", strict: "Only me" };
+const REPEAT_BACK_LABEL: Record<RepeatBack, string> = { relaxed: "Relaxed", strict: "Strict" };
+const RECOGNITION_LABEL: Record<Recognition, string> = { local: "On this PC", cloud: "Cloud (Groq)" };
+const RECOGNITION_HINT: Record<Recognition, string> = {
+  local: "Nothing you say leaves this computer.",
+  cloud: 'Your request is sent to Groq after "Hey Chief". Listening for "Hey Chief" stays on this computer.',
+};
+
+/** A few options side by side, one chosen; `disabled` ones show but can't be picked. */
+export function Choice<T extends string>({ label, options, value, onChange, disabled = [] }: { label: string; options: Record<T, string>; value: T; onChange(v: T): void; disabled?: T[] }) {
+  return (
+    <div className="mt-1.5 inline-flex items-center gap-1 rounded-full bg-sunken p-0.5" role="radiogroup" aria-label={label}>
+      {(Object.keys(options) as T[]).map((o) => (
+        <button
+          key={o}
+          type="button"
+          role="radio"
+          aria-checked={value === o}
+          aria-disabled={disabled.includes(o) || undefined}
+          onClick={() => !disabled.includes(o) && onChange(o)}
+          className={`h-6 rounded-full px-2.5 text-[11.5px] transition-colors duration-150 ${value === o ? "bg-white/[0.1] text-ink" : disabled.includes(o) ? "cursor-not-allowed text-ink-tertiary opacity-50" : "text-ink-tertiary hover:text-ink"}`}
+        >
+          {options[o]}
+        </button>
+      ))}
+    </div>
+  );
+}
 
 /** The voice check: teach it your voice (read the sentences for up to 40 s), retrain, delete, and how strict it is. */
 function VoiceCheck({
@@ -197,20 +224,7 @@ function VoiceCheck({
       {hasPrint && step === "idle" && (
         <div className="mt-3">
           <p className="text-[12.5px] font-medium text-ink">Voice check</p>
-          <div className="mt-1.5 inline-flex items-center gap-1 rounded-full bg-sunken p-0.5" role="radiogroup" aria-label="Voice check">
-            {STRICTNESS.map((s) => (
-              <button
-                key={s}
-                type="button"
-                role="radio"
-                aria-checked={strictness === s}
-                onClick={() => onStrictness(s)}
-                className={`h-6 rounded-full px-2.5 text-[11.5px] transition-colors duration-150 ${strictness === s ? "bg-white/[0.1] text-ink" : "text-ink-tertiary hover:text-ink"}`}
-              >
-                {STRICTNESS_LABEL[s]}
-              </button>
-            ))}
-          </div>
+          <Choice label="Voice check" options={STRICTNESS_LABEL} value={strictness} onChange={onStrictness} />
           <p className="mt-1.5 text-[11.5px] leading-4 text-ink-tertiary">
             It&apos;s a filter, not a lock: a recording or a convincing voice clone can fool it, which is why risky actions still ask.
           </p>
@@ -230,6 +244,7 @@ export function VoiceCard({
   onRetry,
   onMute,
   voiceprint = NO_ACTIONS,
+  cloudReady = false,
 }: {
   settings: VoiceListenSettings;
   status: VoiceListenStatus;
@@ -241,6 +256,8 @@ export function VoiceCard({
   onRetry(): void;
   onMute(m: number | "forever" | "unmute"): void;
   voiceprint?: VoiceprintActions;
+  /** a Groq account is connected and on, so cloud recognition can be chosen */
+  cloudReady?: boolean;
 }) {
   const [confirming, setConfirming] = useState(false);
   const on = settings.enabled;
@@ -274,7 +291,7 @@ export function VoiceCard({
         <div className="min-w-0">
           <p className="text-[13px] text-ink">Listen for &quot;Hey Chief&quot;</p>
           <p className="mt-0.5 text-[11.5px] leading-4 text-ink-tertiary">
-            Your Chief listens for &quot;Hey Chief&quot; and does what you ask. Always asks before sending, deleting or paying. Audio never leaves this PC.
+            Your Chief listens for &quot;Hey Chief&quot; and does what you ask. Audio never leaves this PC.
           </p>
         </div>
         <div className="shrink-0">
@@ -345,6 +362,45 @@ export function VoiceCard({
             {status.phase === "listening" && (
               <p className="mt-1 text-[11.5px] leading-4 text-ink-tertiary">Try it: say &quot;Hey Chief, what time is it?&quot;</p>
             )}
+            {status.phase === "listening" && status.lastFirstWordMs !== undefined && (
+              <p className="mt-1 text-[11.5px] leading-4 tabular-nums text-ink-tertiary">Last reply started in {(status.lastFirstWordMs / 1000).toFixed(1)} s</p>
+            )}
+          </div>
+
+          <div className="px-3.5 py-3">
+            <p className="text-[13px] text-ink">Before starting a request</p>
+            <Choice label="Before starting a request" options={REPEAT_BACK_LABEL} value={settings.repeatBack} onChange={(repeatBack) => onChange({ repeatBack })} />
+            <p className="mt-1.5 text-[11.5px] leading-4 text-ink-tertiary">Relaxed starts straight away. Strict repeats your request and waits for &quot;yes&quot;.</p>
+            <p className="text-[11.5px] leading-4 text-ink-tertiary">Sending, deleting, paying, posting and sharing always ask.</p>
+          </div>
+
+          <div className="px-3.5 py-3">
+            <p className="text-[13px] text-ink">Understand requests</p>
+            <Choice
+              label="Understand requests"
+              options={RECOGNITION_LABEL}
+              value={settings.recognition}
+              onChange={(recognition) => onChange({ recognition })}
+              disabled={cloudReady ? [] : ["cloud"]}
+            />
+            <p className="mt-1.5 text-[11.5px] leading-4 text-ink-tertiary">{RECOGNITION_HINT[settings.recognition]}</p>
+            {!cloudReady && <p className="text-[11.5px] leading-4 text-ink-tertiary">Connect Groq in Settings → AI to use this.</p>}
+          </div>
+
+          <div className="flex items-center justify-between gap-4 px-3.5 py-3">
+            <div className="min-w-0">
+              <p className="text-[13px] text-ink">Show on screen</p>
+              <p className="mt-0.5 text-[11.5px] leading-4 text-ink-tertiary">A small pill at the bottom of the screen while your Chief listens, works or speaks.</p>
+            </div>
+            <Switch label="Show on screen" checked={settings.showPill} onChange={(showPill) => onChange({ showPill })} />
+          </div>
+
+          <div className="flex items-center justify-between gap-4 px-3.5 py-3">
+            <div className="min-w-0">
+              <p className="text-[13px] text-ink">Sounds</p>
+              <p className="mt-0.5 text-[11.5px] leading-4 text-ink-tertiary">A soft chime when it hears &quot;Hey Chief&quot; and when it&apos;s your turn.</p>
+            </div>
+            <Switch label="Sounds" checked={settings.sounds} onChange={(sounds) => onChange({ sounds })} />
           </div>
 
           <div className="flex items-center justify-between gap-4 px-3.5 py-3">
@@ -414,7 +470,8 @@ export function VoiceCard({
   );
 }
 
-export function VoiceSection() {
+/** `cloudReady`: a Groq account is connected and on (read by the settings panel, which has the app state). */
+export function VoiceSection({ cloudReady = false }: { cloudReady?: boolean }) {
   const api = typeof window === "undefined" ? undefined : window.desktop?.voiceListen;
   const [settings, setSettings] = useState<VoiceListenSettings | null>(null);
   const [status, setStatus] = useState<VoiceListenStatus>({ phase: "off", message: "", voiceprint: false });
@@ -437,7 +494,7 @@ export function VoiceSection() {
           lastPhase = s.status.phase;
         })
         .catch(() => {
-          if (live.current) setSettings((prev) => prev ?? { enabled: false, deviceId: "", deviceLabel: "", muteUntil: 0, strictness: "normal" });
+          if (live.current) setSettings((prev) => prev ?? DEFAULT_VOICE_SETTINGS);
         });
     resync.current = sync;
     void sync();
@@ -488,6 +545,7 @@ export function VoiceSection() {
         <p className="text-[12.5px] text-ink-tertiary">Only in the desktop app.</p>
       ) : !settings ? null : (
         <VoiceCard
+          cloudReady={cloudReady}
           settings={settings}
           status={status}
           heard={heard}

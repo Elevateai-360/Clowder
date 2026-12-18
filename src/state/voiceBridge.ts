@@ -18,21 +18,27 @@ import {
   type ConvState,
 } from "../lib/voiceConversation";
 import { speak, stopSpeaking } from "../lib/voice";
+import { endsSentence, nextToSay } from "../lib/speakEarly";
 import type { Bot, Thread } from "../types";
 import {
-  clearVoiceQueue,
+  cancelVoiceWork,
   isApprovalLive,
   isRunning,
   newThread,
   resolveApproval,
   restateVoiceRequest,
   sendVoiceMessage,
-  stopThread,
   voiceApprovalQuestion,
 } from "./actions";
 import type { ConfirmCategory } from "../lib/voiceRisk";
-import { answerNoteFor, missAudited, refusalLine, voiceGate, type Strictness, type VoiceResult } from "../lib/voiceCheck";
-import type { VoiceHeard } from "../lib/voiceListen";
+import { answerNoteFor, judgedVoice, missAudited, missLine, refusalLine, voiceGate, type Strictness, type VoiceResult } from "../lib/voiceCheck";
+import type { RepeatBack, VoiceHeard } from "../lib/voiceListen";
+import { isVoiceCard, voiceWork } from "../lib/voiceWork";
+import { pillView } from "../lib/voicePill";
+import { currentStep } from "../lib/stepLabels";
+import { TimingRun } from "../lib/voiceTiming";
+import { resolveModel } from "../lib/providers";
+import { haltVoiceTasks } from "./tasks";
 import { getState, subscribe, type AppState } from "./store";
 
 type VoiceApi = NonNullable<NonNullable<Window["desktop"]>["voiceListen"]>;
@@ -41,6 +47,14 @@ type VoiceApi = NonNullable<NonNullable<Window["desktop"]>["voiceListen"]>;
 const ERROR_SETTLE_MS = 1500;
 /** A conversation state other than "none" this old is treated as over (the host's "missed" never came), so cards still get asked. */
 const CONV_STALE_MS = 12_000;
+
+/** The longest a sentence of a reply waits for the user to finish talking or answer a card; then the rest is dropped. */
+const EARLY_WAIT_MS = 60_000;
+
+/** How long the pill's short notices stay. */
+const FLASH_MS = { missed: 2000, stopped: 1000 };
+/** The store changes with every word that streams in; the pill looks at it this often at most. */
+const PILL_EVERY_MS = 150;
 
 /** Dev-only trace; lands in startup.log through the renderer console, so objects are written as JSON. */
 function trace(...parts: unknown[]): void {
@@ -88,12 +102,119 @@ export function answerVoice(): () => void {
   let asking: string | null = null;
   /** action chains still being carried out */
   let running = 0;
+  /** goes up with every stop: what was under way before one must not go on after it */
+  let stops = 0;
+  /** `stops` when the latest repeat-back was asked for */
+  let restating = 0;
   /** the voice check's result for the latest request: a short spoken answer to its cards follows it */
   let requestVoice: VoiceResult = "unknown";
-  /** the audit note for the request being repeated back */
+  /** Relaxed or Strict, as it was for the latest thing heard */
+  let mode: RepeatBack = "strict";
+  /** the audit note for the latest request */
   let requestNote = "";
   /** the audit note for the latest spoken answer to a card */
   let answerNote = "";
+
+  /** requests sent: one sent after a reply started being spoken drops the rest of that reply */
+  let sends = 0;
+  /**
+   * Replies spoken while they're still being written (src/lib/speakEarly.ts): what was said or queued, and the
+   * chain of sentences (false once one was cut short or dropped).
+   */
+  const early = new Map<string, { spoken: string[]; chain: Promise<boolean>; stops: number; sends: number; final: boolean }>();
+
+  /** how long the request being handled is taking (src/lib/voiceTiming.ts) */
+  let timing: { run: TimingRun; done: boolean; spoken: boolean } | null = null;
+  /** when the latest request's text arrived, and how long after the end of speech */
+  let heardAt = { at: Date.now(), endedMs: 0 };
+
+  function startTiming(chief: Bot, stage: "restate" | "act"): void {
+    flushTiming();
+    const model = chief.engine ? "cli" : resolveModel(chief.modelId, getState().connections).model.id;
+    timing = { run: new TimingRun({ at: heardAt.at, textMs: heardAt.endedMs, mode, model, stage }, Date.now), done: false, spoken: false };
+  }
+  function flushTiming(): void {
+    if (timing) voiceApi.timing(timing.run.result());
+    timing = null;
+  }
+  function markTiming(stage: "firstText" | "firstWord" | "firstTool" | "done"): void {
+    if (!timing) return;
+    timing.run.mark(stage);
+    if (stage === "done") timing.done = true;
+    if (stage === "firstWord") timing.spoken = true;
+    if (timing.done && timing.spoken) flushTiming();
+  }
+
+  /* what the pill shows (src/lib/voicePill.ts), from what is going on here and in the store */
+  const pill = {
+    flash: null as "missed" | "stopped" | null,
+    collecting: false,
+    replyWindow: false,
+    heard: "",
+    speaking: null as string | null,
+    /** heard, and not yet decided what to do with it */
+    deciding: false,
+    /** requests sent whose runs haven't ended */
+    sending: 0,
+    quietSince: Date.now(),
+    sent: "null",
+  };
+  let flashTimer: ReturnType<typeof setTimeout> | undefined;
+  let pillTimer: ReturnType<typeof setTimeout> | undefined;
+
+  /** `again`: answer the engine even if the view is the same, so the pill knows this page is alive. */
+  function showPill(again = false): void {
+    clearTimeout(pillTimer);
+    pillTimer = undefined;
+    if (stopped) return;
+    const s = getState();
+    const chief = chiefOf(s);
+    const voice = chief && voiceThreadOf(s, chief.id);
+    const work = voice ? voiceWork(s.threads, (id) => isRunning(s, id), voice.id) : [];
+    const quietMs = Date.now() - pill.quietSince;
+    const waitsForTap = !asking && !cards.length && work.some((id) => s.threads[id]!.messages.some((m) => m.body.kind === "approval" && m.body.status === "pending" && isApprovalLive(m.id)));
+    const view = pillView({
+      flash: pill.flash,
+      asking: asking ? (questions.get(asking) ?? null) : null,
+      speaking: pill.speaking,
+      collecting: pill.collecting,
+      replyWindow: pill.replyWindow,
+      heard: pill.heard,
+      step: waitsForTap ? "Waiting for your OK in Clowder…" : currentStep(work.map((id) => s.threads[id]!)),
+      working: work.length > 0 || pill.deciding || pill.sending > 0 || running > 0,
+      quietMs,
+    });
+    const key = JSON.stringify(view);
+    if (again || key !== pill.sent) voiceApi.pill(view);
+    pill.sent = key;
+    // nothing happens when a long task has been quiet for a while, so look again then
+    if (view && (view.kind === "thinking" || (view.kind === "working" && !view.compact))) pillTimer = setTimeout(showPill, Math.max(PILL_EVERY_MS, 10_000 - quietMs));
+  }
+  let soon: ReturnType<typeof setTimeout> | undefined;
+  function showPillSoon(): void {
+    soon ??= setTimeout(() => {
+      soon = undefined;
+      showPill();
+    }, PILL_EVERY_MS);
+  }
+  function flash(kind: "missed" | "stopped"): void {
+    clearTimeout(flashTimer);
+    pill.flash = kind;
+    flashTimer = setTimeout(() => {
+      pill.flash = null;
+      showPill();
+    }, FLASH_MS[kind]);
+  }
+  /** Something was heard or said: a long task's pill opens up again. */
+  function pillBusy(): void {
+    pill.quietSince = Date.now();
+  }
+  /** The engine stopped hearing (it heard something, or nothing, or was muted). */
+  function pillHeard(): void {
+    pill.collecting = false;
+    pill.replyWindow = false;
+    pillBusy();
+  }
 
   // a page reload mid-sentence must not leave the wake word ignored
   voiceApi.speaking(false);
@@ -105,13 +226,20 @@ export function answerVoice(): () => void {
     const t0 = Date.now();
     trace("say start", token, text.slice(0, 70));
     voiceApi.speaking(true);
+    pill.speaking = text;
+    pill.replyWindow = pill.collecting = false; // the engine drops what it was hearing when speech starts
+    pillBusy();
+    showPill();
     try {
-      await speak(text, chiefOf(getState())?.voice || undefined);
+      await speak(text, chiefOf(getState())?.voice || undefined, () => markTiming("firstWord"));
     } finally {
       // a newer utterance owns the "speaking" flag now; only the latest one clears it
       if (current === token) {
         current = 0;
         voiceApi.speaking(false);
+        pill.speaking = null;
+        pillBusy();
+        showPillSoon(); // what follows (a reply window, the next line) usually comes at once
       }
     }
     const ended = !stopped && seq === token && !interrupted.has(token);
@@ -127,6 +255,8 @@ export function answerVoice(): () => void {
     current = 0;
     voiceApi.speaking(false);
     stopSpeaking();
+    pill.speaking = null;
+    showPillSoon();
   }
 
   function feed(ev: ConvEvent): void {
@@ -141,12 +271,17 @@ export function answerVoice(): () => void {
     }
     // in order ("approve" then "Okay, going ahead."), and no new card until they're done
     running++;
+    const before = stops;
     void (async () => {
       try {
-        for (const a of r.actions) await run(a);
+        for (const a of r.actions) {
+          if (stops !== before) break;
+          await run(a);
+        }
       } finally {
         running--;
         nextCard();
+        showPillSoon();
       }
     })();
   }
@@ -164,11 +299,26 @@ export function answerVoice(): () => void {
           return;
         }
         const threadId = voiceThreadId(chief);
+        sends++;
         interrupt("send");
-        if (a.stage === "restate") await restateVoiceRequest(threadId, a.text, requestNote);
+        startTiming(chief, a.stage === "restate" ? "restate" : "act");
+        if (a.stage === "restate") {
+          restating = stops;
+          await restateVoiceRequest(threadId, a.text, requestNote);
+          markTiming("firstText");
+          markTiming("done");
+        }
         // not awaited: the run lasts until it's done, and its approval cards must be asked meanwhile
         // (an awaited run keeps this chain "running", which holds back every card: deadlock)
-        else void sendVoiceMessage(threadId, a.text, busyWith(getState(), chief.id, threadId)).catch(() => undefined);
+        else {
+          pill.sending++;
+          void sendVoiceMessage(threadId, a.text, { busyWith: busyWith(getState(), chief.id, threadId), mode, fresh: a.fresh, note: requestNote })
+            .catch(() => undefined)
+            .finally(() => {
+              pill.sending--;
+              showPillSoon();
+            });
+        }
         return;
       }
       case "say":
@@ -191,21 +341,38 @@ export function answerVoice(): () => void {
         await askCard(a.messageId, true);
         return;
       case "stop": {
-        interrupt("stop");
-        const s = getState();
-        const chief = chiefOf(s);
-        const thread = chief && voiceThreadOf(s, chief.id);
-        if (!thread) return;
-        if (isRunning(s, thread.id)) stopThread(thread.id);
-        clearVoiceQueue(thread.id);
-        // and the teammates it asked, so nothing keeps acting on a cancelled request
-        for (const t of Object.values(s.threads)) if (t.origin?.threadId === thread.id && isRunning(s, t.id)) stopThread(t.id);
+        stopAll("stop");
         return;
       }
       case "followUp":
         voiceApi.followUp();
+        pill.replyWindow = true;
+        pillBusy();
+        showPill();
         return;
     }
+  }
+
+  /** End the speech, the questions and everything the requests started. Nothing is said about it. */
+  function stopAll(why: string): void {
+    stops++;
+    interrupt(why);
+    const s = getState();
+    const chief = chiefOf(s);
+    const thread = chief && voiceThreadOf(s, chief.id);
+    // its cards close with it: that isn't the user clicking Deny, so nothing is said about them
+    cards.length = 0;
+    cardInfo.clear();
+    asking = null;
+    if (thread) {
+      // a reply cut short, or one that had just finished, stays in the thread unread
+      for (const m of thread.messages) if (m.author === "bot" && m.at >= startedAt) handled.add(m.id);
+      haltVoiceTasks(thread.id);
+      cancelVoiceWork(thread.id);
+    }
+    pill.heard = "";
+    flash("stopped");
+    showPill();
   }
 
   /** Read an approval card's question; when it plays to the end, the 8 s window takes the answer. */
@@ -263,16 +430,16 @@ export function answerVoice(): () => void {
     if (id) void askCard(id);
   }
 
-  /** Approval cards in the voice thread and in the teammate threads it opened (spec §5). */
+  /** Approval cards raised by the voice thread and by everyone its request was handed on to (spec §5). */
   function watchApprovals(): void {
     const s = getState();
     const chief = chiefOf(s);
     const voice = chief && voiceThreadOf(s, chief.id);
     if (!voice) return;
     for (const t of Object.values(s.threads)) {
-      if (t.id !== voice.id && t.origin?.threadId !== voice.id) continue;
+      if ((t.messages.at(-1)?.at ?? 0) < startedAt) continue; // runs on every store change: skip the old threads
       for (const m of t.messages) {
-        if (m.body.kind !== "approval" || m.body.access || m.at < startedAt) continue;
+        if (m.body.kind !== "approval" || m.body.access || m.at < startedAt || !isVoiceCard(t, m, voice.id)) continue;
         const live = m.body.status === "pending" && isApprovalLive(m.id);
         if (live && !seenCards.has(m.id)) {
           seenCards.add(m.id);
@@ -310,9 +477,59 @@ export function answerVoice(): () => void {
       const s = getState();
       const thread = s.threads[threadId];
       if (stopped || !thread || isRunning(s, threadId) || thread.messages.at(-1)?.id !== messageId) return;
+      // a sentence of the reply spoken early finishes first
+      if (current) return settleError(threadId, messageId);
       void say(SAY.failed);
     }, ERROR_SETTLE_MS);
     timers.add(timer);
+  }
+
+  /**
+   * The next sentence's turn: listening beats speaking, and a card being asked comes first. False: drop the rest
+   * (stopped, a new request, Esc, the reply handled on screen, or it waited too long).
+   */
+  async function turnToSpeak(id: string, e: NonNullable<ReturnType<typeof early.get>>): Promise<boolean> {
+    const dropped = () => stopped || stops !== e.stops || sends !== e.sends || (!e.final && handled.has(id));
+    for (let waited = 0; waited < EARLY_WAIT_MS; waited += PILL_EVERY_MS) {
+      if (dropped()) return false;
+      if (!(current || pill.collecting || pill.deciding || asking || cards.length || conv.awaiting === "approval")) return true;
+      await new Promise<void>((resolve) => {
+        const t = setTimeout(() => {
+          timers.delete(t);
+          resolve();
+        }, PILL_EVERY_MS);
+        timers.add(t);
+      });
+    }
+    return false;
+  }
+
+  /** Queue these sentences of a reply after the ones before them; resolves true if the last played to the end. */
+  function queueSay(id: string, e: NonNullable<ReturnType<typeof early.get>>, text: string): Promise<boolean> {
+    e.chain = e.chain.then(async (ok) => {
+      if (!ok || !(await turnToSpeak(id, e))) return false;
+      const ended = await say(text);
+      nextCard(); // a card raised meanwhile is asked between sentences
+      return ended;
+    });
+    return e.chain;
+  }
+
+  /** Speak the ready sentences of a Chief reply still being written in the voice thread. */
+  function speakEarly(thread: Thread): void {
+    for (const m of thread.messages) {
+      if (m.author !== "bot" || !m.streaming || m.at < startedAt || handled.has(m.id) || m.body.kind !== "text" || m.voiceTurn?.stage === "restate") continue;
+      let e = early.get(m.id);
+      if (!e) early.set(m.id, (e = { spoken: [], chain: Promise.resolve(true), stops, sends, final: false }));
+      const text = m.body.text ?? "";
+      // after a tool, what the model wrote before it is finished: so is a sentence that ends the text so far
+      const settled = !!m.tools?.length && endsSentence(text);
+      for (const s of nextToSay(text, settled, e.spoken)) {
+        e.spoken.push(s);
+        trace("say early", m.id, s.slice(0, 70));
+        void queueSay(m.id, e, s);
+      }
+    }
   }
 
   /** Read each finished Chief reply in the voice thread once (also hand-off results that land later). */
@@ -321,6 +538,14 @@ export function answerVoice(): () => void {
     const chief = chiefOf(s);
     const thread = chief && voiceThreadOf(s, chief.id);
     if (!thread) return;
+    if (timing && !timing.done) {
+      const reply = thread.messages.at(-1);
+      if (reply?.author === "bot" && reply.streaming) {
+        if (reply.body.kind === "text" && reply.body.text) markTiming("firstText");
+        if (reply.tools?.length) markTiming("firstTool");
+      }
+    }
+    speakEarly(thread);
     for (const m of thread.messages) {
       if (m.author !== "bot" || m.at < startedAt || handled.has(m.id) || m.streaming) continue;
       if (m.body.kind === "error") {
@@ -331,9 +556,21 @@ export function answerVoice(): () => void {
       const text = replyText(m);
       if (!text) continue;
       handled.add(m.id);
+      if (m.voiceTurn?.stage === "restate" && restating !== stops) continue; // stopped while it was being written
+      markTiming("done");
       const threadId = thread.id;
       const stage = m.voiceTurn?.stage === "restate" ? "restate" : "act";
-      void say(text).then((ended) => {
+      // what was already spoken while it was written isn't said again; the reply window waits for the last sentence
+      const e = early.get(m.id);
+      early.delete(m.id);
+      let spoken: Promise<boolean>;
+      if (!e?.spoken.length) spoken = say(text);
+      else {
+        e.final = true;
+        const rest = nextToSay(m.body.kind === "text" ? (m.body.text ?? "") : "", true, e.spoken);
+        spoken = rest.length ? queueSay(m.id, e, rest.join(" ")) : e.chain;
+      }
+      void spoken.then((ended) => {
         const t = getState().threads[threadId];
         const opens = !!t && opensFollowUp(t.messages, t.queue?.length ?? 0, m.id);
         trace("reply spoken", { ended, opens, stage });
@@ -351,26 +588,31 @@ export function answerVoice(): () => void {
   window.addEventListener("keydown", onKey);
 
   /** Apply the voice check (src/lib/voiceCheck.ts) to what was heard, then carry on as usual. */
-  function heard(h: VoiceHeard, check: { hasPrint: boolean; strictness: Strictness }): void {
+  function heard(h: VoiceHeard, check: { hasPrint: boolean; strictness: Strictness; repeatBack: RepeatBack }): void {
     if (stopped) return;
+    mode = check.repeatBack;
     const said = isStopCommand(h.text) ? "stop" : classifyAnswer(h.text);
+    const voice = judgedVoice({ said, voice: h.voice, score: h.score, seconds: h.seconds });
     const answering = conv.awaiting === "approval" && h.followUp;
     const g = voiceGate({
       said,
       answering,
       // a yes/no to the repeat-back is an answer, not a new request
-      newRequest: conv.awaiting === "none" || !h.followUp || said === "other",
-      voice: h.voice,
+      newRequest: conv.awaiting === "none" || conv.awaiting === "again" || !h.followUp || said === "other",
+      voice,
       score: h.score,
       requestVoice,
       hasPrint: check.hasPrint,
       strictness: check.strictness,
       category: conv.awaiting === "approval" ? cardInfo.get(conv.messageId)?.confirm : undefined,
+      woken: !h.followUp,
+      again: h.followUp && conv.awaiting === "again",
     });
-    trace("voice check", { voice: h.voice, score: h.score, said, answering, requestVoice, gate: g.kind });
+    trace("voice check", { voice, score: h.score, said, answering, requestVoice, gate: g.kind });
     requestVoice = g.requestVoice;
-    answerNote = answerNoteFor(conv.awaiting === "approval", h.voice, h.score, check.hasPrint);
+    answerNote = answerNoteFor(conv.awaiting === "approval", voice, h.score, check.hasPrint);
     if (g.note !== undefined && g.kind === "pass") requestNote = g.note;
+    if (g.kind === "sayAgain") return feed({ kind: "sayAgain", confirmed: h.wakeConfirmed });
     if (g.kind === "notOwner") return feed({ kind: "notOwner", line: "" }); // a card: asked once more, then left on screen
     if (g.kind === "needsTap") {
       asking = null;
@@ -383,40 +625,91 @@ export function answerVoice(): () => void {
       void window.desktop?.audit?.voice({ threadId, summary: "Voice request: " + h.text + " " + g.note, outcome: "denied" }).catch(() => undefined);
       return feed({ kind: "notOwner", line: refusalLine(s.prefs.displayName) });
     }
-    feed({ kind: "heard", text: h.text, followUp: h.followUp });
+    feed({ kind: "heard", text: h.text, followUp: h.followUp, mode, wakeConfirmed: h.wakeConfirmed });
   }
 
+  const offWake = api.onWake(() => {
+    clearTimeout(flashTimer);
+    pill.flash = null;
+    pill.collecting = !current; // a wake just as a reply starts: the engine drops it
+    pill.replyWindow = false;
+    pillBusy();
+    showPill(true);
+  });
+  // muted, locked or restarting: nothing is being heard any more, and no heard or missed will come
+  const offStatus = api.onStatus((s) => {
+    if (s.phase === "listening") return;
+    const waiting = pill.replyWindow;
+    if (pill.collecting || waiting) pillHeard();
+    if (waiting) feed({ kind: "missed", followUp: true });
+    // always answered: the host takes the pill (and Esc twice) away when the engine stops, unless this page
+    // says there is still work behind it
+    showPill(true);
+  });
   const offHeard = api.onHeard((h) => {
+    pillHeard();
+    pill.heard = h.text;
+    pill.deciding = true;
+    showPill(true);
+    heardAt = { at: Date.now(), endedMs: h.endedMs };
     if (!chiefOf(getState())) {
+      pill.deciding = false;
       void say(SAY.noChief);
       return;
     }
     // read fresh each time: the card changes the strictness and the voiceprint without telling this bridge
+    const before = stops;
     void voiceApi
       .get()
       .then(
-        (s) => ({ hasPrint: s.status.voiceprint === true, strictness: s.settings.strictness ?? "normal" }),
-        () => ({ hasPrint: false, strictness: "normal" as Strictness }),
+        (s) => ({ hasPrint: s.status.voiceprint === true, strictness: s.settings.strictness ?? "normal", repeatBack: s.settings.repeatBack ?? "strict" }),
+        () => ({ hasPrint: false, strictness: "normal" as Strictness, repeatBack: "strict" as RepeatBack }),
       )
-      .then((check) => heard(h, check));
+      .then((check) => {
+        if (stops === before) heard(h, check);
+      })
+      .finally(() => {
+        pill.deciding = false;
+        showPillSoon();
+      });
   });
   const offMissed = api.onMissed((m) => {
+    pillHeard();
+    if (!m.followUp) flash("missed"); // a reply window that passes unused is not a miss
     if (missAudited(m.followUp)) {
       // counted by scripts/voice-report.mjs as a possible false wake
       const s = getState();
       const chief = chiefOf(s);
       const threadId = (chief && voiceThreadOf(s, chief.id)?.id) ?? "voice";
-      void window.desktop?.audit?.voice({ threadId, summary: "Voice wake: nothing heard", outcome: "ok" }).catch(() => undefined);
+      void window.desktop?.audit?.voice({ threadId, summary: missLine(m.heard), outcome: "ok" }).catch(() => undefined);
     }
     feed({ kind: "missed", followUp: m.followUp });
+    showPill(true);
+  });
+  const offStop = api.onStop(() => {
+    pillHeard();
+    pill.deciding = false;
+    conv = INITIAL;
+    convAt = Date.now();
+    stopAll("esc twice or the pill");
   });
   const offStore = subscribe(() => {
     watchReplies();
     watchApprovals();
+    showPillSoon();
   });
+  // after a page reload: what is still running, or nothing
+  showPill(true);
 
   return () => {
     stopped = true;
+    clearTimeout(flashTimer);
+    clearTimeout(pillTimer);
+    clearTimeout(soon);
+    voiceApi.pill(null);
+    offWake();
+    offStatus();
+    offStop();
     window.removeEventListener("keydown", onKey);
     offHeard();
     offMissed();

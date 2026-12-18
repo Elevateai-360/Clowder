@@ -39,3 +39,10 @@ assert.doesNotMatch(report, /busy/i);
 assert.match(report, /one or two sentences/);
 
 console.log("agentsVoice checks passed");
+
+// Relaxed: the turn's mode picks the wording, and a result that arrives later keeps it
+const relaxed = { ...said(), voiceTurn: { stage: "act", mode: "relaxed" } } as Msg;
+assert.match(buildSystemPrompt(state, bot, { ...base, voice: true, messages: [relaxed] }, true), /Start at once/);
+assert.doesNotMatch(buildSystemPrompt(state, bot, { ...base, voice: true, messages: [relaxed, relay] }, true), /always confirm/);
+assert.match(buildSystemPrompt(state, bot, { ...base, voice: true, messages: [said(), relay] }, true), /always confirm/); // older turns have none: Strict
+console.log("agentsVoice mode checks passed");

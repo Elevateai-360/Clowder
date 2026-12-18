@@ -3,6 +3,7 @@
 //
 //   node scripts/voice-report.mjs [--file <audit.jsonl>] [--since <YYYY-MM-DD>]
 //
+// Then how long each stage took, from voice-timing.jsonl in the same folder.
 // Reads text only (the audit log never holds audio). Default file: %APPDATA%/Clowder/audit.jsonl
 // (macOS: ~/Library/Application Support/Clowder/audit.jsonl).
 import fs from "node:fs";
@@ -72,6 +73,36 @@ export function summarise(lines, since) {
     .join("\n\n");
 }
 
+const STAGES = [
+  ["pillMs", "wake to pill"],
+  ["textMs", "text ready"],
+  ["firstTextMs", "model's first text"],
+  ["firstWordMs", "first spoken word"],
+  ["firstToolMs", "first tool"],
+  ["doneMs", "done"],
+];
+
+/** How long each stage took, from the end of speech (voice-timing.jsonl lines): count, median, slowest 10%. */
+export function summariseTimings(lines, since) {
+  const entries = [];
+  for (const line of lines) {
+    try {
+      const t = JSON.parse(line);
+      if (t && typeof t.at === "number" && (since === undefined || t.at >= since)) entries.push(t);
+    } catch {
+      continue;
+    }
+  }
+  if (!entries.length) return "No timings yet.";
+  const secs = (n) => (n / 1000).toFixed(1) + " s";
+  const rows = [];
+  for (const [key, label] of STAGES) {
+    const xs = entries.map((e) => e[key]).filter((n) => typeof n === "number").sort((a, b) => a - b);
+    if (xs.length) rows.push(`  ${label.padEnd(20)}${String(xs.length).padStart(4)}${secs(median(xs)).padStart(9)}${secs(xs[Math.ceil(xs.length * 0.9) - 1]).padStart(9)}`);
+  }
+  return ["Time from the end of speech    n   median  slowest 10%", ...rows].join("\n");
+}
+
 function defaultFile() {
   const base = process.platform === "darwin" ? path.join(os.homedir(), "Library", "Application Support") : (process.env.APPDATA ?? path.join(os.homedir(), "AppData", "Roaming"));
   return path.join(base, "Clowder", "audit.jsonl");
@@ -98,4 +129,11 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     process.exit(1);
   }
   console.log(summarise(text.split("\n").filter(Boolean), since));
+  let times = "";
+  try {
+    times = fs.readFileSync(path.join(path.dirname(file), "voice-timing.jsonl"), "utf8");
+  } catch {
+    // none recorded yet
+  }
+  console.log("\n" + summariseTimings(times.split("\n").filter(Boolean), since));
 }

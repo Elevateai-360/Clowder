@@ -41,13 +41,14 @@ assert.equal(spokenText("On it.\n@ask(Mira): draft the email\nI'll tell you."), 
 assert.equal(spokenText("  @tell(Mira): fyi\nDone.  "), "Done.");
 
 // prompt section
-assert.match(voicePromptSection("restate", []), /restate/i);
-assert.match(voicePromptSection("restate", []), /Shall I/);
-assert.match(voicePromptSection("restate", []), /## Voice conversation/);
-assert.doesNotMatch(voicePromptSection("act", []), /busy/i);
-assert.match(voicePromptSection("act", ["Weekly report"]), /Weekly report/);
-assert.match(voicePromptSection("act", ["Weekly report"]), /@ask\(/);
-assert.match(voicePromptSection("act", []), /one or two sentences/);
+assert.match(voicePromptSection("restate", [], "strict"), /restate/i);
+assert.match(voicePromptSection("restate", [], "strict"), /Shall I/);
+assert.match(voicePromptSection("restate", [], "strict"), /not how: no keys/, "18 Dec: \"shall I press k?\" and the yes held the agent to the key");
+assert.match(voicePromptSection("restate", [], "strict"), /## Voice conversation/);
+assert.doesNotMatch(voicePromptSection("act", [], "strict"), /busy/i);
+assert.match(voicePromptSection("act", ["Weekly report"], "strict"), /Weekly report/);
+assert.match(voicePromptSection("act", ["Weekly report"], "strict"), /@ask\(/);
+assert.match(voicePromptSection("act", [], "strict"), /one or two sentences/);
 
 // copy
 assert.equal(SAY.missed, "Sorry, I didn't catch that.");
@@ -56,27 +57,27 @@ assert.equal(SAY.failed, "Sorry, something went wrong. The details are in the vo
 assert.equal(SAY.noChief, "I can't find your Chief of Staff. Pick one in Settings, You & your agents.");
 
 // transition table
-let r = nextStep(INITIAL, { kind: "heard", text: "draft an email", followUp: false });
+let r = nextStep(INITIAL, { kind: "heard", text: "draft an email", followUp: false, mode: "strict", wakeConfirmed: true });
 assert.deepEqual(r, { state: { awaiting: "confirm" }, actions: [{ kind: "send", text: "draft an email", stage: "restate" }] });
-r = nextStep({ awaiting: "confirm" }, { kind: "heard", text: "yes", followUp: true });
+r = nextStep({ awaiting: "confirm" }, { kind: "heard", text: "yes", followUp: true, mode: "strict", wakeConfirmed: true });
 assert.deepEqual(r, { state: { awaiting: "none" }, actions: [{ kind: "send", text: "yes", stage: "act" }] });
-r = nextStep({ awaiting: "confirm" }, { kind: "heard", text: "no", followUp: true });
+r = nextStep({ awaiting: "confirm" }, { kind: "heard", text: "no", followUp: true, mode: "strict", wakeConfirmed: true });
 assert.deepEqual(r, { state: { awaiting: "none" }, actions: [{ kind: "say", text: "Okay, I won't." }] });
-r = nextStep({ awaiting: "confirm" }, { kind: "heard", text: "make it to Priya instead", followUp: true });
+r = nextStep({ awaiting: "confirm" }, { kind: "heard", text: "make it to Priya instead", followUp: true, mode: "strict", wakeConfirmed: true });
 assert.deepEqual(r, { state: { awaiting: "confirm" }, actions: [{ kind: "send", text: "make it to Priya instead", stage: "restate" }] });
-r = nextStep({ awaiting: "confirm" }, { kind: "heard", text: "yes", followUp: false }); // late yes = new request
+r = nextStep({ awaiting: "confirm" }, { kind: "heard", text: "yes", followUp: false, mode: "strict", wakeConfirmed: true }); // late yes = new request
 assert.deepEqual(r, { state: { awaiting: "confirm" }, actions: [{ kind: "send", text: "yes", stage: "restate" }] });
-r = nextStep({ awaiting: "followup" }, { kind: "heard", text: "read it", followUp: true });
+r = nextStep({ awaiting: "followup" }, { kind: "heard", text: "read it", followUp: true, mode: "strict", wakeConfirmed: true });
 assert.deepEqual(r, { state: { awaiting: "none" }, actions: [{ kind: "send", text: "read it", stage: "act" }] });
-r = nextStep({ awaiting: "none" }, { kind: "heard", text: "read it", followUp: true });
+r = nextStep({ awaiting: "none" }, { kind: "heard", text: "read it", followUp: true, mode: "strict", wakeConfirmed: true });
 assert.deepEqual(r, { state: { awaiting: "confirm" }, actions: [{ kind: "send", text: "read it", stage: "restate" }] });
 r = nextStep({ awaiting: "confirm" }, { kind: "missed", followUp: true });
 assert.deepEqual(r, { state: { awaiting: "none" }, actions: [] });
 r = nextStep({ awaiting: "confirm" }, { kind: "missed", followUp: false });
 assert.deepEqual(r, { state: { awaiting: "confirm" }, actions: [{ kind: "say", text: "Sorry, I didn't catch that." }] });
-r = nextStep({ awaiting: "followup" }, { kind: "heard", text: "Stop", followUp: true });
+r = nextStep({ awaiting: "followup" }, { kind: "heard", text: "Stop", followUp: true, mode: "strict", wakeConfirmed: true });
 assert.deepEqual(r, { state: { awaiting: "none" }, actions: [{ kind: "stop" }] });
-r = nextStep({ awaiting: "none" }, { kind: "heard", text: "stop", followUp: false });
+r = nextStep({ awaiting: "none" }, { kind: "heard", text: "stop", followUp: false, mode: "strict", wakeConfirmed: true });
 assert.deepEqual(r, { state: { awaiting: "none" }, actions: [{ kind: "stop" }] });
 r = nextStep({ awaiting: "none" }, { kind: "reply", stage: "act" });
 assert.deepEqual(r, { state: { awaiting: "followup" }, actions: [{ kind: "followUp" }] });
@@ -86,8 +87,8 @@ r = nextStep({ awaiting: "followup" }, { kind: "interrupted" });
 assert.deepEqual(r, { state: { awaiting: "none" }, actions: [] });
 
 // review fixes: report stage, the plain-completion repeat-back, which replies are read, when a window opens
-assert.match(voicePromptSection("report", []), /one or two sentences/);
-assert.doesNotMatch(voicePromptSection("report", []), /Shall I|busy/i);
+assert.match(voicePromptSection("report", [], "strict"), /one or two sentences/);
+assert.doesNotMatch(voicePromptSection("report", [], "strict"), /Shall I|busy/i);
 assert.equal(fallbackRestatement("open Notepad"), 'You said: "open Notepad". Shall I go ahead?');
 const rp = restatePrompt([{ author: "user", text: "hi" }, { author: "bot", text: "hello" }], "draft it");
 assert.match(rp, /User: hi/);
@@ -110,24 +111,24 @@ assert.deepEqual(r, { state: { awaiting: "followup" }, actions: [{ kind: "follow
 // Plan 3: spoken approvals
 let a = nextStep({ awaiting: "none" }, { kind: "approvalAsked", messageId: "ap1" });
 assert.deepEqual(a, { state: { awaiting: "approval", messageId: "ap1", asked: 1 }, actions: [{ kind: "followUp" }] });
-a = nextStep({ awaiting: "approval", messageId: "ap1", asked: 1 }, { kind: "heard", text: "Yes, send it", followUp: true });
+a = nextStep({ awaiting: "approval", messageId: "ap1", asked: 1 }, { kind: "heard", text: "Yes, send it", followUp: true, mode: "strict", wakeConfirmed: true });
 assert.deepEqual(a, {
   state: { awaiting: "none" },
   actions: [{ kind: "approve", messageId: "ap1", ok: true }, { kind: "say", text: "Okay, going ahead." }],
 });
-a = nextStep({ awaiting: "approval", messageId: "ap1", asked: 1 }, { kind: "heard", text: "no", followUp: true });
+a = nextStep({ awaiting: "approval", messageId: "ap1", asked: 1 }, { kind: "heard", text: "no", followUp: true, mode: "strict", wakeConfirmed: true });
 assert.deepEqual(a.actions, [{ kind: "approve", messageId: "ap1", ok: false }, { kind: "say", text: "Okay, I won't." }]);
-a = nextStep({ awaiting: "approval", messageId: "ap1", asked: 1 }, { kind: "heard", text: "what?", followUp: true });
+a = nextStep({ awaiting: "approval", messageId: "ap1", asked: 1 }, { kind: "heard", text: "what?", followUp: true, mode: "strict", wakeConfirmed: true });
 assert.deepEqual(a, { state: { awaiting: "approval", messageId: "ap1", asked: 1 }, actions: [{ kind: "askAgain", messageId: "ap1" }] });
 a = nextStep({ awaiting: "approval", messageId: "ap1", asked: 1 }, { kind: "approvalAsked", messageId: "ap1" }); // asked again
 assert.deepEqual(a.state, { awaiting: "approval", messageId: "ap1", asked: 2 });
-a = nextStep({ awaiting: "approval", messageId: "ap1", asked: 2 }, { kind: "heard", text: "what?", followUp: true });
+a = nextStep({ awaiting: "approval", messageId: "ap1", asked: 2 }, { kind: "heard", text: "what?", followUp: true, mode: "strict", wakeConfirmed: true });
 assert.deepEqual(a, { state: { awaiting: "none" }, actions: [{ kind: "say", text: "I'll leave it on the screen for you." }] });
 a = nextStep({ awaiting: "approval", messageId: "ap1", asked: 1 }, { kind: "missed", followUp: true });
 assert.deepEqual(a, { state: { awaiting: "none" }, actions: [{ kind: "say", text: "I'll leave it on the screen for you." }] });
-a = nextStep({ awaiting: "approval", messageId: "ap1", asked: 1 }, { kind: "heard", text: "yes", followUp: false }); // late "Hey Chief, yes"
+a = nextStep({ awaiting: "approval", messageId: "ap1", asked: 1 }, { kind: "heard", text: "yes", followUp: false, mode: "strict", wakeConfirmed: true }); // late "Hey Chief, yes"
 assert.deepEqual(a.actions, [{ kind: "send", text: "yes", stage: "restate" }]);
-a = nextStep({ awaiting: "approval", messageId: "ap1", asked: 1 }, { kind: "heard", text: "stop", followUp: true });
+a = nextStep({ awaiting: "approval", messageId: "ap1", asked: 1 }, { kind: "heard", text: "stop", followUp: true, mode: "strict", wakeConfirmed: true });
 assert.deepEqual(a, { state: { awaiting: "none" }, actions: [{ kind: "approve", messageId: "ap1", ok: false }, { kind: "stop" }] }); // stop = deny, then stop
 a = nextStep({ awaiting: "approval", messageId: "ap1", asked: 1 }, { kind: "approvalClosed", messageId: "ap1" });
 assert.deepEqual(a, { state: { awaiting: "none" }, actions: [] });
@@ -148,6 +149,13 @@ assert.equal(classifyAnswer("And no."), "no");
 assert.equal(classifyAnswer("Um, yes please"), "yes");
 assert.equal(classifyAnswer("So yeah go ahead"), "yes");
 assert.equal(classifyAnswer("And then email Sam"), "other");
+// in-app test 2026-12-17: "Mm yes." was taken as a new request
+assert.equal(classifyAnswer("Mm yes."), "yes");
+assert.equal(classifyAnswer("Mmm, yeah"), "yes");
+assert.equal(classifyAnswer("Mm-hmm, yes"), "yes");
+assert.equal(classifyAnswer("Mm, no."), "no");
+assert.equal(classifyAnswer("Mm"), "other", "a hum on its own approves nothing");
+assert.equal(classifyAnswer("Mm-hmm."), "other");
 console.log("voiceConversation filler checks passed");
 
 // a card answered by click: the reply of the run that asked it (still being written) isn't read aloud
@@ -182,3 +190,43 @@ console.log("voiceConversation filler checks passed");
   });
   console.log("voiceConversation voice-check checks passed");
 }
+
+/* ---- Relaxed and Strict (2026-12-17 voice feel) ---- */
+
+const heard = (text: string, o = {}) => ({ kind: "heard" as const, text, followUp: false, mode: "relaxed" as const, wakeConfirmed: true, ...o });
+assert.deepEqual(nextStep(INITIAL, heard("open my calendar")), {
+  state: { awaiting: "none" },
+  actions: [{ kind: "send", text: "open my calendar", stage: "act", fresh: true }],
+});
+assert.deepEqual(nextStep(INITIAL, heard("open my calendar", { mode: "strict" })).actions, [{ kind: "send", text: "open my calendar", stage: "restate" }]);
+assert.deepEqual(nextStep({ awaiting: "followup" }, heard("and Friday?", { followUp: true })).actions, [{ kind: "send", text: "and Friday?", stage: "act", fresh: true }]);
+assert.deepEqual(nextStep(INITIAL, heard("stop")).actions, [{ kind: "stop" }]);
+// cut off mid-sentence in the reply window: half a request isn't started
+assert.deepEqual(nextStep({ awaiting: "followup" }, heard("send Sam the", { followUp: true, wakeConfirmed: false })).state, { awaiting: "confirm", doubt: true });
+
+// a doubtful wake is repeated back, and only a clear yes starts it
+const d = nextStep(INITIAL, heard("the news at ten", { wakeConfirmed: false }));
+assert.deepEqual(d, { state: { awaiting: "confirm", doubt: true }, actions: [{ kind: "send", text: "the news at ten", stage: "restate" }] });
+assert.deepEqual(nextStep(d.state, heard("and now the weather", { followUp: true })), { state: { awaiting: "none" }, actions: [] });
+assert.deepEqual(nextStep(d.state, heard("yes", { followUp: true })).actions, [{ kind: "send", text: "yes", stage: "act" }]);
+assert.deepEqual(nextStep(d.state, { kind: "reply", stage: "restate" }).state, { awaiting: "confirm", doubt: true }); // the spoken repeat-back keeps it
+assert.deepEqual(nextStep({ awaiting: "confirm" }, { kind: "reply", stage: "restate" }).state, { awaiting: "confirm" });
+assert.deepEqual(nextStep(d.state, { kind: "missed", followUp: true }), { state: { awaiting: "none" }, actions: [] });
+
+// "Only me", too short to judge: asked once more
+const again = nextStep(INITIAL, { kind: "sayAgain", confirmed: true });
+assert.deepEqual(again, { state: { awaiting: "again", confirmed: true }, actions: [{ kind: "say", text: SAY.again }, { kind: "followUp" }] });
+assert.equal(SAY.again, "Say that again in a full sentence?");
+assert.deepEqual(nextStep(again.state, heard("what time is it in Tokyo", { followUp: true })).actions, [{ kind: "send", text: "what time is it in Tokyo", stage: "act", fresh: true }]);
+assert.deepEqual(nextStep(again.state, heard("what time is it in Tokyo", { followUp: true, mode: "strict" })).actions, [{ kind: "send", text: "what time is it in Tokyo", stage: "restate" }]);
+assert.deepEqual(nextStep({ awaiting: "again", confirmed: false }, heard("what time is it", { followUp: true })).state, { awaiting: "confirm", doubt: true });
+assert.deepEqual(nextStep(again.state, { kind: "missed", followUp: true }), { state: { awaiting: "none" }, actions: [] });
+
+// prompts
+assert.match(voicePromptSection("act", [], "strict"), /always confirm before sending/);
+assert.match(voicePromptSection("act", [], "strict"), /The user said yes/);
+assert.doesNotMatch(voicePromptSection("act", [], "relaxed"), /always confirm|The user said yes/);
+assert.match(voicePromptSection("act", [], "relaxed"), /Start at once.*Don't ask permission in words/);
+assert.match(voicePromptSection("act", ["Weekly report"], "relaxed"), /busy with: Weekly report/);
+assert.doesNotMatch(voicePromptSection("report", [], "relaxed"), /always confirm/);
+console.log("voiceConversation modes checks passed");

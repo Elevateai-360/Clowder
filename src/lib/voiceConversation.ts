@@ -2,25 +2,32 @@
 // Pure, so it can be checked without the store; src/state/voiceBridge.ts carries out the actions.
 import { CONFIRM_VERB, type ConfirmCategory } from "./voiceRisk";
 import { NEEDS_TAP } from "./voiceCheck";
+import type { RepeatBack } from "./voiceListen";
 
 export type Answer = "yes" | "no" | "other";
 /** restate: the repeat-back (a plain completion, never an agent run); act: do it; report: pass on a result that arrived */
 export type VoiceStage = "restate" | "act" | "report";
 export type ConvState =
-  | { awaiting: "none" | "confirm" | "followup" }
+  | { awaiting: "none" | "followup" }
+  /** repeated back. doubt: it may not have been meant for the Chief at all, so only a clear "yes" goes on */
+  | { awaiting: "confirm"; doubt?: true }
+  /** asked to say it again in full ("Only me"); confirmed: the wake phrase was heard the first time */
+  | { awaiting: "again"; confirmed: boolean }
   /** an approval card was read out; asked = how many times */
   | { awaiting: "approval"; messageId: string; asked: 1 | 2 };
 export type ConvEvent =
-  | { kind: "heard"; text: string; followUp: boolean }
+  | { kind: "heard"; text: string; followUp: boolean; mode: RepeatBack; wakeConfirmed: boolean }
+  | { kind: "sayAgain"; confirmed: boolean } // the voice check: "Only me", and too short to judge
   | { kind: "missed"; followUp: boolean }
   | { kind: "reply"; stage: VoiceStage } // a voice-thread reply finished and was spoken to the end
   | { kind: "interrupted" } // Esc during speech
   | { kind: "approvalAsked"; messageId: string } // an approval question was spoken to the end
   | { kind: "approvalClosed"; messageId: string } // answered by click or phone, or the run stopped
   | { kind: "notOwner"; line: string } // the voice check: not the owner's voice (line = the spoken refusal)
-  | { kind: "needsTap" }; // the voice check: Strict, and this approval must be tapped
+  | { kind: "needsTap" }; // the voice check: "Only me", and this approval must be tapped
 export type ConvAction =
-  | { kind: "send"; text: string; stage: VoiceStage }
+  /** fresh: a request starting without a repeat-back, so this is where it goes in the audit log */
+  | { kind: "send"; text: string; stage: VoiceStage; fresh?: true }
   | { kind: "say"; text: string } // a fixed line, no follow-up window after it
   | { kind: "stop" } // stop speech and any voice-thread run
   | { kind: "followUp" } // open the 8 s window
@@ -36,6 +43,7 @@ export const SAY = {
   noChief: "I can't find your Chief of Staff. Pick one in Settings, You & your agents.",
   goingAhead: "Okay, going ahead.",
   onScreen: "I'll leave it on the screen for you.",
+  again: "Say that again in a full sentence?",
 } as const;
 
 const YES = ["yes", "yeah", "yep", "sure", "ok", "okay", "go ahead", "do it", "please do"];
@@ -52,7 +60,7 @@ function words(text: string): string[] {
 }
 
 /** Words the recogniser often puts before an answer ("And no.", "Um, yes"). */
-const LEAD_FILLERS = new Set(["and", "um", "uh", "er", "ah", "oh", "so", "well", "hmm"]);
+const LEAD_FILLERS = new Set(["and", "um", "uh", "er", "ah", "oh", "so", "well", "hm", "hmm", "mm", "mmm", "mhm"]);
 
 export function classifyAnswer(text: string): Answer {
   const all = words(text);
@@ -82,20 +90,26 @@ export function spokenText(reply: string): string {
     .trim();
 }
 
-export function voicePromptSection(stage: VoiceStage, busyWith: string[]): string {
+export function voicePromptSection(stage: VoiceStage, busyWith: string[], mode: RepeatBack): string {
   const lines = [
     "## Voice conversation",
-    "The user is talking to you out loud and your replies are spoken aloud. Keep each reply to one or two sentences, never read out long lists unless asked, and always confirm before sending, deleting, paying, posting or sharing anything.",
+    mode === "relaxed"
+      ? "The user is talking to you out loud and your replies are spoken aloud. Keep each reply to one or two sentences and never read out long lists unless asked."
+      : "The user is talking to you out loud and your replies are spoken aloud. Keep each reply to one or two sentences, never read out long lists unless asked, and always confirm before sending, deleting, paying, posting or sharing anything.",
   ];
   if (stage === "restate") {
     lines.push(
-      "This turn, only restate what the user wants in one plain sentence and end with a question such as 'Shall I …?'. Don't use tools or hand off yet. If the words look misheard, restate your best guess.",
+      "This turn, only restate what the user wants in one plain sentence and end with a question such as 'Shall I …?'. Say what will happen, not how: no keys, tools or steps. Don't use tools or hand off yet. If the words look misheard, restate your best guess.",
     );
   } else if (stage === "report") {
     lines.push("A result or a teammate's reply just arrived. Tell the user the outcome in one or two sentences.");
   } else if (busyWith.length) {
     lines.push(
       `You're busy with: ${busyWith.join(", ")}. Don't do this yourself. Say so in one sentence, then on its own line hand it off with @ask(Name): to the free teammate whose role fits best. If no teammate fits, say you'll do it when you're free.`,
+    );
+  } else if (mode === "relaxed") {
+    lines.push(
+      "Start at once, then reply in one or two sentences. Don't ask permission in words: the app itself asks the user before anything is sent, deleted, paid for, posted or shared. Ask one short question only when something essential is missing, such as which Sam.",
     );
   } else {
     lines.push("The user said yes or asked a follow-up. Do it now, then reply in one or two sentences.");
@@ -163,7 +177,18 @@ export function opensFollowUp(messages: { id: string }[], queued: number, replyI
   return queued === 0 && messages.at(-1)?.id === replyId;
 }
 
-export function nextStep(state: ConvState, ev: ConvEvent): { state: ConvState; actions: ConvAction[] } {
+type Step = { state: ConvState; actions: ConvAction[] };
+
+/** A request: Relaxed starts it, unless it may not have been meant for the Chief; Strict repeats it back. */
+function begin(ev: Extract<ConvEvent, { kind: "heard" }>, wakeConfirmed: boolean): Step {
+  if (ev.mode === "relaxed" && wakeConfirmed) return { state: { awaiting: "none" }, actions: [{ kind: "send", text: ev.text, stage: "act", fresh: true }] };
+  return {
+    state: { awaiting: "confirm", ...(ev.mode === "relaxed" ? { doubt: true as const } : {}) },
+    actions: [{ kind: "send", text: ev.text, stage: "restate" }],
+  };
+}
+
+export function nextStep(state: ConvState, ev: ConvEvent): Step {
   switch (ev.kind) {
     case "heard": {
       if (isStopCommand(ev.text)) {
@@ -171,8 +196,7 @@ export function nextStep(state: ConvState, ev: ConvEvent): { state: ConvState; a
         const deny: ConvAction[] = state.awaiting === "approval" ? [{ kind: "approve", messageId: state.messageId, ok: false }] : [];
         return { state: { awaiting: "none" }, actions: [...deny, { kind: "stop" }] };
       }
-      const restate = { state: { awaiting: "confirm" as const }, actions: [{ kind: "send" as const, text: ev.text, stage: "restate" as const }] };
-      if (!ev.followUp) return restate;
+      if (!ev.followUp) return begin(ev, ev.wakeConfirmed);
       if (state.awaiting === "approval") {
         const a = classifyAnswer(ev.text);
         if (a === "yes")
@@ -186,10 +210,13 @@ export function nextStep(state: ConvState, ev: ConvEvent): { state: ConvState; a
         const a = classifyAnswer(ev.text);
         if (a === "yes") return { state: { awaiting: "none" }, actions: [{ kind: "send", text: ev.text, stage: "act" }] };
         if (a === "no") return { state: { awaiting: "none" }, actions: [{ kind: "say", text: SAY.wont }] };
-        return restate;
+        // a TV carries on talking: what follows a doubtful wake isn't a request either
+        if (state.doubt) return { state: { awaiting: "none" }, actions: [] };
+        return begin(ev, ev.wakeConfirmed);
       }
-      if (state.awaiting === "followup") return { state: { awaiting: "none" }, actions: [{ kind: "send", text: ev.text, stage: "act" }] };
-      return restate;
+      if (state.awaiting === "again") return begin(ev, state.confirmed && ev.wakeConfirmed);
+      if (state.awaiting === "followup" && ev.mode === "strict") return { state: { awaiting: "none" }, actions: [{ kind: "send", text: ev.text, stage: "act" }] };
+      return begin(ev, ev.wakeConfirmed);
     }
     case "missed":
       if (!ev.followUp) return { state, actions: [{ kind: "say", text: SAY.missed }] };
@@ -202,7 +229,10 @@ export function nextStep(state: ConvState, ev: ConvEvent): { state: ConvState; a
     case "approvalClosed":
       return state.awaiting === "approval" && state.messageId === ev.messageId ? { state: { awaiting: "none" }, actions: [] } : { state, actions: [] };
     case "reply":
-      return { state: { awaiting: ev.stage === "restate" ? "confirm" : "followup" }, actions: [{ kind: "followUp" }] };
+      if (ev.stage !== "restate") return { state: { awaiting: "followup" }, actions: [{ kind: "followUp" }] };
+      return { state: { awaiting: "confirm", ...(state.awaiting === "confirm" && state.doubt ? { doubt: true as const } : {}) }, actions: [{ kind: "followUp" }] };
+    case "sayAgain":
+      return { state: { awaiting: "again", confirmed: ev.confirmed }, actions: [{ kind: "say", text: SAY.again }, { kind: "followUp" }] };
     case "interrupted":
       return { state: { awaiting: "none" }, actions: [] };
     case "notOwner":

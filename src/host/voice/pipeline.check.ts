@@ -1,8 +1,11 @@
 /** Run: esbuild this file to a temp .cjs (bundle, platform=node), then node it. Not part of the app bundle. */
 import assert from "node:assert/strict";
-import { FRAME, Pipeline, stripWake, type PipelineEvent } from "./pipeline";
+import { DEFAULT_TIMES, FRAME, Pipeline, hasWake, stripWake, type PipelineEvent, type PipelineTimes } from "./pipeline";
 
-function make(say?: (a: Float32Array) => string, speaker?: { embed(a: Float32Array): Float32Array }) {
+/** Most checks are about the full wait, whatever the text sounds like. */
+const FULL_WAIT: PipelineTimes = { ...DEFAULT_TIMES, earlyMs: null };
+
+function make(say?: (a: Float32Array) => string, speaker?: { embed(a: Float32Array): Float32Array }, times: PipelineTimes = FULL_WAIT) {
   let clock = 1_000_000;
   const segs: Float32Array[] = [];
   let speaking = false;
@@ -16,7 +19,7 @@ function make(say?: (a: Float32Array) => string, speaker?: { embed(a: Float32Arr
     reset: () => {},
   };
   const transcriber = { transcribe: say ?? ((a: Float32Array) => "Hey Chief, " + a.length / FRAME) };
-  const p = new Pipeline({ spotter, vad, transcriber, ...(speaker ? { speaker } : {}) }, () => clock);
+  const p = new Pipeline({ spotter, vad, transcriber, ...(speaker ? { speaker } : {}) }, () => clock, times);
   const events: PipelineEvent[] = [];
   const frame = (first = 0) => {
     const f = new Float32Array(FRAME);
@@ -36,15 +39,41 @@ function make(say?: (a: Float32Array) => string, speaker?: { embed(a: Float32Arr
   return { p, events, step, quiet, advance: (ms: number) => (clock += ms), frame, push: (f: Float32Array) => events.push(...p.push(f)) };
 }
 
+// a segment arrives 0.6 s after its speech ended, so 0.9 s more makes the 1.5 s
 // wake, one 3 s segment, 1.5 s quiet -> wake then heard
 {
   const t = make();
   t.step({ wake: true });
   t.step({ seg: 30 });
-  t.quiet(14);
+  t.quiet(8);
   assert.deepEqual(t.events, [{ kind: "wake" }]);
   t.quiet(1);
-  assert.deepEqual(t.events, [{ kind: "wake" }, { kind: "heard", text: "30", seconds: 3, followUp: false, voice: "unknown", score: null }]);
+  assert.deepEqual(t.events, [{ kind: "wake" }, { kind: "heard", text: "30", seconds: 3, followUp: false, voice: "unknown", score: null, endedMs: 1500, wakeConfirmed: true }]);
+}
+
+// cloud recognition on: heard carries the request audio, exactly what was transcribed
+{
+  let transcribed: Float32Array | null = null;
+  const t = make((a) => {
+    transcribed = a;
+    return "Hey Chief, open Notepad";
+  });
+  t.p.setSendAudio(true);
+  t.step({ wake: true });
+  t.step({ seg: 20 });
+  t.quiet(8);
+  t.step({ seg: 10 });
+  t.quiet(9);
+  const heard = t.events.find((e) => e.kind === "heard") as Extract<PipelineEvent, { kind: "heard" }>;
+  assert.ok(heard.audio, "audio attached");
+  assert.equal(heard.audio!.length, 30 * FRAME);
+  assert.deepEqual(heard.audio, transcribed, "the same audio the PC transcribed");
+  t.p.setSendAudio(false);
+  t.step({ wake: true });
+  t.step({ seg: 10 });
+  t.quiet(9);
+  const second = t.events.filter((e) => e.kind === "heard")[1] as Extract<PipelineEvent, { kind: "heard" }>;
+  assert.equal(second.audio, undefined, "off again: no audio");
 }
 
 // two segments 1 s apart -> one heard, both joined
@@ -52,11 +81,11 @@ function make(say?: (a: Float32Array) => string, speaker?: { embed(a: Float32Arr
   const t = make();
   t.step({ wake: true });
   t.step({ seg: 20 });
-  t.quiet(9);
+  t.quiet(8);
   t.step({ seg: 10 });
   assert.deepEqual(t.events, [{ kind: "wake" }]);
-  t.quiet(15);
-  assert.deepEqual(t.events, [{ kind: "wake" }, { kind: "heard", text: "30", seconds: 3, followUp: false, voice: "unknown", score: null }]);
+  t.quiet(9);
+  assert.deepEqual(t.events, [{ kind: "wake" }, { kind: "heard", text: "30", seconds: 3, followUp: false, voice: "unknown", score: null, endedMs: 1500, wakeConfirmed: true }]);
 }
 
 // 1.4 s of quiet is not enough
@@ -64,7 +93,7 @@ function make(say?: (a: Float32Array) => string, speaker?: { embed(a: Float32Arr
   const t = make();
   t.step({ wake: true });
   t.step({ seg: 10 });
-  t.quiet(14);
+  t.quiet(8);
   assert.equal(t.events.filter((e) => e.kind === "heard").length, 0);
   t.quiet(1);
   assert.equal(t.events.filter((e) => e.kind === "heard").length, 1);
@@ -99,11 +128,10 @@ function make(say?: (a: Float32Array) => string, speaker?: { embed(a: Float32Arr
   t.step({ wake: true });
   assert.deepEqual(t.events, []);
   t.p.setSpeaking(false);
-  t.advance(200);
-  t.push(t.frame(9));
+  t.quiet(2);
+  t.step({ wake: true });
   assert.deepEqual(t.events, []);
-  t.advance(101);
-  t.push(t.frame(9));
+  t.step({ wake: true });
   assert.deepEqual(t.events, [{ kind: "wake" }]);
 }
 
@@ -112,8 +140,8 @@ function make(say?: (a: Float32Array) => string, speaker?: { embed(a: Float32Arr
   const t = make();
   t.p.openFollowUp();
   t.step({ seg: 20 });
-  t.quiet(15);
-  assert.deepEqual(t.events, [{ kind: "heard", text: "20", seconds: 2, followUp: true, voice: "unknown", score: null }]);
+  t.quiet(9);
+  assert.deepEqual(t.events, [{ kind: "heard", text: "20", seconds: 2, followUp: true, voice: "unknown", score: null, endedMs: 1500, wakeConfirmed: true }]);
 }
 
 // follow-up window: nothing after 8 s
@@ -132,8 +160,8 @@ function make(say?: (a: Float32Array) => string, speaker?: { embed(a: Float32Arr
   t.step({ seg: 50 });
   t.step({ wake: true });
   t.step({ seg: 20 });
-  t.quiet(15);
-  assert.deepEqual(t.events, [{ kind: "wake" }, { kind: "heard", text: "20", seconds: 2, followUp: false, voice: "unknown", score: null }]);
+  t.quiet(9);
+  assert.deepEqual(t.events, [{ kind: "wake" }, { kind: "heard", text: "20", seconds: 2, followUp: false, voice: "unknown", score: null, endedMs: 1500, wakeConfirmed: true }]);
 }
 
 // state resets: two requests in a row
@@ -141,15 +169,15 @@ function make(say?: (a: Float32Array) => string, speaker?: { embed(a: Float32Arr
   const t = make();
   t.step({ wake: true });
   t.step({ seg: 10 });
-  t.quiet(15);
+  t.quiet(9);
   t.step({ wake: true });
   t.step({ seg: 20 });
-  t.quiet(15);
+  t.quiet(9);
   assert.deepEqual(t.events, [
     { kind: "wake" },
-    { kind: "heard", text: "10", seconds: 1, followUp: false, voice: "unknown", score: null },
+    { kind: "heard", text: "10", seconds: 1, followUp: false, voice: "unknown", score: null, endedMs: 1500, wakeConfirmed: true },
     { kind: "wake" },
-    { kind: "heard", text: "20", seconds: 2, followUp: false, voice: "unknown", score: null },
+    { kind: "heard", text: "20", seconds: 2, followUp: false, voice: "unknown", score: null, endedMs: 1500, wakeConfirmed: true },
   ]);
 }
 
@@ -160,28 +188,28 @@ function make(say?: (a: Float32Array) => string, speaker?: { embed(a: Float32Arr
   t.quiet(80);
   t.step({ wake: true });
   t.step({ seg: 10 });
-  t.quiet(15);
+  t.quiet(9);
   assert.deepEqual(t.events, [
     { kind: "wake" },
     { kind: "nothing", followUp: false },
     { kind: "wake" },
-    { kind: "heard", text: "10", seconds: 1, followUp: false, voice: "unknown", score: null },
+    { kind: "heard", text: "10", seconds: 1, followUp: false, voice: "unknown", score: null, endedMs: 1500, wakeConfirmed: true },
   ]);
 }
 
-// "Hey Chief." alone transcribes to nothing after the wake words -> nothing, not an empty heard
+// "Hey Chief." alone transcribes to nothing after the wake words -> nothing (after 8 s), not an empty heard
 {
   const t = make(() => "Hey Chief.");
   t.step({ wake: true });
   t.step({ seg: 10 });
-  t.quiet(15);
-  assert.deepEqual(t.events, [{ kind: "wake" }, { kind: "nothing", followUp: false }]);
+  t.quiet(74);
+  assert.deepEqual(t.events, [{ kind: "wake" }, { kind: "nothing", followUp: false, heard: "Hey Chief." }]);
 }
 {
   const t = make(() => "Hey Chief.");
   t.p.openFollowUp();
   t.step({ seg: 10 });
-  t.quiet(15);
+  t.quiet(74);
   assert.deepEqual(t.events, [{ kind: "nothing", followUp: true }]);
 }
 
@@ -206,14 +234,14 @@ function make(say?: (a: Float32Array) => string, speaker?: { embed(a: Float32Arr
   t.p.setVoiceprint(Float32Array.from([1, 0]));
   t.step({ wake: true });
   t.step({ seg: 30 });
-  t.quiet(15);
+  t.quiet(9);
   const heard = t.events.find((e) => e.kind === "heard");
   assert.ok(heard && heard.kind === "heard" && heard.voice === "match" && Math.abs((heard.score ?? 0) - 1) < 1e-6);
   t.events.length = 0;
   t.p.setVoiceprint(null);
   t.step({ wake: true });
   t.step({ seg: 30 });
-  t.quiet(15);
+  t.quiet(9);
   const after = t.events.find((e) => e.kind === "heard");
   assert.ok(after && after.kind === "heard" && after.voice === "unknown" && after.score === null, "deleted: unknown at once");
 }
@@ -223,7 +251,7 @@ function make(say?: (a: Float32Array) => string, speaker?: { embed(a: Float32Arr
   t.p.setVoiceprint(Float32Array.from([1, 0]));
   t.step({ wake: true });
   t.step({ seg: 30 });
-  t.quiet(15);
+  t.quiet(9);
   const heard = t.events.find((e) => e.kind === "heard");
   assert.ok(heard && heard.kind === "heard" && heard.voice === "no-match");
 }
@@ -233,7 +261,7 @@ function make(say?: (a: Float32Array) => string, speaker?: { embed(a: Float32Arr
   t.p.setVoiceprint(Float32Array.from([1, 0]));
   t.step({ wake: true });
   t.step({ seg: 10 });
-  t.quiet(15);
+  t.quiet(9);
   const heard = t.events.find((e) => e.kind === "heard");
   assert.ok(heard && heard.kind === "heard" && heard.voice === "unknown");
 }
@@ -298,3 +326,210 @@ assert.equal(stripWake("hey um chef, uh, open the browser"), "open the browser")
 assert.equal(stripWake("They chiefly said hey"), "They chiefly said hey");
 
 console.log("pipeline checks passed");
+
+/* ---- the end of a request (2026-12-17 voice feel) ---- */
+
+const EARLY: PipelineTimes = { ...DEFAULT_TIMES, earlyMs: 700 };
+const heardIn = (events: PipelineEvent[]) => events.filter((e) => e.kind === "heard") as Extract<PipelineEvent, { kind: "heard" }>[];
+
+// a finished sentence ends after 0.7 s of quiet
+{
+  const t = make(() => "Hey Chief, what time is it?", undefined, EARLY);
+  t.step({ wake: true });
+  t.step({ seg: 20 });
+  assert.equal(heardIn(t.events).length, 0);
+  t.quiet(1);
+  assert.equal(heardIn(t.events)[0]?.text, "what time is it?");
+  assert.equal(heardIn(t.events)[0]?.endedMs, 700);
+}
+
+// an unfinished one waits for 1.5 s, and is transcribed only once
+{
+  let calls = 0;
+  const t = make(() => (calls++, "Hey Chief, email Sam and"), undefined, EARLY);
+  t.step({ wake: true });
+  t.step({ seg: 20 });
+  t.quiet(8);
+  assert.equal(heardIn(t.events).length, 0);
+  t.quiet(1);
+  assert.equal(heardIn(t.events)[0]?.text, "email Sam and");
+  assert.equal(calls, 1);
+}
+
+// the user carries on after a pause: the early text is dropped and everything is heard
+{
+  const t = make((a) => (a.length === 20 * FRAME ? "Hey Chief, email Sam and" : "Hey Chief, email Sam and tell him I'm late."), undefined, EARLY);
+  t.step({ wake: true });
+  t.step({ seg: 20 });
+  t.quiet(3);
+  t.step({ speaking: true });
+  t.quiet(20);
+  t.step({ speaking: false, seg: 10 });
+  t.quiet(1);
+  assert.deepEqual(heardIn(t.events).map((e) => e.text), ["email Sam and tell him I'm late."]);
+}
+
+// "Hey Chief." on its own isn't a finished request: keep waiting for the rest
+{
+  const t = make((a) => (a.length === 10 * FRAME ? "Hey Chief." : "Hey Chief. Open my calendar."), undefined, EARLY);
+  t.step({ wake: true });
+  t.step({ seg: 10 });
+  t.quiet(5);
+  assert.deepEqual(t.events, [{ kind: "wake" }]);
+  t.step({ seg: 15 });
+  t.quiet(1);
+  assert.equal(heardIn(t.events)[0]?.text, "Open my calendar.");
+}
+
+// a slow transcription doesn't use up the next window: durations are counted in audio, not on the clock
+{
+  const t = make(() => (t.advance(5000), "Hey Chief, hi"));
+  t.step({ wake: true });
+  t.step({ seg: 20 });
+  t.quiet(9);
+  assert.equal(heardIn(t.events)[0]?.endedMs, 6500); // the wait the user feels
+  t.p.openFollowUp();
+  t.advance(30_000);
+  t.quiet(79);
+  assert.equal(t.events.at(-1)?.kind, "heard");
+  t.quiet(1);
+  assert.deepEqual(t.events.at(-1), { kind: "nothing", followUp: true });
+}
+
+// was "Hey Chief" really said?
+assert.equal(hasWake("Hey Chief, hi"), true);
+assert.equal(hasWake("so hey, um, chef what's up"), true);
+assert.equal(hasWake("the news at ten"), false);
+assert.equal(hasWake("hey there chef"), false);
+{
+  const t = make(() => "The news at ten.");
+  t.step({ wake: true });
+  t.step({ seg: 20 });
+  t.quiet(9);
+  assert.equal(heardIn(t.events)[0]?.wakeConfirmed, false);
+  t.p.openFollowUp(); // a reply window needs no wake word
+  t.step({ seg: 20 });
+  t.quiet(9);
+  assert.equal(heardIn(t.events)[1]?.wakeConfirmed, true);
+}
+// cut off at 20 s: half a request, so not confirmed
+{
+  const t = make();
+  t.step({ wake: true, speaking: true });
+  for (let i = 0; i < 200; i++) t.step({ seg: 5 });
+  assert.equal(heardIn(t.events)[0]?.wakeConfirmed, false);
+}
+console.log("pipeline end-of-speech checks passed");
+
+/* ---- tuned on 20 real recordings, 2026-12-17: 700 ms cut off 4 of them, 900 ms 3, 1100 ms none ---- */
+assert.equal(DEFAULT_TIMES.earlyMs, 1100);
+assert.equal(hasWake("Hay Chief, message Sam"), true); // heard in one of them
+assert.equal(stripWake("Hay Chief, message Sam"), "message Sam");
+assert.equal(hasWake("Hey Chaif, can you tell me a joke?"), true); // heard on 18 Dec, and sent on as part of the request
+assert.equal(stripWake("Hey Chaif, can you tell me a joke?"), "can you tell me a joke?");
+assert.equal(hasWake("a chai for me"), false);
+assert.equal(hasWake("hey, chai for two"), false);
+assert.equal(hasWake("His stop."), false); // also heard, but "his" starts ordinary sentences
+{
+  const t = make(() => "Hey Chief, what time is it?", undefined, DEFAULT_TIMES);
+  t.step({ wake: true });
+  t.step({ seg: 20 });
+  t.quiet(4);
+  assert.equal(heardIn(t.events).length, 0);
+  t.quiet(1);
+  assert.equal(heardIn(t.events)[0]?.endedMs, 1100);
+}
+console.log("pipeline tuned-wait checks passed");
+
+/* ---- "Hey Chief" … a breath (or waiting for the chime) … the request ---- */
+for (const times of [DEFAULT_TIMES, FULL_WAIT]) {
+  const t = make((a) => (a.length === 7 * FRAME ? "Hey Chief." : "Hey Chief. Open my calendar."), undefined, times);
+  t.step({ wake: true });
+  t.step({ seg: 7 });
+  t.quiet(40); // over 4 s of silence
+  assert.deepEqual(t.events, [{ kind: "wake" }]);
+  t.step({ seg: 20 });
+  t.quiet(9);
+  assert.equal(heardIn(t.events)[0]?.text, "Open my calendar.");
+  assert.equal(heardIn(t.events)[0]?.wakeConfirmed, true);
+}
+// nothing follows: it gives up 8 s after the wake phrase, and transcribes it only once
+{
+  let calls = 0;
+  const t = make(() => (calls++, "Hey Chief."), undefined, DEFAULT_TIMES);
+  t.step({ wake: true });
+  t.step({ seg: 7 });
+  t.quiet(73);
+  assert.deepEqual(t.events, [{ kind: "wake" }]);
+  t.quiet(1);
+  assert.deepEqual(t.events, [{ kind: "wake" }, { kind: "nothing", followUp: false, heard: "Hey Chief." }]);
+  assert.equal(calls, 1);
+}
+// a cough in the reply window still ends it as before
+{
+  const t = make(() => "", undefined, DEFAULT_TIMES);
+  t.p.openFollowUp();
+  t.step({ seg: 5 });
+  t.quiet(9);
+  assert.deepEqual(t.events, [{ kind: "nothing", followUp: true }]);
+}
+// said twice, because the first try seemed lost
+assert.equal(stripWake("Hey Chief. Hey Chief, what time is it?"), "what time is it?");
+
+/* ---- from the live test on 17 Dec ---- */
+// "can you tell me" and a pause: wait 3 s for the rest, then send what there is
+for (const followUp of [false, true]) {
+  const say = (a: Float32Array) => (a.length === 10 * FRAME ? "Can you tell me?" : "Can you tell me which is better, chocolate or vanilla?");
+  const open = (t: ReturnType<typeof make>) => (followUp ? t.p.openFollowUp() : t.step({ wake: true }));
+  const heard = (t: ReturnType<typeof make>) => t.events.filter((e) => e.kind === "heard").map((e) => (e as { text: string }).text);
+  let t = make(say, undefined, DEFAULT_TIMES);
+  open(t);
+  t.step({ seg: 10 });
+  t.quiet(15); // 2.1 s since the words ended
+  assert.deepEqual(heard(t), []);
+  t.step({ seg: 12 });
+  t.quiet(10);
+  assert.deepEqual(heard(t), ["Can you tell me which is better, chocolate or vanilla?"]);
+  t = make(say, undefined, DEFAULT_TIMES);
+  open(t);
+  t.step({ seg: 10 });
+  t.quiet(23);
+  assert.deepEqual(heard(t), []);
+  t.quiet(1);
+  assert.deepEqual(heard(t), ["Can you tell me?"]);
+}
+
+// "Hi Chief" counts too, but only where a request starts
+assert.equal(stripWake("Hi Chief, what time is it?"), "what time is it?");
+assert.equal(stripWake("Hi, Chief."), "");
+assert.equal(hasWake("Hi Chief."), true);
+assert.equal(stripWake("Write hi chief in my notes."), "Write hi chief in my notes.");
+assert.equal(hasWake("Say hi, chief."), false);
+
+// calling it again in a reply window isn't a request to judge: keep listening for the request
+for (const call of ["Hi Chief.", "Hey Chief."]) {
+  const t = make((a) => (a.length === 7 * FRAME ? call : `${call} Open my calendar.`), undefined, DEFAULT_TIMES);
+  t.p.openFollowUp();
+  t.step({ seg: 7 });
+  t.quiet(25);
+  assert.equal(t.events.length, 0);
+  t.step({ seg: 12 });
+  t.quiet(10);
+  assert.deepEqual(t.events.map((e) => [e.kind, (e as { text?: string }).text]), [["heard", "Open my calendar."]]);
+}
+console.log("pipeline pause-after-wake checks passed");
+
+// stopped while listening to a request: dropped without a word, and the next wake works
+{
+  const t = make();
+  t.step({ wake: true });
+  t.step({ seg: 10 });
+  t.p.cancel();
+  t.quiet(100);
+  assert.deepEqual(t.events, [{ kind: "wake" }]);
+  t.step({ wake: true });
+  t.step({ seg: 20 });
+  t.quiet(9);
+  assert.equal(heardIn(t.events)[0]?.text, "20");
+}
+console.log("pipeline cancel checks passed");

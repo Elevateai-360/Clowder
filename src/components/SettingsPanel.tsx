@@ -43,6 +43,7 @@ import { CREDIT_PACKS, CREW_BASE_PRICE, CREW_EXTRA_PRICE, CREW_MONTHLY_CREDITS, 
 import { createCrew, deleteCrew, inviteCrewmate, leaveCrew, refreshCrewPlan, removeCrewmate, renameCrew, revokeCrewInvite, setCrewRules, useCrewPlan } from "../state/crew";
 import { beginPayment, isNoCredits, PaymentWaitingRow, useCredits } from "./PaymentWaiting";
 import { exportSnapshot, importSnapshot, resetAll, setUi, useApp } from "../state/store";
+import { groqReady } from "../lib/voiceListen";
 import type { Features, Theme } from "../types";
 import { BotApiSettings } from "./VoiceAndApi";
 import { TailscaleSettings } from "./TailscaleSettings";
@@ -235,7 +236,7 @@ function Section({ id }: { id: string }) {
     case "features":
       return <FeaturesSection />;
     case "voice":
-      return <VoiceSection />;
+      return <VoiceSettings />;
     case "account":
       return <Account />;
     case "billing":
@@ -1696,4 +1697,10 @@ function StorageSection() {
       )}
     </>
   );
+}
+
+/** Voice settings, with whether cloud recognition can be chosen (a Groq account connected and on). */
+function VoiceSettings() {
+  const cloudReady = useApp((s) => !!groqReady(s.connections));
+  return <VoiceSection cloudReady={cloudReady} />;
 }

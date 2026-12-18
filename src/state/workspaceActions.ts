@@ -15,6 +15,7 @@ import { getState, setState } from "./store";
 import { getCrewPlan } from "./crew";
 import { crewUserId } from "./crewAgents";
 import { canEditCrewAgent } from "../lib/crew";
+import { voiceFromOf } from "../lib/voiceWork";
 import { cancelTask, commentTask, createGoal, createTask, reassignTask, reopenTask, setBudget, setPaused, setTaskStatus, updateTask } from "./tasks";
 
 type Input = Record<string, unknown>;
@@ -81,9 +82,12 @@ function goalIdFor(title: string): string | undefined {
 
 /* ---------------------------------------------------------------- run */
 
-export async function runWorkspaceAction(action: string, input: Input, actorId: string): Promise<string> {
+export async function runWorkspaceAction(action: string, input: Input, actorId: string, threadId?: string): Promise<string> {
   const actor = getState().bots.find((b) => b.id === actorId);
   if (!actor?.chief) throw new Error("Only the Chief of Staff can change the workspace.");
+  // asked for by voice: the tasks it starts are that request's work
+  const from = threadId ? getState().threads[threadId] : undefined;
+  const voiceFrom = from && voiceFromOf(from, from.messages.findLast((m) => m.streaming));
 
   switch (action) {
     case "create_agent": {
@@ -173,7 +177,7 @@ export async function runWorkspaceAction(action: string, input: Input, actorId: 
       const blockedBy = (Array.isArray(input.blocked_by) ? input.blocked_by : []).map((k) => findTask(String(k)).id);
       const start = input.start !== false && owner !== "user";
       const task = createTask(
-        { title, description: str(input.done), ownerId: owner, reviewerId: reviewer, approver: input.you_approve === true, parentId: parent, blockedBy, goalId: goalIdFor(str(input.goal)) },
+        { title, description: str(input.done), ownerId: owner, reviewerId: reviewer, approver: input.you_approve === true, parentId: parent, blockedBy, goalId: goalIdFor(str(input.goal)), voiceFrom },
         { start, by: actor.id },
       );
       return `Created ${task.key} "${title}" for ${owner === "user" ? "you" : findBot(owner).name}${start ? " and started it" : ""}. It's on the Tasks page.`;
@@ -182,6 +186,7 @@ export async function runWorkspaceAction(action: string, input: Input, actorId: 
     case "update_task": {
       const t = findTask(str(input.task));
       const done: string[] = [];
+      if (voiceFrom) updateTask(t.id, { voiceFrom });
       if (has(input, "owner")) {
         const o = str(input.owner).toLowerCase();
         reassignTask(t.id, o === "user" || o === "you" ? "user" : findBot(str(input.owner)).id);
@@ -221,8 +226,8 @@ export async function runWorkspaceAction(action: string, input: Input, actorId: 
 export function answerWorkspaceActions(): () => void {
   const api = window.desktop?.workspace;
   if (!api) return () => undefined;
-  return api.onAction((id, action, input, actorId) => {
-    runWorkspaceAction(action, input, actorId)
+  return api.onAction((id, action, input, actorId, threadId) => {
+    runWorkspaceAction(action, input, actorId, threadId)
       .then((text) => api.answer(id, { ok: true, text }))
       .catch((error: unknown) => api.answer(id, { ok: false, text: error instanceof Error ? error.message : String(error) }));
   });

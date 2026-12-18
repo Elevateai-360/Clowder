@@ -2,12 +2,16 @@ import Anthropic from "@anthropic-ai/sdk";
 import type { ModelEntry, ProviderConnection, ThinkingLevel, ToolActivity } from "../types";
 import { CHATGPT_VAULT_ID, CREDITS_OUT_MESSAGE, CREDITS_VAULT_ID, prettyModelName, protocolFor, usesResponses } from "./providers";
 import { validateInput, type ClientTool, type ToolContext, type ToolSet } from "./tools";
+import { keptInput, withCalls, type PastCall } from "./pastTools";
+import { pruneWindowReads } from "./pruneReads";
 import { proxyFetch } from "./transport";
 import { placeholder } from "./vault";
 
 export interface ChatTurn {
   role: "user" | "assistant";
   content: string;
+  /** tools this past reply used, before its text */
+  calls?: PastCall[];
 }
 
 export interface StreamArgs {
@@ -77,14 +81,15 @@ export async function runClientTool(
     args.onTool?.({ id, name, detail: "invalid input", status: "error" });
     return { text: `Invalid input: ${invalid} Send the complete arguments again.`, isError: true };
   }
-  args.onTool?.({ id, name, detail, status: "running" });
+  const kept = keptInput(name, record, detail);
+  args.onTool?.({ id, name, detail, status: "running", ...(kept ? { input: kept } : {}) });
   try {
     if (!args.toolContext) throw new Error("Tools are unavailable here.");
     const outcome = await tool.run(record, args.toolContext);
     args.onTool?.({
       id,
       name,
-      detail,
+      detail: outcome.detail ?? detail,
       status: outcome.stopped ? "stopped" : outcome.held ? "held" : outcome.denied ? "denied" : outcome.isError ? "error" : "done",
       path: outcome.path,
       appConnection: outcome.appConnection,
@@ -176,7 +181,15 @@ async function streamAnthropic(args: StreamArgs): Promise<StreamResult> {
     } as Anthropic.Beta.BetaToolUnion);
   }
 
-  const messages: Anthropic.Beta.BetaMessageParam[] = args.turns.map((t) => ({ role: t.role, content: t.content }));
+  const messages: Anthropic.Beta.BetaMessageParam[] = withCalls(args.turns, clientTools, tools.length > 0).flatMap((t) => [
+    ...(t.calls.length
+      ? [
+          { role: "assistant" as const, content: t.calls.map((c) => ({ type: "tool_use" as const, id: c.id, name: c.name, input: c.input })) },
+          { role: "user" as const, content: t.calls.map((c) => ({ type: "tool_result" as const, tool_use_id: c.id, content: c.result })) },
+        ]
+      : []),
+    { role: t.role, content: t.content },
+  ]);
   let text = "";
   let input = 0;
   let output = 0;
@@ -264,6 +277,7 @@ async function streamAnthropic(args: StreamArgs): Promise<StreamResult> {
       // every result for this turn goes back in one user message
       messages.push({ role: "user", content: results as Anthropic.Beta.BetaToolResultBlockParam[] });
       pruneImages(messages as unknown as { content: unknown }[]);
+      pruneWindowReads(messages);
     }
   } catch (error) {
     if (args.signal.aborted) throw error;
@@ -334,11 +348,25 @@ async function streamOpenAI(args: StreamArgs): Promise<StreamResult> {
     ? clientTools.map((t) => ({ type: "function", function: { name: t.name, description: t.description, parameters: t.schema } }))
     : undefined;
   let includeUsage = true;
-  const messages: OpenAIMessage[] = [{ role: "system", content: args.system }, ...args.turns];
+  const history = (calls: boolean): OpenAIMessage[] => [
+    { role: "system", content: args.system },
+    ...withCalls(args.turns, clientTools, calls).flatMap((t): OpenAIMessage[] => [
+      ...(t.calls.length
+        ? [
+            { role: "assistant" as const, content: null, tool_calls: t.calls.map((c) => ({ id: c.id, type: "function" as const, function: { name: c.name, arguments: JSON.stringify(c.input) } })) },
+            ...t.calls.map((c) => ({ role: "tool" as const, tool_call_id: c.id, content: c.result })),
+          ]
+        : []),
+      { role: t.role, content: t.content },
+    ]),
+  ];
+  let pastCalls = !!toolSpecs && args.turns.some((t) => t.calls?.length);
+  let messages = history(pastCalls);
 
   let text = "";
   let input = 0;
   let output = 0;
+  let cacheRead = 0;
   let servedBy: string | undefined;
   let finished = false;
 
@@ -370,6 +398,13 @@ async function streamOpenAI(args: StreamArgs): Promise<StreamResult> {
         step--;
         continue;
       }
+      // past calls go before the tools themselves: an agent without tools is worse off than one without that history
+      if (res.status === 400 && pastCalls && step === 0) {
+        pastCalls = false;
+        messages = history(false);
+        step--;
+        continue;
+      }
       if (res.status === 400 && toolSpecs && /tool|function/i.test(detail)) {
         toolSpecs = undefined;
         step--;
@@ -398,7 +433,7 @@ async function streamOpenAI(args: StreamArgs): Promise<StreamResult> {
             tool_calls?: { index?: number; id?: string; function?: { name?: string; arguments?: string } }[];
           };
         }[];
-        usage?: { prompt_tokens?: number; completion_tokens?: number } | null;
+        usage?: { prompt_tokens?: number; completion_tokens?: number; prompt_cache_hit_tokens?: number } | null;
         error?: { message?: string };
       };
       try {
@@ -426,7 +461,11 @@ async function streamOpenAI(args: StreamArgs): Promise<StreamResult> {
         if (tc.function?.arguments) calls[i]!.args += tc.function.arguments;
       }
       if (json.usage) {
-        input += json.usage.prompt_tokens ?? 0;
+        const sent = json.usage.prompt_tokens ?? 0;
+        // DeepSeek's name for what it had cached, and charges much less for. Others leave it out
+        const cached = Math.min(sent, json.usage.prompt_cache_hit_tokens ?? 0);
+        input += sent - cached;
+        cacheRead += cached;
         output += json.usage.completion_tokens ?? 0;
       }
     };
@@ -465,6 +504,7 @@ async function streamOpenAI(args: StreamArgs): Promise<StreamResult> {
       }),
     );
     for (const r of results) messages.push({ role: "tool", tool_call_id: r.id, content: r.text });
+    pruneWindowReads(messages);
     // tool messages carry text only, so screenshots follow in one user message
     const pictures = results.filter((r) => r.image);
     if (pictures.length) {
@@ -482,8 +522,8 @@ async function streamOpenAI(args: StreamArgs): Promise<StreamResult> {
 
   // rough estimate when the server sends no usage
   if (!output && text) output = Math.ceil(text.length / 4);
-  if (!input) input = Math.ceil((args.system.length + args.turns.reduce((n, t) => n + t.content.length, 0)) / 4);
-  return { text, input, output, cacheRead: 0, servedBy };
+  if (!input && !cacheRead) input = Math.ceil((args.system.length + args.turns.reduce((n, t) => n + t.content.length, 0)) / 4);
+  return { text, input, output, cacheRead, servedBy };
 }
 
 /* --------------------------------------------- Responses API (ChatGPT plan) */
@@ -521,7 +561,14 @@ async function streamResponses(args: StreamArgs): Promise<StreamResult> {
     include: ["reasoning.encrypted_content"],
   };
   // no system-role items on a plan: the system prompt goes in `instructions`
-  const input: ResponsesItem[] = args.turns.map((t) => ({ type: "message", role: t.role, content: t.content }));
+  const history = (calls: boolean): ResponsesItem[] =>
+    withCalls(args.turns, clientTools, calls).flatMap((t): ResponsesItem[] => [
+      ...t.calls.map((c) => ({ type: "function_call", call_id: c.id, name: c.name, arguments: JSON.stringify(c.input) })),
+      ...t.calls.map((c) => ({ type: "function_call_output", call_id: c.id, output: c.result })),
+      { type: "message", role: t.role, content: t.content },
+    ]);
+  let pastCalls = tools.length > 0 && args.turns.some((t) => t.calls?.length);
+  let input = history(pastCalls);
 
   let text = "";
   let input_tokens = 0;
@@ -565,6 +612,13 @@ async function streamResponses(args: StreamArgs): Promise<StreamResult> {
       const field = err.param?.split(".")[0];
       if (res.status === 400 && field && field in optional) {
         delete optional[field];
+        step--;
+        continue;
+      }
+      // past tool calls it won't take: send the words alone
+      if (res.status === 400 && pastCalls && step === 0) {
+        pastCalls = false;
+        input = history(false);
         step--;
         continue;
       }
@@ -662,6 +716,7 @@ async function streamResponses(args: StreamArgs): Promise<StreamResult> {
       }),
     );
     for (const r of results) input.push({ type: "function_call_output", call_id: r.id, output: r.text });
+    pruneWindowReads(input);
     // tool outputs carry text only, so screenshots follow in one user message
     const pictures = results.filter((r) => r.image);
     if (pictures.length) {

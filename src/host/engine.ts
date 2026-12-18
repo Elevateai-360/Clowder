@@ -43,7 +43,8 @@ import {
 import { memoryPrompt } from "./memory";
 import { learningPrompt } from "./learning";
 import { buildHostTools, type FileApi, type HostTool } from "./tools";
-import { forgetControls } from "./computer";
+import { forgetControls, openedWindow, screenNow } from "./computer";
+import { cantRun, EnterGuard, inOrder, readInstead } from "./screenSteps";
 import { blockedCommand, cliCommandText } from "./blockedCommands";
 import { actingOnScreen, screenActionApproved, touchTakeover, waitForHandsOff } from "./takeover";
 import { ScreenLease, screenLeaseFor, ScreenOwner } from "./screenLease";
@@ -63,6 +64,12 @@ const live = new Map<string, LiveRun>();
 const lease = new ScreenLease();
 /** who last used This PC (an agent in a thread) */
 const screenOwner = new ScreenOwner();
+/** This PC tools that send no keys or clicks and don't act on a window looked at before */
+/** the window each run last opened with computer_open */
+const openedIn = new Map<string, number>();
+const OWN_TARGET = new Set(["computer_open", "computer_media"]);
+/** no Enter after typing that didn't finish */
+const enterGuard = new EnterGuard();
 let leaseWaits = 0;
 /** live runs that used This PC in their current reply (Esc twice stops these) */
 const screenRuns = new Set<string>();
@@ -321,6 +328,34 @@ function refusedText(why: string): string {
 /** Put the permission check and audit trail around one tool. */
 function guard(tool: HostTool, run: LiveRun): HostTool {
   const key = tool.key ?? toolKeyFor(tool.name, tool.mcpServerId);
+  const checked = guardStep(tool, run, key);
+  if (!key.startsWith("computer.")) return checked;
+  // This PC: one step at a time, in the order the agent asked, each knowing how the one before it went
+  const who = `${run.snap.botId}:${run.snap.threadId}`;
+  return {
+    ...checked,
+    run: (input, ctx) =>
+      inOrder(run.snap.runId, async () => {
+        let outcome: ToolOutcome | undefined;
+        // a read of a guessed number, sent with computer_open: read the window this run opened
+        const asked = input.window;
+        const swap = await readInstead(tool.name, input, screenNow(), openedIn.get(run.snap.runId) ?? 0).catch(() => null);
+        if (swap) input = { ...input, window: swap };
+        // the steps before it have run, so this names the window it really acts on
+        const detail = tool.describe(input);
+        try {
+          outcome = await checked.run(input, ctx);
+          if (tool.name === "computer_open" && !outcome.isError && !outcome.held && !outcome.denied) openedIn.set(run.snap.runId, openedWindow());
+          if (swap && !outcome.isError) outcome = { ...outcome, text: `There's no open window ${String(asked)}, so this is the one you just opened, ${swap}. Next time use the number computer_open gave you, or leave the window out.\n\n${outcome.text}` };
+          return { ...outcome, detail };
+        } finally {
+          enterGuard.ran(who, tool.name, outcome);
+        }
+      }),
+  };
+}
+
+function guardStep(tool: HostTool, run: LiveRun, key: string): HostTool {
   return {
     ...tool,
     run: async (input, ctx): Promise<ToolOutcome> => {
@@ -356,7 +391,13 @@ function guard(tool: HostTool, run: LiveRun): HostTool {
       // someone else used the screen since this agent last did: its control numbers and keyboard target may be
       // the other agent's. Checked before the approval card, so nobody is asked about an action that won't run.
       const who = `${snap.botId}:${snap.threadId}`;
-      if (key === "computer.act" && screenOwner.stale(who)) {
+      const unsure = enterGuard.refuse(who, tool.name, input);
+      if (unsure) {
+        record({ kind: "tool", runId: snap.runId, agentId: snap.botId, threadId: snap.threadId, tool: key, summary: `${what} (the typing before it didn't finish, not run)`, decision: "allow", decidedBy: "system", outcome: "cancelled" });
+        return unsure;
+      }
+      // opening an app or pausing a video uses nothing from before: no window, control number or keys
+      if (key === "computer.act" && !OWN_TARGET.has(tool.name) && screenOwner.stale(who)) {
         // not marked as this agent's: it must read (or list) first, so a retry without reading is held again
         forgetControls();
         record({ kind: "tool", runId: snap.runId, agentId: snap.botId, threadId: snap.threadId, tool: key, summary: `${what} (another agent used the screen since, not run)`, decision: "allow", decidedBy: "system", outcome: "cancelled" });
@@ -364,6 +405,11 @@ function guard(tool: HostTool, run: LiveRun): HostTool {
           text: "Another agent used the screen since you last looked, so this action was NOT run. Windows, focus and control numbers may have changed: list or read the window again (computer_windows / computer_read) before you act.",
           held: true,
         };
+      }
+      const impossible = key.startsWith("computer.") ? await cantRun(tool.name, input, screenNow()) : null;
+      if (impossible) {
+        record({ kind: "tool", runId: snap.runId, agentId: snap.botId, threadId: snap.threadId, tool: key, summary: `${what} (it couldn't work, so it wasn't asked about or run)`, decision: "allow", decidedBy: "system", outcome: "cancelled" });
+        return impossible;
       }
       // the lease can't run out while this step is in progress (approval card, take-over wait, the action)
       const leased = key.startsWith("computer.");
@@ -404,7 +450,7 @@ function guard(tool: HostTool, run: LiveRun): HostTool {
         const started = Date.now();
         try {
           const exec = () => tool.run(input, ctx);
-          const outcome = key === "computer.act" ? await actingOnScreen(tool.name === "computer_click" ? "pointer" : "keys", exec) : await exec();
+          const outcome = key === "computer.act" && !OWN_TARGET.has(tool.name) ? await actingOnScreen(tool.name === "computer_click" ? "pointer" : "keys", exec) : await exec();
           if (leased) {
             lease.touch(snap.runId);
             screenOwner.used(who);
@@ -596,6 +642,7 @@ export async function startRun(incoming: RunRequest, files: FileApi): Promise<Ru
       emit(snap, { type: "error", runId: req.runId, message: e.message, detail: e.detail, aborted });
     } finally {
       live.delete(req.runId);
+      openedIn.delete(req.runId);
       screenRuns.delete(req.runId);
       lease.release(req.runId);
       for (const [id, pending] of approvals) {

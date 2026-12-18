@@ -18,6 +18,7 @@ import path from "node:path";
 import { app, BrowserWindow, dialog } from "electron";
 import { isVoiceCaptureWindow } from "./voiceListen";
 import { isTakeoverWindow } from "./takeoverOverlay";
+import { isVoicePillWindow } from "./voicePill";
 import type { McpTool } from "../lib/mcp";
 import type { McpServer } from "../types";
 import type { PluginCandidate } from "./protocol";
@@ -128,7 +129,7 @@ export async function approve(
   const local = servers.filter((s) => s.transport === "stdio");
   for (const s of local) check(s);
   if (local.length) {
-    const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows().find((w) => !isVoiceCaptureWindow(w) && !isTakeoverWindow(w));
+    const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows().find((w) => !isVoiceCaptureWindow(w) && !isTakeoverWindow(w) && !isVoicePillWindow(w));
     const options = {
       type: "warning" as const,
       buttons: [local.length > 1 ? `Add ${local.length} plugins` : "Add plugin", "Cancel"],

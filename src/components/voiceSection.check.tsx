@@ -1,9 +1,9 @@
 /** Run: esbuild this file to a temp .cjs (bundle, platform=node), then node it. Not part of the app bundle. */
 import assert from "node:assert/strict";
 import { renderToStaticMarkup } from "react-dom/server";
-import { VoiceCard, missingMic } from "./VoiceSection";
+import { Choice, VoiceCard, missingMic } from "./VoiceSection";
 import { dotLabel } from "./ListeningDot";
-import { LISTENING_MESSAGE, type VoiceHeard, type VoiceListenSettings, type VoiceListenStatus } from "../lib/voiceListen";
+import { DEFAULT_VOICE_SETTINGS, LISTENING_MESSAGE, type VoiceHeard, type VoiceListenSettings, type VoiceListenStatus } from "../lib/voiceListen";
 
 const noop = () => undefined;
 function render(
@@ -11,10 +11,11 @@ function render(
   status: VoiceListenStatus,
   heard: VoiceHeard[] = [],
   devices: { id: string; label: string }[] | null = [{ id: "mic1", label: "Headset" }],
+  cloudReady = false,
 ): string {
   return renderToStaticMarkup(
     <VoiceCard
-      settings={{ enabled: false, deviceId: "", deviceLabel: "", muteUntil: 0, strictness: "normal", ...settings }}
+      settings={{ ...DEFAULT_VOICE_SETTINGS, ...settings }}
       status={status}
       heard={heard}
       devices={devices}
@@ -22,6 +23,7 @@ function render(
       onCancel={noop}
       onRetry={noop}
       onMute={noop}
+      cloudReady={cloudReady}
     />,
   );
 }
@@ -31,7 +33,7 @@ function render(
   const html = render({ enabled: false }, { phase: "off", message: "", voiceprint: false });
   assert.ok(html.includes("Listen for &quot;Hey Chief&quot;"), "title");
   assert.ok(
-    html.includes("Your Chief listens for &quot;Hey Chief&quot; and does what you ask. Always asks before sending, deleting or paying. Audio never leaves this PC."),
+    html.includes("Your Chief listens for &quot;Hey Chief&quot; and does what you ask. Audio never leaves this PC."),
     "description",
   );
   assert.ok(/role="switch"[^>]*aria-checked="false"/.test(html) || /aria-checked="false"[^>]*role="switch"/.test(html), "switch off");
@@ -46,8 +48,8 @@ function render(
 // listening
 {
   const html = render({ enabled: true }, { phase: "listening", message: LISTENING_MESSAGE, voiceprint: false }, [
-    { text: "first thing", seconds: 1, followUp: false, at: 1, voice: "unknown", score: null },
-    { text: "second thing", seconds: 1, followUp: false, at: 2, voice: "unknown", score: null },
+    { text: "first thing", seconds: 1, followUp: false, at: 1, voice: "unknown", score: null, endedMs: 1500, wakeConfirmed: true },
+    { text: "second thing", seconds: 1, followUp: false, at: 2, voice: "unknown", score: null, endedMs: 1500, wakeConfirmed: true },
   ]);
   assert.ok(html.includes("first thing") && html.includes("second thing"), "heard shown");
   assert.ok(html.indexOf("second thing") < html.indexOf("first thing"), "newest first");
@@ -82,13 +84,13 @@ function render(
 }
 // saved mic not in the list (I5): shown as not connected, Default still selectable
 {
-  assert.equal(missingMic({ enabled: true, deviceId: "mic1", deviceLabel: "Headset", muteUntil: 0, strictness: "normal" }, [{ id: "mic1", label: "Headset" }]), null);
-  assert.equal(missingMic({ enabled: true, deviceId: "", deviceLabel: "", muteUntil: 0, strictness: "normal" }, []), null);
-  assert.deepEqual(missingMic({ enabled: true, deviceId: "gone", deviceLabel: "USB Mic", muteUntil: 0, strictness: "normal" }, [{ id: "mic1", label: "Headset" }]), {
+  assert.equal(missingMic({ ...DEFAULT_VOICE_SETTINGS, deviceId: "mic1", deviceLabel: "Headset" }, [{ id: "mic1", label: "Headset" }]), null);
+  assert.equal(missingMic({ ...DEFAULT_VOICE_SETTINGS, deviceId: "", deviceLabel: "" }, []), null);
+  assert.deepEqual(missingMic({ ...DEFAULT_VOICE_SETTINGS, deviceId: "gone", deviceLabel: "USB Mic" }, [{ id: "mic1", label: "Headset" }]), {
     id: "gone",
     label: "USB Mic (not connected)",
   });
-  assert.equal(missingMic({ enabled: true, deviceId: "gone", deviceLabel: "", muteUntil: 0, strictness: "normal" }, [])?.label, "Saved microphone (not connected)");
+  assert.equal(missingMic({ ...DEFAULT_VOICE_SETTINGS, deviceId: "gone", deviceLabel: "" }, [])?.label, "Saved microphone (not connected)");
   const html = render({ enabled: true, deviceId: "gone", deviceLabel: "USB Mic" }, { phase: "listening", message: LISTENING_MESSAGE, voiceprint: false });
   // the custom Select shows the selected option's label on its trigger (it was "Default microphone" before the fix)
   assert.ok(html.includes("USB Mic (not connected)"), "missing mic shown as selected");
@@ -96,7 +98,7 @@ function render(
 }
 // round 2: nothing is "not connected" before the device list has been read once
 {
-  assert.equal(missingMic({ enabled: true, deviceId: "gone", deviceLabel: "USB Mic", muteUntil: 0, strictness: "normal" }, null), null);
+  assert.equal(missingMic({ ...DEFAULT_VOICE_SETTINGS, deviceId: "gone", deviceLabel: "USB Mic" }, null), null);
   const html = render({ enabled: true, deviceId: "gone", deviceLabel: "USB Mic" }, { phase: "listening", message: LISTENING_MESSAGE, voiceprint: false }, [], null);
   assert.ok(!html.includes("(not connected)"), "no not-connected before enumeration");
 }
@@ -110,6 +112,8 @@ function render(
 }
 assert.equal(dotLabel(true), "Hey Chief is muted");
 assert.equal(dotLabel(false), "Listening for Hey Chief");
+assert.equal(dotLabel(false, true), "Hey Chief is in use");
+assert.equal(dotLabel(true, true), "Hey Chief is in use"); // muted while a request still runs
 // voice check (Plan 5): no voiceprint -> teach it, no strictness; with one -> retrain, delete, strictness (Normal by default)
 {
   const none = render({ enabled: true }, { phase: "listening", message: LISTENING_MESSAGE, voiceprint: false });
@@ -122,21 +126,68 @@ assert.equal(dotLabel(false), "Listening for Hey Chief");
   assert.ok(withPrint.includes(">Delete my voiceprint<"), "delete");
   assert.ok(!withPrint.includes("Anyone in the room"), "no anyone line");
   assert.ok(withPrint.includes("Voice check"), "strictness label");
-  for (const o of ["Relaxed", "Normal", "Strict"]) assert.ok(withPrint.includes(">" + o + "<"), o);
-  assert.ok(/aria-checked="true"[^>]*>Normal</.test(withPrint), "Normal checked by default");
+  for (const o of ["Anyone", "Mostly me", "Only me"]) assert.ok(withPrint.includes(">" + o + "<"), o);
+  assert.ok(/aria-checked="true"[^>]*>Mostly me</.test(withPrint), "Mostly me checked by default");
   assert.ok(withPrint.includes("It&#x27;s a filter, not a lock: a recording or a convincing voice clone can fool it, which is why risky actions still ask."), "filter line");
   const strict = render({ enabled: true, strictness: "strict" }, { phase: "listening", message: LISTENING_MESSAGE, voiceprint: true });
-  assert.ok(/aria-checked="true"[^>]*>Strict</.test(strict), "Strict checked");
+  assert.ok(/aria-checked="true"[^>]*>Only me</.test(strict), "Only me is the stored strict");
+  assert.ok(!withPrint.includes(">Normal<"), "the old name is gone");
 }
 
 // measuring (Plan 6): a Heard line shows its voice score; none without one
 {
   const html = render({ enabled: true }, { phase: "listening", message: LISTENING_MESSAGE, voiceprint: true }, [
-    { text: "what time is it", seconds: 2, followUp: false, at: 2, voice: "match", score: 0.82 },
-    { text: "short one", seconds: 1, followUp: false, at: 1, voice: "unknown", score: null },
+    { text: "what time is it", seconds: 2, followUp: false, at: 2, voice: "match", score: 0.82, endedMs: 1500, wakeConfirmed: true },
+    { text: "short one", seconds: 1, followUp: false, at: 1, voice: "unknown", score: null, endedMs: 1500, wakeConfirmed: true },
   ]);
   assert.ok(html.includes("match 0.82"), "score shown");
   assert.ok(!html.includes(">unknown<") && !/unknown \d/.test(html), "no label without a score");
+}
+
+// Relaxed or Strict, the pill and the sounds
+{
+  const ok: VoiceListenStatus = { phase: "listening", message: LISTENING_MESSAGE, voiceprint: false };
+  const html = render({ enabled: true }, ok);
+  assert.ok(html.includes("Before starting a request"), "mode label");
+  assert.ok(/aria-checked="true"[^>]*>Relaxed</.test(html) && /aria-checked="false"[^>]*>Strict</.test(html), "Relaxed by default");
+  assert.ok(html.includes("Relaxed starts straight away. Strict repeats your request and waits for &quot;yes&quot;."), "what they do");
+  assert.ok(html.includes("Sending, deleting, paying, posting and sharing always ask."), "what never changes");
+  assert.ok(/aria-checked="true"[^>]*>Strict</.test(render({ enabled: true, repeatBack: "strict" }, ok)), "Strict chosen");
+  for (const label of ["Show on screen", "Sounds"]) {
+    const sw = (h: string) => h.match(new RegExp(`<button[^>]*aria-label="${label}"[^>]*>`))?.[0] ?? "";
+    assert.ok(sw(html).includes('aria-checked="true"'), `${label} on by default`);
+    assert.ok(sw(render({ enabled: true, showPill: false, sounds: false }, ok)).includes('aria-checked="false"'), `${label} off`);
+  }
+  assert.ok(!html.includes("Last reply started"), "no time before the first one");
+  assert.ok(render({ enabled: true }, { ...ok, lastFirstWordMs: 2400 }).includes("Last reply started in 2.4 s"), "last time");
+}
+
+// where requests are understood
+{
+  const listening: VoiceListenStatus = { phase: "listening", message: LISTENING_MESSAGE, voiceprint: false };
+  const local = render({ enabled: true }, listening);
+  assert.ok(local.includes("Understand requests"));
+  assert.ok(local.includes("On this PC") && local.includes("Cloud (Groq)"));
+  assert.ok(local.includes("Connect Groq in Settings → AI to use this."), "no Groq: the connect hint");
+  assert.match(local, /aria-disabled="true"[^>]*>Cloud \(Groq\)/, "no Groq: Cloud can't be picked");
+  const ready = render({ enabled: true }, listening, [], undefined, true);
+  assert.ok(ready.includes("Nothing you say leaves this computer."), "on this PC: its hint");
+  assert.ok(!/aria-disabled="true"[^>]*>Cloud \(Groq\)/.test(ready), "Groq ready: Cloud can be picked");
+  const cloud = render({ enabled: true, recognition: "cloud" }, listening, [], undefined, true);
+  assert.ok(cloud.includes("Your request is sent to Groq after &quot;Hey Chief&quot;. Listening for &quot;Hey Chief&quot; stays on this computer."));
+}
+
+// a disabled choice can't be picked; the others can
+{
+  const picked: string[] = [];
+  const el = Choice<"local" | "cloud">({ label: "x", options: { local: "On this PC", cloud: "Cloud (Groq)" }, value: "local", onChange: (v) => picked.push(v), disabled: ["cloud"] });
+  const buttons = (el as unknown as { props: { children: { props: { onClick(): void } }[] } }).props.children;
+  buttons[1]!.props.onClick();
+  assert.equal(picked.length, 0, "disabled");
+  buttons[0]!.props.onClick();
+  const free = Choice<"local" | "cloud">({ label: "x", options: { local: "On this PC", cloud: "Cloud (Groq)" }, value: "local", onChange: (v) => picked.push(v) });
+  (free as unknown as { props: { children: { props: { onClick(): void } }[] } }).props.children[1]!.props.onClick();
+  assert.deepEqual(picked, ["local", "cloud"]);
 }
 
 console.log("voiceSection.check: ok");

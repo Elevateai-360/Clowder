@@ -120,6 +120,24 @@
     begin();
   });
 
+  // the wake and "your turn" chimes; their own context, so the mic's is never disturbed
+  let out = null;
+  let rest = 0;
+  window.voiceCapture.onChime(async (samples) => {
+    try {
+      out = out || new AudioContext();
+      clearTimeout(rest);
+      await out.resume();
+      const buf = out.createBuffer(1, samples.length, 16000);
+      buf.copyToChannel(samples, 0);
+      const src = out.createBufferSource();
+      src.buffer = buf;
+      src.connect(out.destination);
+      src.start();
+      rest = setTimeout(() => out.suspend(), 1500); // let go of the speakers between chimes
+    } catch {} // no speakers: the pill still shows
+  });
+
   window.addEventListener("pagehide", release);
   window.addEventListener("beforeunload", release);
 })();

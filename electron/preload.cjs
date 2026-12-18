@@ -218,7 +218,7 @@ try {
     // the Chief's approved changes to agents, automations and tasks, carried out by this page
     workspace: {
       onAction: (fn) => {
-        const listener = (_event, id, action, input, botId) => fn(String(id), String(action), input && typeof input === "object" ? input : {}, String(botId));
+        const listener = (_event, id, action, input, botId, threadId) => fn(String(id), String(action), input && typeof input === "object" ? input : {}, String(botId), String(threadId));
         ipcRenderer.on("workspace:act", listener);
         return () => ipcRenderer.removeListener("workspace:act", listener);
       },
@@ -329,10 +329,14 @@ try {
       cancelEnroll: () => ipcRenderer.invoke("voice-listen:enroll-cancel"),
       deleteVoiceprint: () => ipcRenderer.invoke("voice-listen:voiceprint-delete"),
       onStatus: (cb) => { const handler = (_event, s) => cb(s); ipcRenderer.on("voice-listen:status", handler); return () => ipcRenderer.removeListener("voice-listen:status", handler); },
+      onWake: (cb) => { const handler = () => cb(); ipcRenderer.on("voice-listen:wake", handler); return () => ipcRenderer.removeListener("voice-listen:wake", handler); },
       onHeard: (cb) => { const handler = (_event, h) => cb(h); ipcRenderer.on("voice-listen:heard", handler); return () => ipcRenderer.removeListener("voice-listen:heard", handler); },
       onMissed: (cb) => { const handler = (_event, m) => cb(m); ipcRenderer.on("voice-listen:missed", handler); return () => ipcRenderer.removeListener("voice-listen:missed", handler); },
+      onStop: (cb) => { const handler = () => cb(); ipcRenderer.on("voice-listen:stop", handler); return () => ipcRenderer.removeListener("voice-listen:stop", handler); },
       speaking: (on) => ipcRenderer.send("voice-listen:speaking", on === true),
       followUp: () => ipcRenderer.send("voice-listen:follow-up"),
+      timing: (t) => ipcRenderer.send("voice-listen:timing", t),
+      pill: (view) => ipcRenderer.send("voice-listen:pill", view),
     },
     // this computer as the always-on home for the agents
     alwaysOn: {

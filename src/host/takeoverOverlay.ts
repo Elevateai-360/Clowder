@@ -9,6 +9,7 @@
 import { BrowserWindow, screen } from "electron";
 import type { TakeoverView } from "./takeover";
 import { isVoiceCaptureWindow } from "./voiceListen";
+import { isVoicePillWindow } from "./voicePill";
 
 const WIDTH = 520;
 const HEIGHT = 84;
@@ -18,13 +19,20 @@ let win: BrowserWindow | null = null;
 let ready: Promise<void> | null = null;
 let hideTimer: NodeJS.Timeout | undefined;
 let command: (cmd: string) => void = () => undefined;
+let onBar: () => void = () => undefined;
 
 export function isTakeoverWindow(w: { id: number } | null | undefined): boolean {
   return !!w && !!win && !win.isDestroyed() && w.id === win.id;
 }
 
-export function initTakeoverOverlay(o: { command: (cmd: string) => void }): void {
+/** The banner is on screen (or about to be): the voice pill keeps clear of it. */
+export function takeoverBarVisible(): boolean {
+  return !!win && !win.isDestroyed() && !hideTimer;
+}
+
+export function initTakeoverOverlay(o: { command: (cmd: string) => void; onBar: () => void }): void {
   command = o.command;
+  onBar = o.onBar;
 }
 
 const HTML = `<!doctype html>
@@ -196,10 +204,11 @@ function create(): BrowserWindow {
     if (win === w) {
       win = null;
       ready = null;
+      onBar();
     }
   });
   // closing Clowder's window takes the banner with it
-  for (const other of BrowserWindow.getAllWindows()) if (other !== w && !isVoiceCaptureWindow(other)) other.once("closed", destroyTakeoverOverlay);
+  for (const other of BrowserWindow.getAllWindows()) if (other !== w && !isVoiceCaptureWindow(other) && !isVoicePillWindow(other)) other.once("closed", destroyTakeoverOverlay);
   ready = w.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(HTML)}`).catch(() => undefined);
   return w;
 }
@@ -220,7 +229,10 @@ export function showTakeover(view: TakeoverView | null): void {
   if (!win || win.isDestroyed()) win = create();
   const w = win;
   const first = !w.isVisible();
-  if (first) place(w);
+  if (first) {
+    place(w);
+    onBar();
+  }
   void ready?.then(() => {
     if (w.isDestroyed()) return;
     if (!w.isVisible()) w.showInactive();

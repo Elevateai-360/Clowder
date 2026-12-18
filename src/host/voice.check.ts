@@ -1,6 +1,6 @@
 /** Run: esbuild this file to a temp .cjs (bundle, platform=node), then node it. */
 import assert from "node:assert/strict";
-import { initVoice, transcribe } from "./voice";
+import { initVoice, transcribe, transcribeRequest } from "./voice";
 import type { ProviderConnection } from "../types";
 
 const connection = (kind: ProviderConnection["kind"], patch: Partial<ProviderConnection> = {}): ProviderConnection => ({
@@ -51,6 +51,30 @@ async function main() {
     await assert.rejects(transcribe(connection("openrouter"), audio, "audio/webm"), /Transcription failed \(429\)/);
     status = 402;
     await assert.rejects(transcribe(connection("openrouter"), audio, "audio/webm"), /funded account/);
+
+    // a "Hey Chief" request: Groq's standard model, the name prompt, a wav, a signal
+    status = 200;
+    {
+      const groqConn = connection("groq", { baseUrl: "https://api.groq.com/openai/v1" });
+      const wav = Buffer.from("RIFF fake wav");
+      const ctl = new AbortController();
+      assert.equal(await transcribeRequest(groqConn, wav, "Hey Chief. Agents: Scout.", ctl.signal), "Hello from voice");
+      const call = calls.at(-1)!;
+      assert.equal(call.url, "https://api.groq.com/openai/v1/audio/transcriptions");
+      assert.equal(call.init.redirect, "error");
+      assert.deepEqual(secrets.at(-1), { value: "Bearer vault:groq", url: call.url });
+      const form = call.init.body as FormData;
+      assert.equal(form.get("model"), "whisper-large-v3");
+      assert.equal(form.get("language"), "en");
+      assert.equal(form.get("temperature"), "0");
+      assert.equal(form.get("prompt"), "Hey Chief. Agents: Scout.");
+      const file = form.get("file") as File;
+      assert.equal(file.name, "request.wav");
+      assert.equal(file.type, "audio/wav");
+      assert.ok(call.init.signal, "the caller's time limit reaches fetch");
+      await assert.rejects(transcribeRequest(connection("groq", { hasKey: false }), wav, "", ctl.signal), /Groq/);
+      await assert.rejects(transcribeRequest(connection("openai"), wav, "", ctl.signal), /Groq/);
+    }
 
     // Exercise the renderer's real provider selection and IPC handoff without a microphone.
     const handoffs: unknown[][] = [];

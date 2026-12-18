@@ -1,10 +1,13 @@
 import type { VoiceStage } from "./lib/voiceConversation";
+import type { RepeatBack } from "./lib/voiceListen";
 import type { ConfirmCategory } from "./lib/voiceRisk";
 
 /** One "Hey Chief" turn: its stage, and for "act" the Chief's other work at the time. */
 export interface VoiceTurn {
   stage: VoiceStage;
   busyWith?: string[];
+  /** whether it was repeated back first; absent on older turns, which all were */
+  mode?: RepeatBack;
 }
 /** The cat-icon expression a bot wears while it works. */
 export type AvatarState =
@@ -155,6 +158,8 @@ export interface ToolActivity {
   detail?: string;
   /** held: paused because the user took over the screen, not run; stopped: the user pressed Stop */
   status: "running" | "done" | "error" | "denied" | "held" | "stopped";
+  /** what it was called with, so later replies can be shown the call (keptInput in lib/pastTools.ts) */
+  input?: Record<string, unknown>;
   /** set for write_file so the Files tab can list what changed */
   path?: string;
   /** the start of what the tool answered (up to 600 characters), for tracing a wrong step */
@@ -235,6 +240,8 @@ export interface Message {
   runDone?: boolean;
   /** said aloud through "Hey Chief" (user) or the spoken repeat-back (bot), with what that turn may do */
   voiceTurn?: VoiceTurn;
+  /** this reply or approval card is work for a "Hey Chief" request: the voice thread's id */
+  voiceFrom?: string;
   /** Explicit outcome for result cards; absent on older messages and delegation notices. */
   completion?: "finished" | "stopped" | "declined";
   /** check before done: passed, fixed after a check, or still flagged */
@@ -258,6 +265,8 @@ export interface QueuedItem {
   relay?: boolean;
   /** said aloud through "Hey Chief": posted as typed, without @mention parsing */
   voiceTurn?: VoiceTurn;
+  /** handed on from a "Hey Chief" request: the voice thread's id, kept by the run it starts */
+  voiceFrom?: string;
 }
 
 export interface Thread {
@@ -288,6 +297,10 @@ export interface Thread {
   teaching?: "draft" | "test";
   /** the Chief's "Hey Chief" thread: replies are spoken; a restate turn runs without tools */
   voice?: true;
+  /** opened for a "Hey Chief" request, directly or by another teammate: the voice thread's id */
+  voiceFrom?: string;
+  /** the request was stopped: its hand-off card closes, but the answer goes nowhere */
+  voiceCancelled?: true;
   meeting?: string;
   /** started on the cloud desktop */
   cloud?: boolean;
@@ -444,6 +457,8 @@ export interface Task {
   /** the owner's working thread, and the reviewer's */
   threadId?: string;
   reviewThreadId?: string;
+  /** the voice thread whose request made it (or last changed it): its runs keep the voice approval rules */
+  voiceFrom?: string;
   createdAt: number;
   updatedAt: number;
   createdBy: string;

@@ -1,6 +1,7 @@
 import type { AppState } from "../state/store";
 import type { Bot, Message, Thread } from "../types";
 import type { ChatTurn } from "./llm";
+import { MAX_CALLS, pastCalls } from "./pastTools";
 import { describeSchedule, parseAutomation } from "./schedule";
 import { voicePromptSection } from "./voiceConversation";
 
@@ -134,7 +135,9 @@ Your replies are rendered as Markdown in a chat app, so make them easy to scan:
     // the turn this run answers: the user's own voice turn, or else a result arriving ("Replies to…")
     const last = thread.messages.at(-1);
     const turn = last?.author === "user" && last.voiceTurn?.stage === "act" ? last.voiceTurn : undefined;
-    parts.push(voicePromptSection(turn ? "act" : "report", turn?.busyWith ?? []));
+    // a result keeps the wording of the request it belongs to
+    const mode = [...thread.messages].reverse().find((m) => m.author === "user" && m.voiceTurn)?.voiceTurn?.mode ?? "strict";
+    parts.push(voicePromptSection(turn ? "act" : "report", turn?.busyWith ?? [], mode));
   }
 
   return parts.join("\n\n");
@@ -151,8 +154,11 @@ export function buildTurns(state: AppState, thread: Thread): ChatTurn[] {
     // answered hand-offs are information for the agent, so they read as user turns
     const role: ChatTurn["role"] = isOwner && message.body.kind !== "handoff" ? "assistant" : "user";
     const last = turns.at(-1);
-    if (last && last.role === role) last.content += `\n\n${text}`;
-    else turns.push({ role, content: text });
+    const calls = role === "assistant" ? pastCalls(message.tools) : [];
+    if (last && last.role === role) {
+      last.content += `\n\n${text}`;
+      if (calls.length) last.calls = [...(last.calls ?? []), ...calls].slice(-MAX_CALLS);
+    } else turns.push({ role, content: text, ...(calls.length ? { calls } : {}) });
   }
   if (turns[0]?.role === "assistant") turns.unshift({ role: "user", content: "(conversation start)" });
   if (!turns.length || turns.at(-1)!.role === "assistant") {

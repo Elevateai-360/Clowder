@@ -14,6 +14,15 @@ import { PARAKEET_FILES, downloadModels, modelsReady, parakeetDir } from "./voic
 import { AUDIO_FORMAT_ERROR } from "./voice/pipeline";
 import type { FromWorker, ToWorker } from "./voice/worker";
 import { STRICTNESS, type Strictness } from "../lib/voiceCheck";
+import type { VoiceTiming } from "../lib/voiceTiming";
+import { chime } from "../lib/chime";
+import { pillActive, pillEnded, pillLocked, pillWake, takePillMs, warmVoicePill } from "./voicePill";
+import { appendTiming, lastFirstWord } from "./voiceTimingLog";
+import { cloudPrompt, voiceWordList } from "../lib/voiceWords";
+import { requestText } from "./voice/cloudRequest";
+import { transcribeRequest } from "./voice";
+import { wavBytes } from "./voice/wav";
+import type { ProviderConnection } from "../types";
 import { LISTENING_MESSAGE, type VoiceHeard, type VoiceListenPhase, type VoiceListenSettings, type VoiceListenStatus, type VoiceMissed } from "../lib/voiceListen";
 
 export type { VoiceHeard, VoiceListenPhase, VoiceListenSettings, VoiceListenStatus, VoiceMissed } from "../lib/voiceListen";
@@ -30,6 +39,10 @@ export function validVoiceSettings(raw: unknown): VoiceListenSettings {
     deviceLabel: typeof o.deviceLabel === "string" ? o.deviceLabel.slice(0, 500) : "",
     muteUntil: typeof mu === "number" && Number.isFinite(mu) && (mu === -1 || mu > 0) ? mu : 0,
     strictness: STRICTNESS.includes(o.strictness as Strictness) ? (o.strictness as Strictness) : "normal",
+    repeatBack: o.repeatBack === "strict" ? "strict" : "relaxed",
+    showPill: o.showPill !== false,
+    sounds: o.sounds !== false,
+    recognition: o.recognition === "cloud" ? "cloud" : "local",
   };
 }
 
@@ -85,6 +98,41 @@ export function nextVoiceSettings(before: VoiceListenSettings, patch: Partial<Vo
   const next = validVoiceSettings({ ...before, ...patch });
   if (next.enabled && !before.enabled) next.muteUntil = 0;
   return next;
+}
+
+export const CLOUD_LIMIT_MS = 1500;
+
+/**
+ * Cloud recognition of one request: Groq's words when they arrive within the limit, else this PC's.
+ * Nothing is sent without request audio (On this PC) or a Groq account. Null when the request was
+ * stopped meanwhile: nothing should be delivered then.
+ */
+export async function cloudHeard(o: {
+  text: string;
+  followUp: boolean;
+  /** this PC heard the wake phrase: without it (a TV, a conversation) the room's speech is never sent */
+  wakeConfirmed: boolean;
+  audio?: Float32Array;
+  groq?: ProviderConnection;
+  prompt: string;
+  transcribe: (c: ProviderConnection, wav: Buffer, prompt: string, signal: AbortSignal) => Promise<string>;
+  stillWanted: () => boolean;
+  limitMs?: number;
+}): Promise<{ text: string; cloud?: { ms: number; fellBack: boolean; why?: string } } | null> {
+  if (!o.audio) return { text: o.text };
+  if (!o.followUp && !o.wakeConfirmed) return { text: o.text, cloud: { ms: 0, fellBack: true, why: "no wake phrase" } };
+  if (!o.groq) return { text: o.text, cloud: { ms: 0, fellBack: true, why: "no Groq account" } };
+  const started = Date.now();
+  let said: { text?: string; error?: string };
+  try {
+    said = { text: await o.transcribe(o.groq, wavBytes(o.audio), o.prompt, AbortSignal.timeout(o.limitMs ?? CLOUD_LIMIT_MS)) };
+  } catch (e) {
+    const name = (e as { name?: string })?.name;
+    said = { error: name === "TimeoutError" || name === "AbortError" ? "timeout" : e instanceof Error ? e.message : String(e) };
+  }
+  if (!o.stillWanted()) return null;
+  const chosen = requestText(o.text, said, o.followUp);
+  return { text: chosen.text, cloud: { ms: Date.now() - started, fellBack: chosen.used === "local", ...(chosen.why ? { why: chosen.why } : {}) } };
 }
 
 /** macOS microphone permission (systemPreferences.getMediaAccessStatus) → what to do before opening the mic. */
@@ -188,13 +236,66 @@ interface Deps {
   dir: string;
   bundledModels: string;
   onStatus: (s: VoiceListenStatus) => void;
+  /** the wake word was heard; a heard or a missed follows */
+  onWake: () => void;
   onHeard: (h: VoiceHeard) => void;
   /** a wake (or a follow-up window) that gave no words */
   onMissed: (m: VoiceMissed) => void;
+  /** the user stopped it: Esc twice, or Stop on the pill */
+  onStop: () => void;
   setTray: (listening: boolean) => void;
+  /** names the recogniser should lean towards: agent and connected app names */
+  words?: () => { bots: string[]; apps: string[] };
+  /** the Start menu's app names (cached here, read at most every 10 minutes) */
+  startApps?: () => Promise<string[]>;
+  /** the Groq account cloud recognition uses, when one is connected and on */
+  groq?: () => ProviderConnection | undefined;
 }
 
 const SHORTCUT = "CommandOrControl+Alt+M";
+const START_APPS_EVERY_MS = 10 * 60_000;
+
+/* the word list the worker leans towards: sent when it changed, on ready and on each wake */
+let startApps: string[] = [];
+let startAppsAt = -Infinity;
+let sentWords = "";
+
+function refreshStartApps(): void {
+  if (!deps?.startApps || Date.now() - startAppsAt < START_APPS_EVERY_MS) return;
+  startAppsAt = Date.now();
+  deps.startApps().then(
+    (names) => {
+      startApps = names;
+      sendWords();
+    },
+    () => undefined,
+  );
+}
+
+let stops = 0; // bumps when the user stops: a cloud answer arriving later is dropped
+let lastCloud: { ms: number; fellBack: boolean } | undefined; // for the next timing record
+
+function names(): { bots: string[]; apps: string[] } {
+  try {
+    return deps?.words?.() ?? { bots: [], apps: [] };
+  } catch {
+    return { bots: [], apps: [] };
+  }
+}
+
+/** Cloud recognition on: the worker attaches each request's audio. */
+function sendAudioSetting(): void {
+  if (workerReady) toWorker({ type: "send-audio", on: settings.recognition === "cloud" });
+}
+
+function sendWords(): void {
+  if (!deps?.words || !workerReady) return;
+  const list = voiceWordList({ ...names(), startApps });
+  const key = list.join("\n");
+  if (key === sentWords) return;
+  sentWords = key;
+  toWorker({ type: "hotwords", list });
+}
 
 /** Development only: the voice events in the terminal running the app (text only, never audio). */
 function devLog(event: string, detail: string): void {
@@ -202,10 +303,12 @@ function devLog(event: string, detail: string): void {
 }
 const FILE = "voice-listen.json";
 const VOICEPRINT_FILE = "voiceprint.bin";
+const TIMING_FILE = "voice-timing.jsonl";
 
 let deps: Deps | null = null;
-let settings: VoiceListenSettings = { enabled: false, deviceId: "", deviceLabel: "", muteUntil: 0, strictness: "normal" };
+let settings: VoiceListenSettings = validVoiceSettings({});
 let voiceprint: Float32Array | null = null;
+let firstWordMs: number | undefined; // the last request's time to its first spoken word
 type EnrollResult = { ok: true; seconds: number } | { ok: false; message: string };
 let enrolling: ((r: EnrollResult) => void) | null = null;
 let discardEnroll = 0; // results of cancelled enrolments still on their way from the worker
@@ -291,6 +394,8 @@ function messageFor(p: VoiceListenPhase): string {
 export function voiceListenStatus(): VoiceListenStatus {
   const p = phase();
   const s: VoiceListenStatus = { phase: p, message: messageFor(p), voiceprint: !!voiceprint };
+  if (firstWordMs !== undefined) s.lastFirstWordMs = firstWordMs;
+  if (pillActive()) s.inUse = true;
   if (p === "downloading") s.progress = progress;
   if (p === "muted" && settings.muteUntil > 0) s.mutedUntil = settings.muteUntil;
   if (p === "error" && isWindows && failedDownload) s.retry = "download";
@@ -311,6 +416,17 @@ function save(): void {
   }
 }
 
+/** Tell the page the status again if it changed. */
+export function refreshVoiceStatus(): void {
+  emit();
+}
+
+/** The chime plays in the hidden microphone window. */
+function playChime(kind: "wake" | "turn"): void {
+  if (!settings.sounds || !captureWin || captureWin.isDestroyed()) return;
+  captureWin.webContents.send("voice:chime", chime(kind));
+}
+
 function emit(force = false): void {
   if (!deps) return;
   const s = voiceListenStatus();
@@ -321,6 +437,7 @@ function emit(force = false): void {
   const listening = s.phase === "listening";
   if (listening === lastTray) return;
   lastTray = listening;
+  warmVoicePill(listening);
   try {
     deps.setTray(listening);
   } catch {
@@ -339,6 +456,7 @@ function toWorker(msg: ToWorker): void {
 function stopEngine(): void {
   gen++;
   discardEnroll = 0;
+  pillEnded(); // whatever was being heard is lost
   settleEnroll({ ok: false, message: "Listening stopped, so voice training was cancelled." });
   const w = worker;
   const c = captureWin;
@@ -451,6 +569,10 @@ function launch(d: Deps): void {
     if (m.type === "wake" || m.type === "heard" || m.type === "nothing") devLog(m.type, m.type === "heard" ? JSON.stringify(m.text) + (m.followUp ? " (follow-up)" : "") : m.type === "nothing" ? (m.followUp ? "(follow-up window passed)" : "(after wake)") : "");
     if (m.type === "ready") {
       workerReady = true;
+      sentWords = ""; // a new worker has no list yet
+      sendWords();
+      sendAudioSetting();
+      refreshStartApps();
       if (speaking) toWorker({ type: "speaking", on: true });
       armWatchdog();
       emit();
@@ -458,14 +580,47 @@ function launch(d: Deps): void {
       audioSeen = true;
       if (audioWatchdog) clearTimeout(audioWatchdog);
       audioWatchdog = undefined;
+    } else if (m.type === "wake") {
+      pillWake();
+      sendWords();
+      refreshStartApps();
+      playChime("wake");
+      deps?.onWake();
     } else if (m.type === "heard") {
-      deps?.onHeard({ text: m.text, seconds: m.seconds, followUp: m.followUp, at: Date.now(), voice: m.voice, score: m.score });
+      const deliver = (text: string) => {
+        pillEnded();
+        deps?.onHeard({ text, seconds: m.seconds, followUp: m.followUp, at: Date.now(), voice: m.voice, score: m.score, endedMs: m.endedMs, wakeConfirmed: m.wakeConfirmed });
+      };
+      if (!m.audio) {
+        deliver(m.text);
+      } else {
+        // the pill keeps showing it's thinking while the cloud call is out
+        const myStops = stops;
+        void cloudHeard({
+          text: m.text,
+          followUp: m.followUp,
+          wakeConfirmed: m.wakeConfirmed,
+          audio: m.audio,
+          groq: deps?.groq?.(),
+          prompt: cloudPrompt(names()),
+          transcribe: transcribeRequest,
+          stillWanted: () => myGen === gen && myStops === stops,
+        }).then((r) => {
+          if (!r) return;
+          if (r.cloud) {
+            lastCloud = { ms: r.cloud.ms, fellBack: r.cloud.fellBack };
+            devLog("recognition", r.cloud.fellBack ? `this PC (${r.cloud.why ?? "?"})` : `cloud ${r.cloud.ms} ms`);
+          }
+          deliver(r.text);
+        });
+      }
     } else if (m.type === "enrolled" || m.type === "enroll-failed") {
       if (discardEnroll > 0) discardEnroll--;
       else if (m.type === "enroll-failed") settleEnroll({ ok: false, message: m.message });
       else enrolled(m.vector, m.seconds);
     } else if (m.type === "nothing") {
-      deps?.onMissed({ followUp: m.followUp, at: Date.now() });
+      pillEnded();
+      deps?.onMissed({ followUp: m.followUp, at: Date.now(), heard: m.heard });
     } else if (m.type === "error") {
       lastWorkerMessage = m.message;
       if (m.message === AUDIO_FORMAT_ERROR) audioFormatError = true;
@@ -581,6 +736,9 @@ export function enrollVoice(): Promise<EnrollResult> {
     return Promise.resolve({ ok: false, message: NO_SECURE_STORAGE });
   }
   devLog("enroll", "start");
+  // a request or reply window open right now is dropped: the page must not wait for it
+  deps.onMissed({ followUp: true, at: Date.now() });
+  pillEnded();
   return new Promise((resolve) => {
     enrolling = resolve;
     toWorker({ type: "enroll-start" });
@@ -714,6 +872,7 @@ function hookPower(): void {
   for (const ev of ["lock-screen", "unlock-screen", "suspend", "resume"] as const) {
     powerMonitor.on(ev as "lock-screen", () => {
       power = powerState(power, ev);
+      pillLocked(power.screenLocked || power.asleep);
       evaluate();
     });
   }
@@ -732,6 +891,7 @@ export function initVoiceListen(d: Deps): void {
   } catch {
     voiceprint = null;
   }
+  firstWordMs = lastFirstWord(path.join(d.dir, TIMING_FILE));
   try {
     hookPower();
     if (settings.enabled) {
@@ -761,7 +921,9 @@ export async function setVoiceListenSettings(patch: Partial<VoiceListenSettings>
     note = "";
   }
   save();
+  if (settings.recognition !== before.recognition) sendAudioSetting();
   if (deviceChanged && worker) stopEngine();
+  if (settings.showPill !== before.showPill) warmVoicePill(phase() === "listening");
   if (settings.enabled && !ready() && !downloadAbort && failed === null) {
     void ensureModels();
     emit();
@@ -815,7 +977,39 @@ export function setVoiceSpeaking(on: boolean): void {
 
 export function openVoiceFollowUp(): void {
   devLog("follow-up window", workerReady ? "opened" : "dropped (worker not ready)");
-  if (workerReady) toWorker({ type: "follow-up" });
+  if (!workerReady) {
+    // muted, locked or restarting: the page must not wait for an answer that can't come
+    deps?.onMissed({ followUp: true, at: Date.now() });
+    return;
+  }
+  toWorker({ type: "follow-up" });
+  playChime("turn");
+}
+
+/** Esc twice, or Stop on the pill: the page ends the speech and the work; nothing more is heard for it. */
+export function stopVoice(): void {
+  if (!deps) return;
+  stops++;
+  devLog("stop", "");
+  if (workerReady) toWorker({ type: "cancel" });
+  deps.onStop();
+  pillEnded();
+}
+
+/** How long a finished request took (times only, kept on this PC). */
+export function recordVoiceTiming(t: VoiceTiming): void {
+  if (!deps) return;
+  const pillMs = takePillMs();
+  const cloud = lastCloud;
+  lastCloud = undefined;
+  appendTiming(path.join(deps.dir, TIMING_FILE), {
+    ...t,
+    ...(pillMs === undefined ? {} : { pillMs }),
+    ...(cloud ? { cloudMs: cloud.ms, cloudFellBack: cloud.fellBack } : {}),
+  });
+  if (t.firstWordMs === undefined) return;
+  firstWordMs = t.firstWordMs;
+  emit();
 }
 
 /** Destroy the window and the worker (quit, or the app window closed). Settings are untouched. */

@@ -11,7 +11,10 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { takeoverPaused } from "./takeover";
+import { mediaList, mediaResult, pickMedia, type Media, type MediaAction } from "./media";
+import { newTabButton, pickApp, pickOpened, type StartApp, type Win } from "./openApp";
+import type { ScreenNow } from "./screenSteps";
+import { actingOnScreen, takeoverPaused } from "./takeover";
 
 const SCRIPT = String.raw`
 $ErrorActionPreference = 'Stop'
@@ -86,6 +89,27 @@ function Recheck($i, $e, $did) {
   $was = $script:seen[[int]$i]
   if ($was -and $now -ne $was) { throw "Control [$i] changed since the last read: it was $(Shown $was), now it's $(Shown $now). Nothing was $did. Read the window again (computer_read) and check it's still the one you want." }
 }
+# Windows' media controls (what the keyboard's play/pause key uses), loaded the first time they're needed
+$media = $null
+function Await($op, $type) {
+  $task = $script:asTask.MakeGenericMethod($type).Invoke($null, @($op))
+  if (-not $task.Wait(5000)) { throw "Windows' media controls didn't answer." }
+  return $task.Result
+}
+function Sessions() {
+  if ($null -eq $script:media) {
+    Add-Type -AssemblyName System.Runtime.WindowsRuntime
+    $script:asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -like 'IAsyncOperation*1' })[0]
+    $script:mediaProps = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties, Windows.Media.Control, ContentType = WindowsRuntime]
+    $type = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager, Windows.Media.Control, ContentType = WindowsRuntime]
+    $script:media = Await ($type::RequestAsync()) $type
+  }
+  foreach ($s in $script:media.GetSessions()) {
+    $p = $null
+    try { $p = Await ($s.TryGetMediaPropertiesAsync()) $script:mediaProps } catch {}
+    @{ session = $s; app = [string]$s.SourceAppUserModelId; title = [string]$p.Title; artist = [string]$p.Artist; status = [string]$s.GetPlaybackInfo().PlaybackStatus }
+  }
+}
 function Guard($h) { if ((PidOf $h) -eq $selfPid) { throw "That's Clowder's own window; agents can't use it." } }
 function GuardForeground() { if ((PidOf ([ClowderWin]::GetForegroundWindow())) -eq $selfPid) { throw "Clowder is in front. Focus the window you want first (computer_focus)." } }
 while ($true) {
@@ -105,6 +129,29 @@ while ($true) {
           $out += [ordered]@{ handle = [int64]$c.NativeWindowHandle; title = $c.Name; app = $proc }
         }
         Send @{ id = $req.id; ok = $true; windows = @($out) }
+      }
+      'apps' {
+        $list = @(Get-StartApps | ForEach-Object { [ordered]@{ name = [string]$_.Name; id = [string]$_.AppID } })
+        Send @{ id = $req.id; ok = $true; apps = $list }
+      }
+      'launch' {
+        # an id from 'apps' only: the Start menu's own entry, with no arguments
+        if (-not (Get-StartApps | Where-Object { $_.AppID -ceq [string]$req.app })) { throw "That app isn't in the Start menu. Nothing was opened." }
+        Start-Process -FilePath (Join-Path $env:SystemRoot 'explorer.exe') -ArgumentList ('"shell:AppsFolder\' + [string]$req.app + '"')
+        Send @{ id = $req.id; ok = $true }
+      }
+      'media' {
+        $list = @(Sessions | ForEach-Object { [ordered]@{ app = $_.app; title = $_.title; artist = $_.artist; status = $_.status } })
+        Send @{ id = $req.id; ok = $true; media = $list }
+      }
+      'media-do' {
+        $one = Sessions | Where-Object { $_.app -ceq $req.app -and $_.title -ceq $req.title } | Select-Object -First 1
+        if (-not $one) { throw "That's no longer playing. Nothing was changed." }
+        $done = if ($req.action -eq 'pause') { Await ($one.session.TryPauseAsync()) ([bool]) } else { Await ($one.session.TryPlayAsync()) ([bool]) }
+        Send @{ id = $req.id; ok = $true; accepted = [bool]$done }
+      }
+      'alive' {
+        Send @{ id = $req.id; ok = $true; open = [bool][ClowderWin]::IsWindow([IntPtr][int64]$req.handle); title = (TitleOf $req.handle) }
       }
       'read' {
         Guard $req.handle
@@ -139,7 +186,7 @@ while ($true) {
         Guard $req.handle
         $script:target = [int64]$req.handle
         if (-not (BringFront $req.handle)) { throw "Windows didn't let Clowder bring '$(TitleOf $req.handle)' to the front. Ask the user to click on that window once, then try again. Clicking controls still works without it." }
-        Send @{ id = $req.id; ok = $true }
+        Send @{ id = $req.id; ok = $true; title = (TitleOf $req.handle) }
       }
       'click' {
         $e = $script:cache[[int]$req.index]
@@ -253,6 +300,10 @@ function start(): ChildProcessWithoutNullStreams {
     }
     pending.clear();
     proc = null;
+    // a new helper starts with no window chosen and nothing read
+    target = lastRead = 0;
+    controls.clear();
+    controlNames.clear();
   });
   return proc;
 }
@@ -271,15 +322,52 @@ function call(op: string, args: Record<string, unknown> = {}, timeoutMs = 25_000
   });
 }
 
-export async function listWindows(): Promise<string> {
+/** Titles by handle, so an approval card can name the window instead of showing a number. */
+const titles = new Map<number, string>();
+/** The window keys go to (the last one read, focused, opened or typed into), as the helper has it. */
+let target = 0;
+/** The window the numbered controls belong to. */
+let lastRead = 0;
+
+async function windows(): Promise<Win[]> {
   const res = await call("windows");
-  const list = (res.windows as { handle: number; title: string; app: string }[]) ?? [];
+  const list = (res.windows as Win[]) ?? [];
+  titles.clear();
+  for (const w of list) titles.set(w.handle, w.title);
+  return list;
+}
+
+/** The title of this window, or of the one the next keys go to; with a control, of the window that control is in. */
+export function windowTitle(handle?: number): string | undefined {
+  return titles.get(handle ?? target) || undefined;
+}
+
+export function controlWindow(): number {
+  return lastRead;
+}
+
+export async function listWindows(): Promise<string> {
+  const list = await windows();
   if (!list.length) return "No other windows are open.";
   return `Open windows (use the handle number):\n${list.map((w) => `- ${w.handle}: ${w.title}${w.app ? ` (${w.app})` : ""}`).join("\n")}`;
 }
 
 /** Names of the numbered controls from the last read, so an approval card can say what a click hits. */
 const controlNames = new Map<number, string>();
+
+/** Every numbered control from the last read. */
+const controls = new Set<number>();
+
+/** What the next step would act on, for a check before the user is asked about it. */
+export function screenNow(): ScreenNow {
+  return {
+    target,
+    controls,
+    open: async (handle) => Number.isSafeInteger(handle) && handle > 0 && (await call("alive", { handle })).open === true,
+    title: async () => String((await call("alive", { handle: target })).title ?? ""),
+    media,
+  };
+}
 
 /** The name of control [index] from the last computer_read, if it had one. */
 export function controlName(index: number): string | undefined {
@@ -290,13 +378,82 @@ export async function readWindow(handle: number): Promise<string> {
   const res = await call("read", { handle }, 40_000);
   const items = (res.items as { i: number; type: string; name: string; value: string }[]) ?? [];
   controlNames.clear();
+  controls.clear();
+  for (const it of items) controls.add(it.i);
   for (const it of items) if (it.name) controlNames.set(it.i, it.name);
+  target = lastRead = handle;
+  titles.set(handle, String(res.title ?? ""));
   const lines = items.map((it) => `[${it.i}] ${it.type}${it.name ? ` "${it.name}"` : ""}${it.value ? ` = "${it.value}"` : ""}`);
   return `${String(res.title ?? "")}\n\n${lines.length ? lines.join("\n") : "No readable controls found (some apps don't expose them)."}`;
 }
 
+const OPEN_WAIT_MS = 12_000;
+/** how long a window without the app's name is waited past, in case a better one comes */
+const OPEN_SETTLE_MS = 4_000;
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+/** Names of the Start-menu apps, for the voice word list; empty when they can't be read. */
+export async function startAppNames(): Promise<string[]> {
+  if (!computerSupported()) return [];
+  try {
+    return ((await call("apps")).apps as StartApp[]).map((a) => String(a.name ?? "")).filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
+/** the window computer_open opened last */
+let opened = 0;
+export function openedWindow(): number {
+  return opened;
+}
+
+/** Start an app from the Start menu, wait for its new window and read it. */
+export async function openApp(asked: string, signal?: AbortSignal): Promise<string> {
+  const app = pickApp((await call("apps")).apps as StartApp[], asked);
+  const before = await windows();
+  await call("launch", { app: app.id });
+  const started = Date.now();
+  let win: Win | null = null;
+  while (!win && Date.now() - started < OPEN_WAIT_MS) {
+    await sleep(300);
+    if (signal?.aborted) return `Started ${app.name}, then the run was stopped. Nothing else was done.`;
+    win = pickOpened(before, await windows(), app.name, Date.now() - started > OPEN_SETTLE_MS);
+  }
+  if (!win)
+    return `Started ${app.name}, but no new window appeared. It may have brought up a window that was already open, or still be loading: list the windows (computer_windows). If only an older window is there, it can hold the user's own work: don't type into it unless they asked for that.`;
+  if (takeoverPaused()) return `Opened ${app.name}: window ${win.handle} "${win.title}". The user started using the computer, so it wasn't brought to the front. Read it (computer_read) before you act.`;
+  // a splash screen can be gone by now, and Windows may keep another window in front: typing brings it forward again
+  await call("focus", { handle: win.handle }).catch(() => undefined);
+  let shown = await readWindow(win.handle);
+  let fresh = "";
+  // Notepad brings back the notes from last time: start an empty one, so nothing is added to the user's own
+  // with its button, which works even when Windows won't bring Notepad to the front; Ctrl+N needs it in front
+  if (/WindowsNotepad/i.test(app.id) && holdsText(shown)) {
+    const button = newTabButton(shown);
+    const started = await actingOnScreen(button ? "pointer" : "keys", () => (button ? call("click", { index: button }) : call("type", { keys: "^n" }))).then(
+      () => true,
+      () => false,
+    );
+    if (started) await sleep(300);
+    shown = await readWindow(win.handle);
+    fresh = holdsText(shown)
+      ? " It shows a note that was already there, and an empty one couldn't be started: don't type into it. Read it, and press its \"Add New Tab\" button if it has one."
+      : " It had an older note open, so an empty one was started.";
+  }
+  opened = win.handle;
+  return `Opened ${app.name} in a new window, ${win.handle}.${fresh} computer_type and computer_key now go to it.\n\n${shown}`;
+}
+
+/** Whether the document or text box in this reading has something in it. */
+function holdsText(reading: string): boolean {
+  return /^\[\d+\] (Document|Edit)\b.* = "/m.test(reading);
+}
+
 export async function focusWindow(handle: number): Promise<string> {
-  await call("focus", { handle });
+  target = handle;
+  const res = await call("focus", { handle });
+  if (res.title) titles.set(handle, String(res.title));
   return `Brought window ${handle} to the front.`;
 }
 
@@ -375,6 +532,8 @@ export async function typeText(text: string, index?: number, signal?: AbortSigna
     // only the first piece goes into the numbered control; the rest follows the caret
     const res = await call("type", { keys: sendKeysLiteral(chunks[i]!), index: i === 0 ? index : undefined });
     into = String(res.into ?? into);
+    if (i === 0 && index) target = lastRead;
+    if (res.into) titles.set(target, into);
     typed += Array.from(chunks[i]!).length;
   }
   return `Typed ${text.length} characters into ${index ? `[${index}] in ` : ""}"${into}". Read the window to check the result.`;
@@ -383,13 +542,34 @@ export async function typeText(text: string, index?: number, signal?: AbortSigna
 /** Drop the numbered controls from the last read, if the helper is running. */
 export function forgetControls(): void {
   controlNames.clear();
+  controls.clear();
   if (!proc || proc.exitCode !== null) return;
   void call("forget").catch(() => undefined);
 }
 
 export async function pressKey(combo: string): Promise<string> {
   const res = await call("type", { keys: keyCombo(combo) });
-  return `Pressed ${combo} in "${String(res.into ?? "the window")}".`;
+  return `Pressed ${combo} in "${String(res.into ?? "the window")}". That only says the key was sent: read the window to see what it did before you tell the user it's done.`;
+}
+
+async function media(): Promise<Media[]> {
+  return ((await call("media")).media as Media[]) ?? [];
+}
+
+/** Pause or play a video or music, and report what Windows says happened; no action: what there is. */
+export async function controlMedia(action: MediaAction | "list", which?: string): Promise<string> {
+  const all = await media();
+  if (action === "list") return mediaList(all);
+  const m = pickMedia(all, action, which);
+  await call("media-do", { app: m.app, title: m.title, action });
+  // a browser takes a moment to say it has changed
+  let after = "";
+  for (let i = 0; i < 8; i++) {
+    await sleep(250);
+    after = (await media()).find((x) => x.app === m.app && x.title === m.title)?.status ?? "";
+    if ((after === "Playing") === (action === "play") && after) break;
+  }
+  return mediaResult(m, action, after);
 }
 
 export function stopComputer(): void {

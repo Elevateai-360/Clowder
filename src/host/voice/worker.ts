@@ -2,7 +2,7 @@
 // "init" (with the audio MessagePort), then 16 kHz mono frames arrive on that
 // port; wake/heard/nothing events go back over the parent port. Voiceprint
 // enrolment (enroll-start/enroll-stop) answers with enrolled/enroll-failed.
-import { AUDIO_FORMAT_ERROR, FRAME, Pipeline, type PipelineEvent } from "./pipeline";
+import { AUDIO_FORMAT_ERROR, FRAME, Pipeline, type Engines, type PipelineEvent } from "./pipeline";
 import { createEngines, type EngineDirs } from "./sherpaEngines";
 import type { VoiceResult } from "../../lib/voiceCheck";
 
@@ -10,15 +10,19 @@ export type ToWorker =
   | { type: "init"; dirs: EngineDirs; scratch: string; voiceprint?: number[] } // with the audio MessagePort in ports[0]
   | { type: "speaking"; on: boolean }
   | { type: "follow-up" }
+  | { type: "cancel" }
   | { type: "set-voiceprint"; vector: number[] | null }
   | { type: "enroll-start" }
-  | { type: "enroll-stop" };
+  | { type: "enroll-stop" }
+  | { type: "hotwords"; list: string[] }
+  /** cloud recognition on: heard carries the request audio */
+  | { type: "send-audio"; on: boolean };
 export type FromWorker =
   | { type: "ready" }
   | { type: "audio" } // once, on the first well-formed audio frame
   | { type: "wake" }
-  | { type: "heard"; text: string; seconds: number; followUp: boolean; voice: VoiceResult; score: number | null }
-  | { type: "nothing"; followUp: boolean }
+  | { type: "heard"; text: string; seconds: number; followUp: boolean; voice: VoiceResult; score: number | null; endedMs: number; wakeConfirmed: boolean; audio?: Float32Array }
+  | { type: "nothing"; followUp: boolean; heard?: string }
   | { type: "enrolled"; vector: number[]; seconds: number }
   | { type: "enroll-failed"; message: string }
   | { type: "error"; message: string };
@@ -38,13 +42,14 @@ const describe = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 function toMessage(ev: PipelineEvent): FromWorker {
   if (ev.kind === "wake") return { type: "wake" };
-  if (ev.kind === "heard") return { type: "heard", text: ev.text, seconds: ev.seconds, followUp: ev.followUp, voice: ev.voice, score: ev.score };
+  if (ev.kind === "heard") return { type: "heard", text: ev.text, seconds: ev.seconds, followUp: ev.followUp, voice: ev.voice, score: ev.score, endedMs: ev.endedMs, wakeConfirmed: ev.wakeConfirmed, ...(ev.audio ? { audio: ev.audio } : {}) };
   if (ev.kind === "enrolled") return { type: "enrolled", vector: ev.vector, seconds: ev.seconds };
   if (ev.kind === "enroll-failed") return { type: "enroll-failed", message: ev.message };
-  return { type: "nothing", followUp: ev.followUp };
+  return { type: "nothing", followUp: ev.followUp, heard: ev.heard };
 }
 
 let pipeline: Pipeline | null = null;
+let engines: Engines | null = null;
 
 parent.on("message", (e) => {
   const msg = e.data;
@@ -56,7 +61,8 @@ parent.on("message", (e) => {
       return;
     }
     try {
-      pipeline = new Pipeline(createEngines(msg.dirs, msg.scratch), () => performance.now());
+      engines = createEngines(msg.dirs, msg.scratch);
+      pipeline = new Pipeline(engines, () => performance.now());
       if (msg.voiceprint) pipeline.setVoiceprint(Float32Array.from(msg.voiceprint));
     } catch (err) {
       send({ type: "error", message: describe(err) });
@@ -89,6 +95,9 @@ parent.on("message", (e) => {
     send({ type: "ready" });
   } else if (msg.type === "speaking") pipeline?.setSpeaking(msg.on);
   else if (msg.type === "follow-up") pipeline?.openFollowUp();
+  else if (msg.type === "cancel") pipeline?.cancel();
+  else if (msg.type === "hotwords") engines?.transcriber.setHotwords?.(msg.list);
+  else if (msg.type === "send-audio") pipeline?.setSendAudio(msg.on);
   else if (msg.type === "set-voiceprint") pipeline?.setVoiceprint(msg.vector ? Float32Array.from(msg.vector) : null);
   else if (msg.type === "enroll-start") pipeline?.startEnroll();
   else if (msg.type === "enroll-stop") {

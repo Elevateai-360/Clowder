@@ -4,10 +4,13 @@
  * interfaces below; a utility process feeds push() with 100 ms frames.
  */
 
+import { justAnOpening, looksFinished } from "../../lib/endOfSpeech";
 import { cosine, ENROLL_MIN_SECONDS, ENROLL_SECONDS, MIN_CHECK_SECONDS, voiceResult, type VoiceResult } from "../../lib/voiceCheck";
 
 export const SAMPLE_RATE = 16000;
 export const FRAME = 1600; // 100 ms
+/** The VAD hands over a segment only after this much silence, so the speech in it ended this long ago. */
+export const VAD_SILENCE_MS = 600;
 /** The worker's one-time report when a frame isn't a 1600-sample Float32Array. */
 export const AUDIO_FORMAT_ERROR = "Audio frames arrived in an unexpected format.";
 
@@ -23,6 +26,8 @@ export interface Vad {
 }
 export interface Transcriber {
   transcribe(audio: Float32Array): string;
+  /** Names to lean towards (agents, apps, "Chief"); replaces the last list. */
+  setHotwords?(phrases: string[]): void;
 }
 /** Turns speech into a voice fingerprint (L2-normalised), for the voice check. */
 export interface Speaker {
@@ -37,14 +42,19 @@ export interface Engines {
 
 export type PipelineEvent =
   | { kind: "wake" }
-  | { kind: "heard"; text: string; seconds: number; followUp: boolean; voice: VoiceResult; score: number | null }
-  | { kind: "nothing"; followUp: boolean }
+  | { kind: "heard"; text: string; seconds: number; followUp: boolean; voice: VoiceResult; score: number | null; endedMs: number; wakeConfirmed: boolean; /** the request audio, only while cloud recognition is on */ audio?: Float32Array }
+  /** heard: the words after a wake, when there were any. Only ever the wake phrase itself: more would be a request */
+  | { kind: "nothing"; followUp: boolean; heard?: string }
   | { kind: "enrolled"; vector: number[]; seconds: number }
   | { kind: "enroll-failed"; message: string };
 
 export interface PipelineTimes {
   /** Silence after the last speech that ends a request. */
   quietMs: number;
+  /** Silence after which a sentence that sounds finished ends the request already; null = always wait quietMs. */
+  earlyMs: number | null;
+  /** the wait after only "can you tell me": the rest is still coming */
+  openingMs: number;
   /** Hard cap on one request. */
   maxMs: number;
   /** Give up when nothing is said after the wake. */
@@ -55,10 +65,10 @@ export interface PipelineTimes {
   echoTailMs: number;
 }
 
-export const DEFAULT_TIMES: PipelineTimes = { quietMs: 1500, maxMs: 20000, noSpeechMs: 8000, followUpMs: 8000, echoTailMs: 300 };
+export const DEFAULT_TIMES: PipelineTimes = { quietMs: 1500, openingMs: 3000, earlyMs: 1100, maxMs: 20000, noSpeechMs: 8000, followUpMs: 8000, echoTailMs: 300 };
 
 const FILLER = String.raw`(?:um+|uh+|er+|ah+|hmm+)`;
-const WAKE_RE = new RegExp(String.raw`\bhey[\s,.]+(?:${FILLER}[\s,.]+)?(?:chief|chef)\b[\s,.!?;:-]*`, "i");
+const WAKE_RE = new RegExp(String.raw`(?:(?:\bh[ea]y|^\s*hi)[\s,.]+(?:${FILLER}[\s,.]+)?(?:chief|chef|chaif)\b[\s,.!?;:-]*)+`, "i");
 const LEADING_FILLER = new RegExp(String.raw`^(?:${FILLER}\b[\s,.!?;:-]*)+`, "i");
 
 /** Drop everything up to and including the first "hey (uh) chief" (speech caught before the wake
@@ -69,19 +79,28 @@ export function stripWake(text: string): string {
   return rest.replace(LEADING_FILLER, "").trim();
 }
 
+/** Was the wake phrase really said? False for a false wake (a TV, a conversation). */
+export function hasWake(text: string): boolean {
+  return WAKE_RE.test(text);
+}
+
 type State =
   | { mode: "listening" }
-  | { mode: "collecting"; since: number; parts: Float32Array[]; lastSpeech: number; followUp: boolean };
+  | { mode: "collecting"; since: number; parts: Float32Array[]; lastSpeech: number; endedAt: number; followUp: boolean; early: { parts: number; text: string } | null };
 
 export class Pipeline {
   private state: State = { mode: "listening" };
+  /** ms of audio received: every wait is counted in it, so a slow transcription can't distort one */
+  private audioMs = 0;
   private speaking = false;
   private echoUntil = 0;
   private voiceprint: Float32Array | null = null;
   private enrolling: { since: number; parts: Float32Array[] } | null = null;
+  private sendAudio = false;
 
   constructor(
     private readonly engines: Engines,
+    /** the real clock, only to tell how long the user has been waiting (endedMs) */
     private readonly now: () => number,
     private readonly times: PipelineTimes = DEFAULT_TIMES,
   ) {}
@@ -91,7 +110,7 @@ export class Pipeline {
     this.speaking = on;
     // a request or follow-up being collected now would pick up Clowder's own voice: drop it
     if (on && this.state.mode === "collecting") this.back();
-    if (!on) this.echoUntil = this.now() + this.times.echoTailMs;
+    if (!on) this.echoUntil = this.audioMs + this.times.echoTailMs;
     this.engines.spotter.reset();
   }
 
@@ -99,6 +118,13 @@ export class Pipeline {
   openFollowUp(): void {
     this.engines.vad.reset();
     this.start(true);
+  }
+
+  /** Stopped by the user: forget what is being said right now, without reporting it. */
+  cancel(): void {
+    if (this.state.mode !== "collecting") return;
+    this.engines.vad.reset();
+    this.back();
   }
 
   /** The owner's voiceprint, or null when there is none (or it was deleted): applies from the next request. */
@@ -110,7 +136,7 @@ export class Pipeline {
   startEnroll(): void {
     this.back();
     this.engines.vad.reset();
-    this.enrolling = { since: this.now(), parts: [] };
+    this.enrolling = { since: this.audioMs, parts: [] };
   }
 
   /** End enrolment: a voiceprint from the speech heard, or why there isn't one. */
@@ -131,8 +157,14 @@ export class Pipeline {
     return { kind: "enrolled", vector, seconds: Math.round(seconds * 10) / 10 };
   }
 
+  /** Cloud recognition on: each heard carries the request audio (the same audio this PC transcribed). */
+  setSendAudio(on: boolean): void {
+    this.sendAudio = on;
+  }
+
   push(frame: Float32Array): PipelineEvent[] {
-    const t = this.now();
+    this.audioMs += (FRAME / SAMPLE_RATE) * 1000;
+    const t = this.audioMs;
     const segments = this.engines.vad.accept(frame);
     if (this.enrolling) {
       // the Chief's own voice (a card or reply read aloud meanwhile) must not become part of the voiceprint
@@ -152,15 +184,28 @@ export class Pipeline {
 
     for (const seg of segments) {
       s.parts.push(seg);
-      s.lastSpeech = t;
+      s.lastSpeech = t - VAD_SILENCE_MS;
+      s.endedAt = this.now() - VAD_SILENCE_MS;
     }
-    if (this.engines.vad.speaking()) s.lastSpeech = t;
+    if (this.engines.vad.speaking()) {
+      s.lastSpeech = t;
+      s.endedAt = this.now();
+    }
 
     const heard = s.parts.length > 0;
-    if (t - s.since >= this.times.maxMs) return [heard ? this.finish(s) : this.giveUp(s)];
+    if (t - s.since >= this.times.maxMs) return [heard ? this.finish(s, true) : this.giveUp(s)];
     if (heard) {
-      if (!this.engines.vad.speaking() && t - s.lastSpeech >= this.times.quietMs) return [this.finish(s)];
-      return [];
+      if (this.engines.vad.speaking()) return [];
+      const quiet = t - s.lastSpeech;
+      if (quiet < Math.min(this.times.quietMs, this.times.earlyMs ?? Infinity)) return [];
+      const fresh = s.early?.parts !== s.parts.length;
+      if (fresh) s.early = { parts: s.parts.length, text: this.engines.transcriber.transcribe(join(s.parts)) };
+      const said = s.early!.text;
+      const rest = stripWake(said);
+      // only "Hey Chief" so far: the user is drawing breath, or waiting for the chime
+      // (in a reply window too: calling it again is starting over)
+      if (!rest && hasWake(said)) return quiet >= this.times.noSpeechMs ? [this.giveUp(s)] : [];
+      return quiet >= (justAnOpening(rest) ? this.times.openingMs : this.times.quietMs) || (fresh && looksFinished(rest)) ? [this.finish(s)] : [];
     }
     const wait = s.followUp ? this.times.followUpMs : this.times.noSpeechMs;
     if (t - s.lastSpeech >= wait) return [this.giveUp(s)];
@@ -168,8 +213,8 @@ export class Pipeline {
   }
 
   private start(followUp: boolean): void {
-    const t = this.now();
-    this.state = { mode: "collecting", since: t, parts: [], lastSpeech: t, followUp };
+    const t = this.audioMs;
+    this.state = { mode: "collecting", since: t, parts: [], lastSpeech: t, endedAt: this.now(), followUp, early: null };
     this.engines.spotter.reset();
   }
 
@@ -178,23 +223,29 @@ export class Pipeline {
     this.engines.spotter.reset();
   }
 
-  private finish(s: Extract<State, { mode: "collecting" }>): PipelineEvent {
+  /** `cut`: the user was still talking at the time limit. */
+  private finish(s: Extract<State, { mode: "collecting" }>, cut = false): PipelineEvent {
     const audio = join(s.parts);
     this.back();
-    const text = stripWake(this.engines.transcriber.transcribe(audio));
-    if (!text) return { kind: "nothing", followUp: s.followUp }; // "Hey Chief." on its own: nothing to do
+    const said = s.early?.parts === s.parts.length ? s.early.text : this.engines.transcriber.transcribe(audio);
+    const text = stripWake(said);
+    if (!text) return this.nothing(s, said); // "Hey Chief." on its own: nothing to do
     const exact = audio.length / SAMPLE_RATE;
     // the whole request is scored (wake word included: it's the owner's voice too)
     const score =
       this.voiceprint && this.engines.speaker && exact >= MIN_CHECK_SECONDS
         ? Math.round(cosine(this.engines.speaker.embed(audio), this.voiceprint) * 100) / 100
         : null;
-    return { kind: "heard", text, seconds: Math.round(exact * 10) / 10, followUp: s.followUp, voice: voiceResult(score, exact), score };
+    return { kind: "heard", text, seconds: Math.round(exact * 10) / 10, followUp: s.followUp, voice: voiceResult(score, exact), score, endedMs: Math.max(0, Math.round(this.now() - s.endedAt)), wakeConfirmed: !cut && (s.followUp || hasWake(said)), ...(this.sendAudio ? { audio } : {}) };
   }
 
   private giveUp(s: Extract<State, { mode: "collecting" }>): PipelineEvent {
     this.back();
-    return { kind: "nothing", followUp: s.followUp };
+    return this.nothing(s, s.early?.text);
+  }
+
+  private nothing(s: Extract<State, { mode: "collecting" }>, said?: string): PipelineEvent {
+    return { kind: "nothing", followUp: s.followUp, ...(said && !s.followUp ? { heard: said } : {}) };
   }
 }
 

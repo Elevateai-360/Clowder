@@ -171,6 +171,8 @@ function sharedBot(bot: Bot): SharedBot {
 
 function cleanMessage(m: Message): Message {
   const { runId: _r, runDone: _d, streaming: _s, cost: _c, ...rest } = m;
+  // tool inputs are for this computer's own replies, so they aren't shared
+  if (rest.tools) rest.tools = rest.tools.map(({ input: _i, ...t }) => t);
   return structuredClone(rest);
 }
 

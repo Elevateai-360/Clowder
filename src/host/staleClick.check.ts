@@ -7,7 +7,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { clickControl, initComputer, listWindows, readWindow, stopComputer } from "./computer";
+import { clickControl, initComputer, screenNow, listWindows, readWindow, stopComputer } from "./computer";
 
 const TITLE = "Clowder stale-click fixture";
 // WPF: its buttons show up as Buttons in UI Automation (WinForms buttons show up as Panes)
@@ -44,6 +44,10 @@ async function main(): Promise<void> {
       if (m) handle = Number(m[1]);
     }
     assert.ok(handle, "fixture window didn't appear");
+    // before anything is read: this window is open, nothing is chosen, and a made-up number isn't a window
+    assert.equal(await screenNow().open(handle), true);
+    assert.equal(await screenNow().open(1), false);
+    assert.equal(screenNow().target, 0);
     // the form may still be laying out its buttons
     let read = "";
     for (let i = 0; i < 20 && !/Button "Save"/.test(read); i++) {
@@ -54,6 +58,8 @@ async function main(): Promise<void> {
     const [rename, save, remove] = [index("Rename"), index("Save"), index("Remove me")];
     assert.ok(rename && save && remove, `controls not found in:\n${read}`);
 
+    assert.equal(screenNow().target, handle);
+    assert.ok(screenNow().controls.has(save));
     await clickControl(rename); // renames "Save" to "Delete all" and removes "Remove me"
     await new Promise((r) => setTimeout(r, 300));
 

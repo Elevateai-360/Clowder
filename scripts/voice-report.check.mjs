@@ -1,6 +1,6 @@
 // Run: node scripts/voice-report.check.mjs
 import assert from "node:assert/strict";
-import { summarise } from "./voice-report.mjs";
+import { summarise, summariseTimings } from "./voice-report.mjs";
 
 const t0 = Date.UTC(2026, 11, 16, 10, 0, 0);
 const voice = (min, outcome, summary) => JSON.stringify({ kind: "voice", source: "voice", outcome, summary, at: t0 + min * 60000 });
@@ -36,4 +36,15 @@ assert.ok(!out.includes("0.99"), "non-voice entries skipped");
 assert.equal((summarise(lines, t0 + 11 * 60000).match(/^Session \d/gm) ?? []).length, 1);
 assert.equal(summarise([]), "No voice entries.");
 assert.equal(summarise(["garbage", JSON.stringify({ kind: "tool", at: 1 })]), "No voice entries.");
+
+// how long each stage took (voice-timing.jsonl)
+const timing = (o) => JSON.stringify({ at: t0, mode: "strict", model: "m", stage: "act", ...o });
+const times = summariseTimings([timing({ textMs: 1000, firstWordMs: 3000 }), timing({ textMs: 1200 }), timing({ textMs: 5000, pillMs: 90 }), "{broken"]);
+console.log(times);
+assert.match(times, /text ready +3 +1\.2 s +5\.0 s/);
+assert.match(times, /first spoken word +1 +3\.0 s +3\.0 s/);
+assert.match(times, /wake to pill +1 +0\.1 s +0\.1 s/);
+assert.ok(!times.includes("first tool"), "stages nobody reached are left out");
+assert.equal(summariseTimings([timing({ textMs: 1000 })], t0 + 1), "No timings yet.");
+assert.equal(summariseTimings([]), "No timings yet.");
 console.log("voice-report checks passed");

@@ -29,7 +29,8 @@ export function speakable(text: string): string {
 
 let speaking: SpeechSynthesisUtterance | null = null;
 
-export function speak(text: string, voiceName?: string): Promise<void> {
+/** Read text aloud. onStart: the sound has begun. */
+export function speak(text: string, voiceName?: string, onStart?: () => void): Promise<void> {
   if (typeof speechSynthesis === "undefined") return Promise.resolve();
   stopSpeaking();
   const u = new SpeechSynthesisUtterance(speakable(text));
@@ -37,6 +38,7 @@ export function speak(text: string, voiceName?: string): Promise<void> {
   if (v) u.voice = v;
   u.rate = 1.03;
   speaking = u;
+  if (onStart) u.onstart = () => onStart();
   return new Promise((resolve) => {
     u.onend = () => resolve();
     u.onerror = (e) => {

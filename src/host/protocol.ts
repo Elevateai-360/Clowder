@@ -288,7 +288,7 @@ export const TOOL_LABELS: Record<string, string> = {
 };
 
 const BROWSER_ACT = new Set(["browser_click", "browser_type", "browser_scroll", "browser_back"]);
-const COMPUTER_ACT = new Set(["computer_focus", "computer_click", "computer_type", "computer_key"]);
+const COMPUTER_ACT = new Set(["computer_open", "computer_media", "computer_focus", "computer_click", "computer_type", "computer_key"]);
 
 export function toolKeyFor(name: string, mcpServerId?: string): string {
   if (mcpServerId) return `mcp.${mcpServerId}`;

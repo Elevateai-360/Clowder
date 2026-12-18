@@ -34,16 +34,21 @@ assert.equal(alwaysConfirm("cli.codex", "Edit notes.md", ""), "command");
 assert.equal(alwaysConfirm("computer.act", "computer_key enter", undefined), "send"); // Enter sends as a Send button does
 assert.equal(alwaysConfirm("computer.act", "computer_key ctrl+enter", undefined), "send");
 assert.equal(alwaysConfirm("computer.act", "computer_key ctrl+s", undefined), null);
+// the summary names the window the key goes to
+assert.equal(alwaysConfirm("computer.act", 'computer_key enter in "Untitled - Notepad"', undefined), "send");
+assert.equal(alwaysConfirm("computer.act", 'computer_key ctrl+s in "enter - Notepad"', undefined), null);
+// opening an app sends nothing, but a terminal runs commands
+assert.equal(alwaysConfirm("computer.act", 'computer_open "Notepad"', undefined), null);
+for (const shell of ["Terminal", "Command Prompt", "Windows PowerShell 5.1", "Git Bash", "cmd.exe", "wt", "Node.js command prompt", "Registry Editor", "Ubuntu"])
+  assert.equal(alwaysConfirm("computer.act", `computer_open "${shell}"`, undefined), "command", shell);
 assert.equal(alwaysConfirm("computer.act", 'computer_type "hi"', "hi\n"), "send"); // a newline is typed as Enter
 assert.equal(alwaysConfirm("browser.act", 'browser_type "On my way" into [4] + Enter', "On my way"), "send");
 assert.equal(alwaysConfirm("browser.act", 'browser_type "On my way" into [4]', "On my way"), null);
 assert.equal(alwaysConfirm("computer.act", "computer_click control [9]", undefined), "click"); // no name known: ask anyway
 assert.equal(alwaysConfirm("browser.act", "browser_click element [2]", undefined), "click");
-assert.equal(alwaysConfirm("cloud.act", "cloud_click click 100, 200", "Click at 100, 200 on the cloud desktop"), null); // the agent's own computer
 assert.equal(alwaysConfirm("cloud.act", "cloud_scroll scroll down 3", "Scroll down on the cloud desktop"), null);
 assert.equal(alwaysConfirm("cloud.act", "cloud_key Return", "Press Return on the cloud desktop"), "send");
 assert.equal(alwaysConfirm("cloud.act", "cloud_type type 3 characters", "Type on the cloud desktop: hi\n"), "send");
-assert.equal(alwaysConfirm("remote.act", "cloud_click click 1, 2", "Click at 1, 2 on My computer"), null);
 assert.equal(CONFIRM_VERB.click, "click");
 assert.equal(CONFIRM_VERB.pay, "pay for");
 assert.equal(CONFIRM_VERB.command, "run a command for");
@@ -58,3 +63,28 @@ assert.equal(
 assert.equal(alwaysConfirm("mcp.gmail", "mcp_gmail_list_drafts Gmail · list_drafts", '{"q":"reply to Sam"}'), null);
 assert.equal(alwaysConfirm("mcp.files", "mcp_files_find_and_delete Files · find_and_delete", "{}"), "delete"); // an action word in the name still wins
 console.log("voiceRisk read-tool checks passed");
+
+// 2026-12-17 voice feel: clicks that commit to something ask, on any computer
+const cloud = (d: string) => alwaysConfirm("cloud.act", "cloud_click " + d, "");
+assert.equal(cloud('click "Send button" at 100, 200'), "send");
+assert.equal(cloud('double-click "Send button" at 100, 200'), "send");
+assert.equal(cloud('click "Place order" at 1, 2'), "pay");
+assert.equal(cloud('click "Confirm booking" at 1, 2'), "click");
+assert.equal(cloud('click "Search box" at 1, 2'), null);
+assert.equal(cloud("click 100, 200"), "click"); // not described: ask anyway
+assert.equal(cloud('click "the button" at 1, 2'), "click"); // says nothing about what it does
+assert.equal(cloud('click "" at 1, 2'), "click");
+for (const n of ["Confirm", "Book now", "Reserve", "Order", "OK", "Okay", "Yes", "Apply", "I agree", "Accept", "Proceed", "Subscribe", "Sign", "Finish"])
+  assert.equal(alwaysConfirm("computer.act", `computer_click control [1] "${n}"`), "click", n);
+assert.equal(alwaysConfirm("browser.act", 'browser_click element [2] "Confirm"'), "click");
+assert.equal(alwaysConfirm("browser.act", 'browser_click element [2] "送信"'), "click"); // a name these words can't judge
+assert.equal(alwaysConfirm("computer.act", 'computer_click control [3] "Bold"'), null);
+assert.equal(alwaysConfirm("computer.act", 'computer_click control [3] "7"'), null);
+// where it is or what it looks like says nothing about what it does
+for (const d of ["blue button", "button at the bottom right", "paper plane icon", "the large round button in the corner", "arrow icon", "second button on the left"])
+  assert.equal(cloud(`click "${d}" at 1, 2`), "click", d);
+for (const d of ["Allow", "Authorize", "Continue", "Done", "Save", "Approve", "Connect"]) assert.equal(cloud(`click "${d}" at 1, 2`), "click", d);
+for (const d of ["File menu", "blue Inbox tab", "Search box at the top"]) assert.equal(cloud(`click "${d}" at 1, 2`), null, d);
+// too long to be shown in full: the end could say anything
+assert.equal(cloud(`click "${"a b ".repeat(80).slice(0, 300)}" at 1, 2`), "click");
+console.log("voiceRisk click checks passed");

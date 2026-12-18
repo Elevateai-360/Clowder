@@ -4,11 +4,12 @@ import type { VoiceListenStatus } from "../lib/voiceListen";
 const ITEM = "block w-full px-3 py-1.5 text-left text-[12px] text-ink-secondary transition-colors hover:bg-white/[0.07] hover:text-ink";
 
 /** Accessible name for the dot: the muted state must not rely on colour alone. */
-export function dotLabel(muted: boolean): string {
+export function dotLabel(muted: boolean, inUse = false): string {
+  if (inUse) return "Hey Chief is in use";
   return muted ? "Hey Chief is muted" : "Listening for Hey Chief";
 }
 
-/** Title-bar dot: red while "Hey Chief" listens, grey while muted. Click for mute and off. */
+/** Title-bar dot: red while "Hey Chief" listens, grey while muted, ringed while it is in use. Click for mute and off. */
 export function ListeningDot() {
   // Windows-only for now: elsewhere the dot never shows
   const api = typeof window === "undefined" || window.desktop?.platform !== "win32" ? undefined : window.desktop?.voiceListen;
@@ -54,6 +55,7 @@ export function ListeningDot() {
   const phase = status?.phase;
   if (!api || (phase !== "listening" && phase !== "muted")) return null;
   const muted = phase === "muted";
+  const inUse = status?.inUse === true;
   const run = (fn: () => Promise<unknown>) => {
     close();
     void fn().catch(() => undefined);
@@ -65,13 +67,13 @@ export function ListeningDot() {
         ref={trigger}
         type="button"
         onClick={() => setOpen((o) => !o)}
-        aria-label={dotLabel(muted)}
-        title={dotLabel(muted)}
+        aria-label={dotLabel(muted, inUse)}
+        title={dotLabel(muted, inUse)}
         aria-controls="voice-dot-panel"
         aria-expanded={open}
         className="grid size-[22px] place-items-center rounded-md transition-colors hover:bg-white/[0.07]"
       >
-        <span className={`size-2 rounded-full transition-colors duration-150 ${muted ? "bg-white/35" : "bg-[#ef4444]"}`} />
+        <span className={`size-2 rounded-full transition-[background-color,box-shadow] duration-150 ${inUse ? "shadow-[0_0_0_2px_rgba(255,255,255,0.45)]" : ""} ${muted ? "bg-white/35" : "bg-[#ef4444]"}`} />
       </button>
       {open && (
         <div id="voice-dot-panel" className="select-pop absolute right-0 top-full z-50 mt-1 w-48 overflow-hidden rounded-[10px] bg-card py-1 shadow-lg ring-1 ring-white/[0.08]">

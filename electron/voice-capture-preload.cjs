@@ -10,6 +10,9 @@ contextBridge.exposeInMainWorld("voiceCapture", {
   started(info) {
     ipcRenderer.send("voice:capture-started", { fallback: !!(info && info.fallback === true) });
   },
+  onChime(cb) {
+    ipcRenderer.on("voice:chime", (_e, samples) => cb(samples));
+  },
   failed(reason, message) {
     ipcRenderer.send("voice:capture-failed", reason, String(message || ""));
   },

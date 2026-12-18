@@ -1,6 +1,6 @@
 // Run: npx esbuild src/lib/voiceCheck.check.ts --bundle --platform=node --outfile=node_modules/.cache/voiceCheck.cjs && node node_modules/.cache/voiceCheck.cjs
 import assert from "node:assert/strict";
-import { answerVerdict, voiceGate, heardScoreLabel, missAudited, answerNoteFor, cosine, ENROLL_SENTENCES, refusalLine, requestVerdict, voiceResult, voiceSummary } from "./voiceCheck";
+import { judgedVoice, answerVerdict, voiceGate, heardScoreLabel, missAudited, missLine, answerNoteFor, cosine, ENROLL_SENTENCES, refusalLine, requestVerdict, voiceResult, voiceSummary } from "./voiceCheck";
 
 assert.ok(Math.abs(cosine([1, 0], [1, 0]) - 1) < 1e-9);
 assert.equal(cosine([1, 0], [0, 1]), 0);
@@ -10,6 +10,19 @@ assert.equal(voiceResult(0.82, 4), "match");
 assert.equal(voiceResult(0.2, 4), "no-match");
 assert.equal(voiceResult(0.9, 1.2), "unknown"); // too short to judge
 assert.equal(voiceResult(null, 4), "unknown");
+// 18 Dec: the owner's "Hm. Yes." scored 0.48 and was refused as a stranger. A short yes that nearly matches can't be told
+const heardYes = { said: "yes", voice: "no-match", score: 0.48, seconds: 2 } as const;
+assert.equal(judgedVoice(heardYes), "unknown");
+assert.equal(judgedVoice({ ...heardYes, score: 0.35 }), "unknown");
+assert.equal(judgedVoice({ ...heardYes, score: 0.34 }), "no-match", "a clearly different voice is still refused");
+assert.equal(judgedVoice({ ...heardYes, seconds: 3 }), "no-match", "long enough to judge");
+assert.equal(judgedVoice({ ...heardYes, said: "other" }), "no-match", "a request isn't a yes, however short");
+assert.equal(judgedVoice({ ...heardYes, voice: "match", score: 0.7 }), "match");
+assert.equal(judgedVoice({ ...heardYes, voice: "unknown", score: null }), "unknown");
+// it then follows whoever made the request
+for (const [requestVoice, verdict] of [["match", "approve"], ["no-match", "ask-again"], ["unknown", "ask-again"]] as const)
+  assert.equal(answerVerdict({ answer: "yes", voice: judgedVoice(heardYes), requestVoice, hasPrint: true, strictness: "normal" }), verdict);
+assert.equal(answerVerdict({ answer: "yes", voice: judgedVoice(heardYes), requestVoice: "match", hasPrint: true, strictness: "strict", category: "send" }), "needs-tap");
 
 // requests
 assert.equal(requestVerdict({ voice: "no-match", hasPrint: true, strictness: "normal" }), "ignore");
@@ -19,7 +32,7 @@ assert.equal(requestVerdict({ voice: "unknown", hasPrint: true, strictness: "str
 assert.equal(requestVerdict({ voice: "no-match", hasPrint: false, strictness: "strict" }), "accept");
 
 // answers: a guest's short yes follows the request, a guest's long yes is refused, "no" always counts
-const base = { hasPrint: true, strictness: "normal" as const };
+const base = { woken: false, again: false, hasPrint: true, strictness: "normal" as const };
 assert.equal(answerVerdict({ ...base, answer: "yes", voice: "unknown", requestVoice: "match" }), "approve");
 assert.equal(answerVerdict({ ...base, answer: "yes", voice: "unknown", requestVoice: "no-match" }), "ask-again");
 assert.equal(answerVerdict({ ...base, answer: "yes", voice: "no-match", requestVoice: "match" }), "ask-again");
@@ -43,7 +56,7 @@ assert.equal(ENROLL_SENTENCES.length, 6);
 
 // voiceGate: what the bridge does with each thing heard (final review fixes I1, I2)
 {
-  const base = { hasPrint: true, strictness: "normal" as const, score: 0.2 };
+  const base = { woken: false, again: false, hasPrint: true, strictness: "normal" as const, score: 0.2 };
   // I2: "stop" always gets through, whoever says it, and doesn't change the request's voice
   for (const answering of [true, false]) {
     const g = voiceGate({ ...base, said: "stop", answering, newRequest: true, voice: "no-match", requestVoice: "match" });
@@ -80,6 +93,8 @@ assert.equal(heardScoreLabel("match", 0.823), "match 0.82");
 assert.equal(heardScoreLabel("no-match", 0.2), "no-match 0.20");
 assert.equal(heardScoreLabel("unknown", null), "");
 assert.equal(missAudited(false), true, "a wake that heard nothing is logged");
+assert.equal(missLine("Hey Chief."), 'Voice wake: nothing heard after "Hey Chief."');
+assert.equal(missLine(undefined), "Voice wake: nothing heard, no words at all");
 assert.equal(missAudited(true), false, "a follow-up window passing in silence isn't a false wake");
 
 // final review I1: the note on a spoken approval is the voice that decided it, whatever the window
@@ -88,3 +103,21 @@ assert.equal(answerNoteFor(true, "unknown", null, false), "(no voiceprint)");
 assert.equal(answerNoteFor(false, "match", 0.82, true), "", "no card awaited: no note to carry over");
 
 console.log("voiceCheck checks passed");
+
+// "Only me": a new request too short to judge isn't started; it's asked for once more, then refused
+{
+  const ask = { said: "other" as const, answering: false, newRequest: true, voice: "unknown" as const, score: null, requestVoice: "unknown" as const, hasPrint: true, strictness: "strict" as const, woken: true, again: false };
+  assert.equal(voiceGate(ask).kind, "sayAgain");
+  assert.equal(voiceGate({ ...ask, said: "yes" }).kind, "sayAgain"); // "Hey Chief, yes" starts a request too
+  const refused = voiceGate({ ...ask, woken: false, again: true });
+  assert.equal(refused.kind, "refuse");
+  assert.match(refused.note ?? "", /unknown, ignored/);
+  assert.equal(voiceGate({ ...ask, voice: "match", score: 0.8, woken: false, again: true }).kind, "pass");
+  assert.equal(voiceGate({ ...ask, voice: "no-match", score: 0.1 }).kind, "refuse");
+  // as before: the reply window, "stop", the other levels, no voiceprint
+  assert.equal(voiceGate({ ...ask, woken: false }).kind, "pass");
+  assert.equal(voiceGate({ ...ask, said: "stop" }).kind, "pass");
+  assert.equal(voiceGate({ ...ask, strictness: "normal" }).kind, "pass");
+  assert.equal(voiceGate({ ...ask, hasPrint: false }).kind, "pass");
+  console.log("voiceCheck say-again checks passed");
+}

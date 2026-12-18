@@ -4,6 +4,7 @@
  * wrapped by the engine with a permission check and an audit entry; nothing
  * here decides whether it is allowed.
  */
+import { CLICK_NAME_MAX } from "../lib/voiceRisk";
 import type { ClientTool, ToolSet } from "../lib/tools";
 import { callTool, listTools, type McpTool } from "../lib/mcp";
 import type { McpServer } from "../types";
@@ -329,7 +330,13 @@ let workspaceQuery: ((sql: string) => Promise<string>) | null = null;
 /** The page answers queries: the data lives there, and its sandbox has no file access. */
 /** ' "Name"' for a click's summary (the always-confirm list reads it), or nothing. */
 function quoted(name: string | undefined): string {
-  return name ? ` "${name.replace(/"/g, "'").slice(0, 80)}"` : "";
+  return name ? ` "${name.replace(/"/g, "'").slice(0, CLICK_NAME_MAX)}"` : "";
+}
+
+/** ' in "Untitled - Notepad"': where the keys will go, so nobody is asked to approve a bare "enter". */
+function inWindow(handle?: number): string {
+  const title = quoted(computer.windowTitle(handle)?.replace(/\s+/g, " "));
+  return title ? " in" + title : "";
 }
 
 export function setWorkspaceQuery(fn: (sql: string) => Promise<string>): void {
@@ -362,16 +369,37 @@ function computerTools(): HostTool[] {
     },
     {
       name: "computer_read",
-      description: "Read a window's controls (buttons, fields, list items, text) as a numbered list, using the handle from computer_windows.",
-      schema: obj({ window: { type: "number", description: "Handle from computer_windows" } }, ["window"]),
-      describe: (input) => "window " + num(input.window),
-      run: async (input) => ({ text: await computer.readWindow(num(input.window)) }),
+      description:
+        "Read a window's controls (buttons, fields, list items, text) as a numbered list. Leave out the window to read the one you just opened, focused or typed into: in the same reply as computer_open or computer_type, that is how to check the result, since the new window's number isn't known yet.",
+      schema: obj({ window: { type: "number", description: "Handle from computer_windows; leave out for the window in use" } }, []),
+      describe: (input) => (input.window ? "window " + num(input.window) : "the window in use" + quoted(computer.windowTitle())),
+      run: async (input) => ({ text: await computer.readWindow(num(input.window) || computer.screenNow().target) }),
+    },
+    {
+      name: "computer_open",
+      description:
+        "Open an app from the Start menu by its name, e.g. Notepad, in a new window. Returns the new window's handle and what's in it, ready for computer_type. Always use this to start an app; never start one by typing into a terminal or another window.",
+      schema: obj({ app: { type: "string", description: "The app's name only: no path, command or web address" } }, ["app"]),
+      describe: (input) => quoted(str(input.app)).trim(),
+      run: async (input, ctx) => ({ text: await computer.openApp(str(input.app), ctx.signal) }),
+    },
+    {
+      name: "computer_media",
+      description:
+        "Pause or play a video or music on this PC, e.g. a YouTube video in any browser tab, without touching its window; \"list\" shows what is playing. Always use this instead of pressing a key: it checks that it worked.",
+      schema: obj({ action: { type: "string", enum: ["pause", "play", "list"] }, which: { type: "string", description: "Part of the title or the app's name, only when several are playing" } }, ["action"]),
+      describe: (input) => str(input.action) + quoted(str(input.which)),
+      run: async (input) => {
+        const action = str(input.action);
+        if (action !== "pause" && action !== "play" && action !== "list") return { text: 'action must be "pause", "play" or "list".', isError: true };
+        return { text: await computer.controlMedia(action, str(input.which)) };
+      },
     },
     {
       name: "computer_focus",
       description: "Bring a window to the front and make it the one computer_type and computer_key act on. Fails honestly if Windows won't allow it.",
       schema: obj({ window: { type: "number" } }, ["window"]),
-      describe: (input) => "window " + num(input.window),
+      describe: (input) => "window " + num(input.window) + quoted(computer.windowTitle(num(input.window))),
       run: async (input) => ({ text: await computer.focusWindow(num(input.window)) }),
     },
     {
@@ -385,7 +413,7 @@ function computerTools(): HostTool[] {
       name: "computer_type",
       description: "Type text into the window you last focused or read (it's brought to the front first; if that fails, nothing is typed and you're told), or into a control by its number from the last computer_read. Usually the fastest way to act: one call can enter a whole value, e.g. \"12*8=\" in Calculator or a full line in a form.",
       schema: obj({ text: { type: "string" }, control: { type: "number", description: "Optional control number to type into" } }, ["text"]),
-      describe: (input) => '"' + str(input.text).slice(0, 40) + '"' + (input.control ? " into [" + num(input.control) + "]" : ""),
+      describe: (input) => '"' + str(input.text).slice(0, 40) + '"' + (input.control ? " into [" + num(input.control) + "]" : "") + inWindow(input.control ? computer.controlWindow() : undefined),
       preview: (input) => str(input.text).slice(0, 1200),
       run: async (input, ctx) => ({ text: await computer.typeText(str(input.text), input.control ? num(input.control) : undefined, ctx.signal) }),
     },
@@ -393,7 +421,7 @@ function computerTools(): HostTool[] {
       name: "computer_key",
       description: "Press a key or shortcut in the window you last focused or read, e.g. enter, tab, esc, ctrl+s, f5.",
       schema: obj({ keys: { type: "string" } }, ["keys"]),
-      describe: (input) => str(input.keys),
+      describe: (input) => str(input.keys) + inWindow(),
       run: async (input) => ({ text: await computer.pressKey(str(input.keys)) }),
     },
   ];
@@ -401,10 +429,10 @@ function computerTools(): HostTool[] {
 
 /* ------------------------------------------------ workspace changes */
 
-let workspaceAction: ((action: string, input: Record<string, unknown>, botId: string) => Promise<{ ok: boolean; text: string }>) | null = null;
+let workspaceAction: ((action: string, input: Record<string, unknown>, botId: string, threadId: string) => Promise<{ ok: boolean; text: string }>) | null = null;
 
 /** The page carries out the change, with the same functions its UI uses. */
-export function setWorkspaceAction(fn: (action: string, input: Record<string, unknown>, botId: string) => Promise<{ ok: boolean; text: string }>): void {
+export function setWorkspaceAction(fn: (action: string, input: Record<string, unknown>, botId: string, threadId: string) => Promise<{ ok: boolean; text: string }>): void {
   workspaceAction = fn;
 }
 
@@ -426,7 +454,7 @@ function workspaceTools(): HostTool[] {
     preview: lines,
     run: async (input, ctx) => {
       if (!workspaceAction) return { text: "The workspace isn't available right now.", isError: true };
-      const res = await workspaceAction(action, input, ctx.botId);
+      const res = await workspaceAction(action, input, ctx.botId, ctx.threadId);
       return { text: res.text, isError: !res.ok };
     },
   });
@@ -725,6 +753,9 @@ const remoteDriver = (user: string, host: string): DesktopDriver => ({
 function cloudTools(d: DesktopDriver, where: string): HostTool[] {
   const obj = (props: Record<string, unknown> = {}, required: string[] = []) => ({ type: "object" as const, properties: props, required, additionalProperties: false });
   const n = (v: unknown, d = 0) => (typeof v === "number" && Number.isFinite(v) ? v : d);
+  // what a click hits, in the agent's words: the approval card shows it and a voice request is judged by it
+  const target = (i: Record<string, unknown>) => quoted(str(i.target).replace(/\s+/g, " ").trim());
+  const at = (i: Record<string, unknown>) => `${Math.round(n(i.x))}, ${Math.round(n(i.y))}`;
   const xy = { x: { type: "number", description: "Pixels from the left edge of the screenshot" }, y: { type: "number", description: "Pixels from the top edge of the screenshot" } };
   const all: HostTool[] = [
     {
@@ -740,10 +771,10 @@ function cloudTools(d: DesktopDriver, where: string): HostTool[] {
     },
     {
       name: "cloud_click",
-      description: `Click on the ${where}'s screen at x, y (from the latest screenshot). Set double for a double-click, or button for right/middle click.`,
-      schema: obj({ ...xy, button: { type: "string", enum: ["left", "right", "middle"] }, double: { type: "boolean" } }, ["x", "y"]),
-      describe: (i) => `${i.double ? "double-click" : "click"} ${Math.round(n(i.x))}, ${Math.round(n(i.y))}`,
-      preview: (i) => `${i.double ? "Double-click" : "Click"} at ${Math.round(n(i.x))}, ${Math.round(n(i.y))} on the ${where}`,
+      description: `Click on the ${where}'s screen at x, y (from the latest screenshot). target: what you are clicking, in its own words, e.g. Send button. Set double for a double-click, or button for right/middle click.`,
+      schema: obj({ ...xy, target: { type: "string", description: "What you are clicking, in its own words, e.g. Send button" }, button: { type: "string", enum: ["left", "right", "middle"] }, double: { type: "boolean" } }, ["x", "y", "target"]),
+      describe: (i) => `${i.double ? "double-click" : "click"}${target(i) && `${target(i)} at`} ${at(i)}`,
+      preview: (i) => `${i.double ? "Double-click" : "Click"}${target(i)} at ${at(i)} on the ${where}`,
       run: async (i) => ({ text: await d.click!(n(i.x), n(i.y), i.button === "right" || i.button === "middle" ? i.button : "left", i.double === true) }),
     },
     {

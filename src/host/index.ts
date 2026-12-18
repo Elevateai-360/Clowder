@@ -70,8 +70,9 @@ import {
 } from "./mcpLocal";
 import { clearMcpCache, setRecall, setWorkspaceAction, setWorkspaceQuery, toolSizes } from "./tools";
 import { browserKey, browserState, go as browserGo, initBrowser, navigate as browserNavigate, setBounds as browserBounds, setUserControl } from "./browser";
-import { initComputer, stopComputer } from "./computer";
-import { initTakeover, setTakeoverSettings, stopTakeover, takeoverCommand, takeoverSettings } from "./takeover";
+import { initComputer, startAppNames, stopComputer } from "./computer";
+import { groqReady } from "../lib/voiceListen";
+import { initTakeover, setTakeoverSettings, stopTakeover, takeoverCommand, takeoverSettings, watchForVoice } from "./takeover";
 import {
   cancelVoiceDownload,
   initVoiceListen,
@@ -83,6 +84,9 @@ import {
   setVoiceListenSettings,
   setVoiceSpeaking,
   stopVoiceListen,
+  recordVoiceTiming,
+  refreshVoiceStatus,
+  stopVoice,
   voiceListenSettings,
   voiceListenStatus,
   enrollVoice,
@@ -90,7 +94,8 @@ import {
   cancelEnroll,
   deleteVoiceprint,
 } from "./voiceListen";
-import { destroyTakeoverOverlay, initTakeoverOverlay, isTakeoverWindow, showTakeover } from "./takeoverOverlay";
+import { destroyTakeoverOverlay, initTakeoverOverlay, isTakeoverWindow, showTakeover, takeoverBarVisible } from "./takeoverOverlay";
+import { destroyVoicePill, initVoicePill, isVoicePillWindow, pillActive, pillPage, placeVoicePill, validPillView } from "./voicePill";
 import * as memory from "./memory";
 import * as learning from "./learning";
 import { initVoice, transcribe } from "./voice";
@@ -100,6 +105,7 @@ import { Notification } from "electron";
 import type { McpServer } from "../types";
 import { ackRun, activeRuns, attach as attachRuns, cancelAll, cancelRun, complete, initEngine, resolveAccess, resolveApproval, screenRunIds, setUnattended, startRun } from "./engine";
 import { escStop } from "./escStop";
+import { validTiming } from "../lib/voiceTiming";
 import { initPermissions, listRules, setHostAllows, setRule, setThreadAccess, threadAccess } from "./permissions";
 import type { Decision, HostEvent, RunRequest } from "./protocol";
 import {
@@ -238,7 +244,7 @@ export function registerHost(deps: HostDeps): HostApi {
 
   const broadcast = (channel: string, ...args: unknown[]) => {
     for (const win of deps.BrowserWindow.getAllWindows()) {
-      if (!win.isDestroyed() && !isTakeoverWindow(win) && !isVoiceCaptureWindow(win)) win.webContents.send(channel, ...args);
+      if (!win.isDestroyed() && !isTakeoverWindow(win) && !isVoicePillWindow(win) && !isVoiceCaptureWindow(win)) win.webContents.send(channel, ...args);
     }
   };
 
@@ -564,7 +570,7 @@ export function registerHost(deps: HostDeps): HostApi {
 
   /* ------------------------------------------------- browser and data */
 
-  const mainWindow = () => deps.BrowserWindow.getAllWindows().find((w) => !w.isDestroyed() && !isTakeoverWindow(w) && !isVoiceCaptureWindow(w));
+  const mainWindow = () => deps.BrowserWindow.getAllWindows().find((w) => !w.isDestroyed() && !isTakeoverWindow(w) && !isVoicePillWindow(w) && !isVoiceCaptureWindow(w));
   initBrowser({ window: mainWindow, emit: (s) => broadcast("browser:state", s), log: deps.log });
 
   // SOCKS5 proxy for the agents' browser, kept per computer (not synced)
@@ -634,26 +640,46 @@ export function registerHost(deps: HostDeps): HostApi {
   initComputer(dir);
   // This PC: an agent waits while the user is using the computer (banner at the bottom of the screen)
   if (!worker) {
-    initTakeoverOverlay({ command: takeoverCommand });
+    initTakeoverOverlay({ command: takeoverCommand, onBar: placeVoicePill });
     initTakeover({
       dir,
       onView: showTakeover,
       onStop: (runIds) => runIds.forEach((id) => cancelRun(id)),
-      // the key watch: Esc pressed twice stops every run using This PC
-      onEscTwice: () =>
-        escStop({ stopWaiting: () => takeoverCommand("stop"), runIds: screenRunIds, cancel: cancelRun, notify: (stopped) => broadcast("computer:esc-stop", { stopped }) }),
+      // the key watch: Esc pressed twice stops every run using This PC, and Hey Chief
+      onEscTwice: () => {
+        escStop({ stopWaiting: () => takeoverCommand("stop"), runIds: screenRunIds, cancel: cancelRun, notify: (stopped) => broadcast("computer:esc-stop", { stopped }) });
+        if (pillActive()) stopVoice();
+      },
     });
   }
   if (!worker) {
+    initVoicePill({
+      enabled: () => voiceListenSettings().showPill,
+      bannerVisible: takeoverBarVisible,
+      onStop: stopVoice,
+      onActive: (on) => {
+        watchForVoice(on);
+        refreshVoiceStatus();
+      },
+    });
     initVoiceListen({
       dir,
       bundledModels: deps.app.isPackaged
         ? path.join(process.resourcesPath, "voice-models")
         : path.join(deps.app.getAppPath?.() ?? process.cwd(), "build", "voice-models"),
       onStatus: (s) => broadcast("voice-listen:status", s),
+      onWake: () => broadcast("voice-listen:wake"),
       onHeard: (h) => broadcast("voice-listen:heard", h),
       onMissed: (m) => broadcast("voice-listen:missed", m),
+      onStop: () => broadcast("voice-listen:stop"),
       setTray: (on) => deps.setTrayListening?.(on),
+      words: () => {
+        const snap = loadSnapshot() as { bots?: { name?: string }[]; apps?: { name?: string }[] } | null;
+        const names = (xs?: { name?: string }[]) => (xs ?? []).map((x) => String(x?.name ?? "")).filter(Boolean);
+        return { bots: names(snap?.bots), apps: names(snap?.apps) };
+      },
+      startApps: startAppNames,
+      groq: () => groqReady((loadSnapshot() as { connections?: import("../types").ProviderConnection[] } | null)?.connections ?? []),
     });
   }
   ipcMain.handle("voice-listen:get", () => ({ settings: voiceListenSettings(), status: voiceListenStatus() }));
@@ -664,6 +690,10 @@ export function registerHost(deps: HostDeps): HostApi {
       ...(typeof p.deviceId === "string" ? { deviceId: p.deviceId } : {}),
       ...(typeof p.deviceLabel === "string" ? { deviceLabel: p.deviceLabel } : {}),
       ...(typeof p.strictness === "string" ? { strictness: p.strictness as import("../lib/voiceCheck").Strictness } : {}), // validated in nextVoiceSettings
+      ...(p.repeatBack === "relaxed" || p.repeatBack === "strict" ? { repeatBack: p.repeatBack } : {}),
+      ...(typeof p.showPill === "boolean" ? { showPill: p.showPill } : {}),
+      ...(typeof p.sounds === "boolean" ? { sounds: p.sounds } : {}),
+      ...(p.recognition === "local" || p.recognition === "cloud" ? { recognition: p.recognition } : {}),
     });
   });
   // the voice check: train (up to 40 s of speech), cancel training, forget the voiceprint
@@ -679,6 +709,11 @@ export function registerHost(deps: HostDeps): HostApi {
   // the page is reading a reply aloud (the wake word is ignored meanwhile), then opens the 8 s follow-up window
   ipcMain.on("voice-listen:speaking", (_event, on: unknown) => setVoiceSpeaking(on === true));
   ipcMain.on("voice-listen:follow-up", () => openVoiceFollowUp());
+  ipcMain.on("voice-listen:pill", (_event, view: unknown) => pillPage(validPillView(view)));
+  ipcMain.on("voice-listen:timing", (_event, raw: unknown) => {
+    const t = validTiming(raw);
+    if (t) recordVoiceTiming(t);
+  });
   ipcMain.handle("computer:takeover-get", () => takeoverSettings());
   ipcMain.handle("computer:takeover-set", (_event, v: { resumeAfter?: unknown; watchKeys?: unknown }) => setTakeoverSettings(v ?? {}));
   ipcMain.handle("browser:state", (_event, key: string) => browserState(browserKey(key)));
@@ -730,7 +765,7 @@ export function registerHost(deps: HostDeps): HostApi {
     done({ ok: res?.ok === true, text: typeof res?.text === "string" ? res.text.slice(0, 4000) : "No answer." });
   });
   setWorkspaceAction(
-    (action, input, botId) =>
+    (action, input, botId, threadId) =>
       new Promise((resolve) => {
         const win = mainWindow();
         if (!win) return resolve({ ok: false, text: "The app window isn't open." });
@@ -743,7 +778,7 @@ export function registerHost(deps: HostDeps): HostApi {
           clearTimeout(timer);
           resolve(res);
         });
-        win.webContents.send("workspace:act", id, action, input, botId);
+        win.webContents.send("workspace:act", id, action, input, botId, threadId);
       }),
   );
 
@@ -1064,6 +1099,7 @@ export function registerHost(deps: HostDeps): HostApi {
     stopComputer();
     stopTakeover();
     stopVoiceListen();
+    destroyVoicePill();
     destroyTakeoverOverlay();
     privateDesktop.stopPrivateDesktopNow();
     stopBotApi();
@@ -1086,7 +1122,11 @@ export function registerHost(deps: HostDeps): HostApi {
     audit: (summary) => {
       record({ kind: "policy", decidedBy: "system", summary });
     },
-    stopVoiceListen: () => (worker ? undefined : stopVoiceListen()),
+    stopVoiceListen: () => {
+      if (worker) return;
+      stopVoiceListen();
+      destroyVoicePill();
+    },
     resumeVoiceListen: () => (worker ? undefined : resumeVoiceListen()),
   };
 }

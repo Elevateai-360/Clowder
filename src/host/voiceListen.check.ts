@@ -11,6 +11,7 @@ import {
   powerState,
   progressStep,
   validVoiceSettings,
+  cloudHeard,
   decodeVoiceprint,
   encodeVoiceprint,
   loadVoiceprint,
@@ -18,19 +19,31 @@ import {
   removeVoiceprintFile,
   saveVoiceprint,
 } from "./voiceListen";
+import { groqReady } from "../lib/voiceListen";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-assert.deepEqual(validVoiceSettings({}), { enabled: false, deviceId: "", deviceLabel: "", muteUntil: 0, strictness: "normal" });
-assert.deepEqual(validVoiceSettings(null), { enabled: false, deviceId: "", deviceLabel: "", muteUntil: 0, strictness: "normal" });
-assert.deepEqual(validVoiceSettings({ enabled: "yes", deviceId: 5, muteUntil: "x" }), { enabled: false, deviceId: "", deviceLabel: "", muteUntil: 0, strictness: "normal" });
+assert.deepEqual(validVoiceSettings({}), { enabled: false, deviceId: "", deviceLabel: "", muteUntil: 0, strictness: "normal", repeatBack: "relaxed", showPill: true, sounds: true, recognition: "local" });
+assert.deepEqual(validVoiceSettings(null), { enabled: false, deviceId: "", deviceLabel: "", muteUntil: 0, strictness: "normal", repeatBack: "relaxed", showPill: true, sounds: true, recognition: "local" });
+assert.deepEqual(validVoiceSettings({ enabled: "yes", deviceId: 5, muteUntil: "x" }), { enabled: false, deviceId: "", deviceLabel: "", muteUntil: 0, strictness: "normal", repeatBack: "relaxed", showPill: true, sounds: true, recognition: "local" });
+assert.equal(validVoiceSettings({ recognition: "cloud" }).recognition, "cloud");
+assert.equal(validVoiceSettings({ recognition: "x" }).recognition, "local", "unknown reads as on this PC");
+{
+  const c = (kind: string, enabled = true, hasKey = true) => ({ id: kind + enabled + hasKey, kind, enabled, hasKey }) as unknown as import("../types").ProviderConnection;
+  const groq = c("groq");
+  assert.equal(groqReady([c("openai"), groq]), groq);
+  assert.equal(groqReady([c("groq", false)]), undefined, "switched off");
+  assert.equal(groqReady([c("groq", true, false)]), undefined, "no key");
+  assert.equal(groqReady([c("openai")]), undefined, "not Groq");
+  assert.equal(groqReady([]), undefined);
+}
 assert.equal(validVoiceSettings({ muteUntil: -5 }).muteUntil, 0);
 assert.equal(validVoiceSettings({ muteUntil: -1 }).muteUntil, -1);
 assert.equal(validVoiceSettings({ muteUntil: 12345 }).muteUntil, 12345);
-assert.deepEqual(validVoiceSettings({ enabled: true, deviceId: "abc" }), { enabled: true, deviceId: "abc", deviceLabel: "", muteUntil: 0, strictness: "normal" });
+assert.deepEqual(validVoiceSettings({ enabled: true, deviceId: "abc" }), { enabled: true, deviceId: "abc", deviceLabel: "", muteUntil: 0, strictness: "normal", repeatBack: "relaxed", showPill: true, sounds: true, recognition: "local" });
 
-const on = { enabled: true, deviceId: "", deviceLabel: "", muteUntil: 0, strictness: "normal" as const };
+const on = { enabled: true, deviceId: "", deviceLabel: "", muteUntil: 0, strictness: "normal" as const, repeatBack: "relaxed" as const, showPill: true, sounds: true, recognition: "local" as const };
 const env = { windows: true, modelsReady: true, downloading: false, screenLocked: false, asleep: false, failed: null as string | null, running: false, now: 1000 };
 assert.equal(listenPhase({ ...on, enabled: false }, env), "off");
 assert.equal(listenPhase({ ...on, enabled: false }, { ...env, failed: "x", downloading: true }), "off");
@@ -111,7 +124,7 @@ assert.equal(progressStep(-1), 0);
 
 // enabling clears a leftover mute (m2)
 {
-  const off = { enabled: false, deviceId: "", deviceLabel: "", muteUntil: -1, strictness: "normal" as const };
+  const off = { enabled: false, deviceId: "", deviceLabel: "", muteUntil: -1, strictness: "normal" as const, repeatBack: "relaxed" as const, showPill: true, sounds: true, recognition: "local" as const };
   assert.equal(nextVoiceSettings(off, { enabled: true }).muteUntil, 0);
   assert.equal(nextVoiceSettings({ ...off, muteUntil: 99999 }, { enabled: true }).muteUntil, 0);
   // already on: other changes keep the mute
@@ -211,3 +224,72 @@ assert.equal(macMicStep("denied"), "denied");
 assert.equal(macMicStep("restricted"), "denied");
 assert.equal(macMicStep("unknown"), "ask");
 console.log("voiceListen.check ok");
+
+assert.equal(validVoiceSettings({ repeatBack: "strict" }).repeatBack, "strict");
+assert.equal(validVoiceSettings({ repeatBack: "x" }).repeatBack, "relaxed");
+console.log("voiceListen mode checks passed");
+assert.equal(validVoiceSettings({ showPill: false }).showPill, false);
+assert.equal(validVoiceSettings({ sounds: false }).sounds, false);
+assert.equal(validVoiceSettings({ sounds: "no" }).sounds, true);
+
+// cloud recognition: the cloud's words when it answers in time, else this PC's; nothing after a stop
+let cloudDone = false;
+process.on("exit", () => {
+  if (!cloudDone) {
+    console.error("the cloud checks never finished");
+    process.exitCode = 1;
+  }
+});
+const keepAlive = setInterval(() => undefined, 1000); // AbortSignal.timeout's timer alone doesn't keep node running
+void (async () => {
+  const groq = { id: "g", kind: "groq", enabled: true, hasKey: true, baseUrl: "https://api.groq.com/openai/v1" } as unknown as import("../types").ProviderConnection;
+  const audio = new Float32Array(1600);
+  const base = { text: "open not pad", followUp: false, wakeConfirmed: true, audio, groq, prompt: "Hey Chief.", stillWanted: () => true };
+  const sent: unknown[][] = [];
+  const answer = (text: string) => async (...a: unknown[]) => {
+    sent.push(a);
+    return text;
+  };
+
+  const ok = await cloudHeard({ ...base, transcribe: answer("Hey Chief, open Notepad.") });
+  assert.equal(ok!.text, "open Notepad.");
+  assert.equal(ok!.cloud!.fellBack, false);
+  assert.ok(ok!.cloud!.ms >= 0);
+  assert.equal((sent[0]![1] as Buffer).toString("ascii", 0, 4), "RIFF", "a wav is sent");
+  assert.equal(sent[0]![2], "Hey Chief.");
+
+  const failed = await cloudHeard({ ...base, transcribe: async () => { throw new Error("Transcription failed (500)."); } });
+  assert.equal(failed!.text, "open not pad", "an error: this PC's words");
+  assert.equal(failed!.cloud!.fellBack, true);
+
+  const slow = await cloudHeard({ ...base, limitMs: 30, transcribe: (_c, _w, _p, signal) => new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason))) });
+  assert.equal(slow!.text, "open not pad", "too slow: this PC's words");
+  assert.equal(slow!.cloud!.why, "timeout");
+
+  let calls = 0;
+  const noGroq = await cloudHeard({ ...base, groq: undefined, transcribe: async () => { calls++; return "x"; } });
+  assert.equal(noGroq!.text, "open not pad", "Groq switched off: this PC's words");
+  assert.equal(calls, 0, "nothing is sent without a Groq account");
+
+  const noAudio = await cloudHeard({ ...base, audio: undefined, transcribe: async () => { calls++; return "x"; } });
+  assert.deepEqual(noAudio, { text: "open not pad" }, "on this PC: unchanged");
+  assert.equal(calls, 0);
+
+  const falseWake = await cloudHeard({ ...base, wakeConfirmed: false, transcribe: async () => { calls++; return "x"; } });
+  assert.equal(falseWake!.text, "open not pad", "no wake phrase heard (maybe a TV): this PC's words");
+  assert.equal(calls, 0, "room speech after a false wake is never sent");
+  const reply = await cloudHeard({ ...base, followUp: true, wakeConfirmed: true, transcribe: answer("sounds good") });
+  assert.equal(reply!.text, "sounds good", "a reply in the reply window is sent");
+
+  let wanted = true;
+  const stopped = await cloudHeard({ ...base, stillWanted: () => wanted, transcribe: async () => { wanted = false; return "Hey Chief, open Notepad."; } });
+  assert.equal(stopped, null, "stopped while waiting: nothing is delivered");
+
+  console.log("voiceListen cloud checks passed");
+  cloudDone = true;
+  clearInterval(keepAlive);
+})().catch((e) => {
+  console.error(e);
+  process.exitCode = 1;
+  clearInterval(keepAlive);
+});

@@ -7,7 +7,8 @@
  * after the user has been still for a few seconds (the setting), or only when
  * they click Resume.
  *
- * Input is noticed by a watcher that runs only while an agent uses This PC. With
+ * Input is noticed by a watcher that runs only while an agent uses This PC (or, for Esc twice
+ * alone, while "Hey Chief" is in use). With
  * the key watch on (the default), it gets a copy of keyboard and mouse input and
  * notices only that a key was pressed (and whether it was Esc), never which one;
  * it can tell the user's real keys from the agent's simulated ones, so typing
@@ -471,10 +472,13 @@ export function watchScript(mode: "raw" | "poll" = "raw"): string {
 /**
  * One watcher's lines. After "fallback" the watcher is poll-only, so its "m" may be the agent's own
  * click and must follow today's rules.
+ * `onScreen`: an agent is using This PC. Without one (Hey Chief only) the user's typing is nobody's business:
+ * only Esc twice counts.
  */
-export function watcherSession(mode: "raw" | "poll", t: Takeover, esc: EscTwice): (line: string) => "esc-twice" | "fallback" | null {
+export function watcherSession(mode: "raw" | "poll", t: Takeover, esc: EscTwice, onScreen: () => boolean = () => true): (line: string) => "esc-twice" | "fallback" | null {
   let m = mode;
   return (line) => {
+    if (!onScreen() && /^[kcmpui]$/.test(line.trim())) return null;
     const r = watcherLine(line, m, t, esc);
     if (r === "fallback") m = "poll";
     return r;
@@ -516,11 +520,23 @@ export function watcherLine(line: string, mode: "raw" | "poll", t: Takeover, esc
   }
 }
 
+/** Which watcher should run. A voice conversation only needs Esc, which the poll can't see. */
+export function watchPlan(o: { screen: boolean; voice: boolean; watchKeys: boolean; rawBroken: boolean }): "raw" | "poll" | null {
+  const raw = o.watchKeys && !o.rawBroken;
+  if (o.screen) return raw ? "raw" : "poll";
+  return o.voice && raw ? "raw" : null;
+}
+
 /** stop watching once no agent has used This PC for this long */
 const WATCH_IDLE_MS = 3 * 60_000;
 
 let dir = "";
 let watcher: ChildProcessWithoutNullStreams | null = null;
+let watcherMode: "raw" | "poll" = "raw";
+/** an agent used This PC in the last few minutes */
+let screenUse = false;
+/** a "Hey Chief" conversation is under way */
+let voiceUse = false;
 let idleTimer: NodeJS.Timeout | undefined;
 let settingsFile = "";
 let resumeAfter: ResumeAfter = DEFAULT_RESUME_AFTER;
@@ -569,6 +585,8 @@ export function setTakeoverSettings(v: { resumeAfter?: unknown; watchKeys?: unkn
     if (watchKeys) rawBroken = false;
     // the next screen action starts the watcher again, in the new mode
     stopWatcher();
+    screenUse = false;
+    syncWatcher(); // a voice conversation doesn't wait for a screen action
   }
   try {
     fs.writeFileSync(settingsFile, JSON.stringify({ resumeAfter, watchKeys }), "utf8");
@@ -589,10 +607,28 @@ export function touchTakeover(): void {
   clearTimeout(idleTimer);
   idleTimer = setTimeout(function idle() {
     if (core?.hasWaiters()) idleTimer = setTimeout(idle, WATCH_IDLE_MS);
-    else stopWatcher();
+    else {
+      screenUse = false;
+      syncWatcher();
+    }
   }, WATCH_IDLE_MS);
-  if (watcherRunning()) return;
-  startWatcher(watchKeys && !rawBroken ? "raw" : "poll");
+  screenUse = true;
+  syncWatcher();
+}
+
+/** A "Hey Chief" conversation began or ended: Esc twice stops it, from any app (Windows only). */
+export function watchForVoice(on: boolean): void {
+  if (process.platform !== "win32" || !core) return;
+  voiceUse = on;
+  syncWatcher();
+}
+
+/** Start, keep or stop the watcher, for whoever needs it now. */
+function syncWatcher(): void {
+  const plan = watchPlan({ screen: screenUse, voice: voiceUse, watchKeys, rawBroken });
+  if (plan && watcherRunning() && watcherMode === plan) return;
+  stopWatcher();
+  if (plan) startWatcher(plan);
 }
 
 function startWatcher(mode: "raw" | "poll"): void {
@@ -606,8 +642,9 @@ function startWatcher(mode: "raw" | "poll"): void {
   const ps = path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
   const child = spawn(ps, ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", file, String(process.pid), mode], { windowsHide: true });
   watcher = child;
+  watcherMode = mode;
   let ready = false;
-  const line = core ? watcherSession(mode, core, new EscTwice()) : () => null;
+  const line = core ? watcherSession(mode, core, new EscTwice(), () => screenUse) : () => null;
   let rest = "";
   child.stdout.setEncoding("utf8");
   child.stdout.on("data", (chunk: string) => {
@@ -627,13 +664,12 @@ function startWatcher(mode: "raw" | "poll"): void {
     if (afterWatcherExit(mode, ready) === "poll") {
       rawBroken = true;
       keysAvailable = false;
-      startWatcher("poll");
+      syncWatcher();
     }
   });
 }
 
 function stopWatcher(): void {
-  clearTimeout(idleTimer);
   if (watcher && watcher.exitCode === null) watcher.kill();
   watcher = null;
 }
@@ -662,6 +698,8 @@ export function takeoverCommand(cmd: string): void {
 }
 
 export function stopTakeover(): void {
+  clearTimeout(idleTimer);
+  screenUse = voiceUse = false;
   stopWatcher();
   core?.dispose();
 }

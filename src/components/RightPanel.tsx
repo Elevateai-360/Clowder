@@ -255,9 +255,9 @@ function TakeoverSetting() {
       {settings && (
         <div className="mt-3 flex items-start justify-between gap-3">
           <div className="min-w-0">
-            <p className="text-[12.5px] font-medium text-ink">Watch the keyboard while agents use this PC</p>
+            <p className="text-[12.5px] font-medium text-ink">Watch the keyboard while agents use this PC or Hey Chief is active</p>
             <p className="mt-0.5 text-[11.5px] leading-[18px] text-ink-tertiary">
-              Clowder only notices that a key was pressed, never which one, so typing pauses the agent at once and Esc twice stops it.
+              Clowder only notices that a key was pressed, never which one, so typing pauses the agent at once and Esc twice stops it, or stops Hey Chief.
             </p>
             {settings.watchKeys && !settings.keysAvailable && (
               <p className="mt-1 text-[11.5px] leading-[18px] text-ink-tertiary">
@@ -265,7 +265,7 @@ function TakeoverSetting() {
               </p>
             )}
           </div>
-          <Switch checked={settings.watchKeys} onChange={(on) => save({ watchKeys: on })} label="Watch the keyboard while agents use this PC" />
+          <Switch checked={settings.watchKeys} onChange={(on) => save({ watchKeys: on })} label="Watch the keyboard while agents use this PC or Hey Chief is active" />
         </div>
       )}
     </div>

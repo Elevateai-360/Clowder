@@ -18,6 +18,9 @@ const STALL_MS = 5 * 60_000;
 
 const working = new Map<string, Promise<void>>();
 const pending = new Map<string, string[]>();
+/** stopped by voice mid-run: that run's end must not retry, review or finish the task */
+const halted = new Set<string>();
+const over = (id: string) => halted.has(id) || task(id)?.status === "cancelled";
 
 const task = (id: string) => getState().tasks.find((t) => t.id === id);
 const botName = (id: string) => (id === "user" ? "You" : (getState().bots.find((b) => b.id === id)?.name ?? "An agent"));
@@ -46,6 +49,7 @@ export interface TaskInput {
   goalId?: string;
   reviewerId?: string;
   approver?: boolean;
+  voiceFrom?: string;
 }
 
 export function createTask(input: TaskInput, opts: { start?: boolean; by?: string } = {}): Task {
@@ -64,6 +68,7 @@ export function createTask(input: TaskInput, opts: { start?: boolean; by?: strin
     goalId: input.goalId,
     reviewerId: input.reviewerId && input.reviewerId !== input.ownerId ? input.reviewerId : undefined,
     approver: input.approver,
+    ...(input.voiceFrom ? { voiceFrom: input.voiceFrom } : {}),
     reviewRounds: 0,
     createdAt: now,
     updatedAt: now,
@@ -75,7 +80,7 @@ export function createTask(input: TaskInput, opts: { start?: boolean; by?: strin
   return t;
 }
 
-export function updateTask(id: string, patch: Partial<Pick<Task, "title" | "description" | "goalId" | "reviewerId" | "approver" | "blockedBy" | "parentId" | "runOn">>): void {
+export function updateTask(id: string, patch: Partial<Pick<Task, "title" | "description" | "goalId" | "reviewerId" | "approver" | "blockedBy" | "parentId" | "runOn" | "voiceFrom">>): void {
   patchTask(id, patch);
 }
 
@@ -96,6 +101,16 @@ export function cancelTask(id: string): void {
   pending.delete(id);
   patchTask(id, { status: "cancelled", reviewStage: undefined }, { by: "user", text: "Cancelled", kind: "status" });
   cascade(id);
+}
+
+/** "Hey Chief, stop": tasks its requests have running wait where they are. The caller stops the runs. */
+export function haltVoiceTasks(voiceId: string): void {
+  for (const t of getState().tasks) {
+    if (t.voiceFrom !== voiceId || !working.has(t.id)) continue;
+    halted.add(t.id);
+    pending.delete(t.id);
+    patchTask(t.id, { status: "blocked", reviewStage: undefined, blocker: "Stopped by you. Press Continue to pick it back up" }, { by: "user", text: "Stopped by voice", kind: "status" });
+  }
 }
 
 export function reopenTask(id: string): void {
@@ -167,6 +182,7 @@ export function wakeTask(id: string, reason?: string): void {
     })
     .finally(() => {
       working.delete(id);
+      halted.delete(id);
       const next = pending.get(id);
       pending.delete(id);
       const t = task(id);
@@ -183,6 +199,7 @@ async function work(id: string, reason?: string): Promise<void> {
   const job = `task:${id}`;
   if (!(await claimJob(job, 30 * 60))) return;
   try {
+    if (over(id)) return;
     await workHere(id, reason);
   } finally {
     releaseJob(job);
@@ -228,7 +245,7 @@ async function workHere(id: string, reason?: string): Promise<void> {
   let previous = "";
   for (let run = 0; run < RUNS_PER_WAKE; run++) {
     const { outcome, error } = await attempt(id, threadId);
-    if (task(id)?.status === "cancelled") return;
+    if (over(id)) return;
     if (error) {
       patchTask(id, { status: "blocked", blocker: error }, { by: "system", text: `Stopped: ${error}`, kind: "status" });
       toast(`${t.key} is blocked — ${error}`);
@@ -256,12 +273,12 @@ async function workHere(id: string, reason?: string): Promise<void> {
 
 /** One run with the watchdog: brief failures are retried, a stalled run is stopped and retried. */
 async function attempt(id: string, threadId: string): Promise<{ outcome: RunOutcome; error?: string }> {
-  for (let tryNo = 0; tryNo < 3; tryNo++) {
-    const { outcome, stalled } = await watched(threadId);
+  for (let tryNo = 0; tryNo < 3 && !over(id); tryNo++) {
+    const { outcome, stalled } = await watched(threadId, task(id)?.voiceFrom);
     if (outcome.ok && !stalled) return { outcome };
     if (outcome.refused) return { outcome, error: outcome.refused === "paused" ? "its owner is paused" : "its owner's budget is used up" };
     const error = stalled ? "stalled with no progress for 5 minutes" : lastError(threadId) || "the reply didn't finish";
-    if (tryNo < 2 && isTransient(error) && task(id)?.status !== "cancelled") {
+    if (tryNo < 2 && isTransient(error) && !over(id)) {
       patchTask(id, {}, { by: "system", text: `Watchdog: ${error} — retrying`, kind: "status" });
       if (!stalled) dropLastError(threadId);
       await new Promise((r) => window.setTimeout(r, 4000 * (tryNo + 1)));
@@ -272,7 +289,7 @@ async function attempt(id: string, threadId: string): Promise<{ outcome: RunOutc
   return { outcome: { ok: false, text: "" }, error: "it kept failing" };
 }
 
-async function watched(threadId: string): Promise<{ outcome: RunOutcome; stalled: boolean }> {
+async function watched(threadId: string, voiceFrom?: string): Promise<{ outcome: RunOutcome; stalled: boolean }> {
   let stalled = false;
   let signature = "";
   let since = Date.now();
@@ -290,7 +307,7 @@ async function watched(threadId: string): Promise<{ outcome: RunOutcome; stalled
     }
   }, 20_000);
   try {
-    return { outcome: await runAgent(threadId, 0), stalled };
+    return { outcome: await runAgent(threadId, 0, voiceFrom), stalled };
   } finally {
     window.clearInterval(timer);
   }
@@ -330,7 +347,7 @@ async function review(id: string): Promise<void> {
   append(threadId, { id: uid("m"), author: "user", at: Date.now(), body: { kind: "text", text: reviewBrief(t, botName(t.ownerId), text) } });
 
   const { outcome, error } = await attempt(id, threadId);
-  if (task(id)?.status === "cancelled") return;
+  if (over(id)) return;
   const verdict = error ? null : parseReview(outcome.text);
   if (!verdict) {
     patchTask(

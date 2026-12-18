@@ -25,7 +25,7 @@ export const ENROLL_SENTENCES: readonly string[] = [
   "Hey Chief, open my calendar and move the review to Thursday afternoon.",
 ];
 
-/** With Strict, a spoken "yes" isn't enough for these: the user taps Allow. */
+/** With "Only me" (stored as strict), a spoken "yes" isn't enough for these: the user taps Allow. */
 const TAP_CATEGORIES = new Set(["pay", "delete", "send"]);
 
 export const NEEDS_TAP = "This one needs a tap: please press Allow on the screen or your phone.";
@@ -48,7 +48,18 @@ export function voiceResult(score: number | null, seconds: number): VoiceResult 
   return score >= VOICE_MATCH ? "match" : "no-match";
 }
 
-/** A heard request: Normal and Strict ignore a voice that clearly isn't the owner's. */
+/** Under this many seconds even the owner's "yes" can score just below a match. */
+const SHORT_YES_SECONDS = 3;
+/** Well above another voice (0.15–0.19 in the spike): below this, a short yes is still someone else's. */
+const NEAR_MATCH = 0.35;
+
+/** The voice result once the words are known: a short "yes" that nearly matches can't be told, rather than not the owner's. */
+export function judgedVoice(o: { said: "stop" | "yes" | "no" | "other"; voice: VoiceResult; score: number | null; seconds: number }): VoiceResult {
+  const near = o.voice === "no-match" && o.score !== null && o.score >= NEAR_MATCH;
+  return near && o.said === "yes" && o.seconds < SHORT_YES_SECONDS ? "unknown" : o.voice;
+}
+
+/** A heard request: "Mostly me" (normal) and "Only me" (strict) ignore a voice that clearly isn't the owner's. */
 export function requestVerdict(o: { voice: VoiceResult; hasPrint: boolean; strictness: Strictness }): "accept" | "ignore" {
   return o.hasPrint && o.strictness !== "relaxed" && o.voice === "no-match" ? "ignore" : "accept";
 }
@@ -56,7 +67,7 @@ export function requestVerdict(o: { voice: VoiceResult; hasPrint: boolean; stric
 /**
  * A spoken answer to an approval. "No" always counts. A "yes" counts when it is the owner's: a short
  * answer that can't be judged follows the request that started the conversation, and a long one that
- * clearly isn't the owner's is asked again. With Strict, pay, delete and send also need a tap.
+ * clearly isn't the owner's is asked again. With "Only me", pay, delete and send also need a tap.
  */
 export function answerVerdict(o: {
   answer: "yes" | "no";
@@ -93,6 +104,8 @@ export function voiceSummary(voice: VoiceResult, score: number | null, hasPrint:
  * (not a yes/no to the repeat-back). `requestVoice` is carried from one call to the next: once a voice
  * that clearly isn't the owner's has spoken (a refused request, or a "yes" asked again), it becomes
  * "no-match", so a short answer that can't be judged doesn't ride on the owner's earlier request.
+ * With "Only me" (strict) a `woken` request too short to judge is asked for once more ("sayAgain"), and
+ * refused if what is said `again` can't be judged either.
  */
 export function voiceGate(o: {
   said: "stop" | "yes" | "no" | "other";
@@ -104,7 +117,9 @@ export function voiceGate(o: {
   hasPrint: boolean;
   strictness: Strictness;
   category?: string;
-}): { kind: "pass" | "refuse" | "notOwner" | "needsTap"; requestVoice: VoiceResult; note?: string } {
+  woken: boolean;
+  again: boolean;
+}): { kind: "pass" | "sayAgain" | "refuse" | "notOwner" | "needsTap"; requestVoice: VoiceResult; note?: string } {
   const other = o.voice === "no-match" && o.hasPrint && o.strictness !== "relaxed";
   // stopping is the safe direction: never filtered
   if (o.said === "stop") return { kind: "pass", requestVoice: o.requestVoice };
@@ -115,7 +130,9 @@ export function voiceGate(o: {
     if (v === "ask-again") return { kind: "notOwner", requestVoice };
     return { kind: v === "needs-tap" ? "needsTap" : "pass", requestVoice };
   }
-  const ignored = requestVerdict({ voice: o.voice, hasPrint: o.hasPrint, strictness: o.strictness }) === "ignore";
+  const unjudged = o.hasPrint && o.strictness === "strict" && o.voice === "unknown";
+  if (unjudged && o.woken) return { kind: "sayAgain", requestVoice: "unknown" };
+  const ignored = (unjudged && o.again) || requestVerdict({ voice: o.voice, hasPrint: o.hasPrint, strictness: o.strictness }) === "ignore";
   const note = voiceSummary(o.voice, o.score, o.hasPrint, ignored);
   if (ignored) return { kind: "refuse", requestVoice: "no-match", note };
   if (o.newRequest) return { kind: "pass", requestVoice: o.voice, note };
@@ -130,6 +147,11 @@ export function heardScoreLabel(voice: VoiceResult, score: number | null): strin
 /** A wake that heard nothing goes in the audit log (false wakes can be counted); a follow-up window passing doesn't. */
 export function missAudited(followUp: boolean): boolean {
   return !followUp;
+}
+
+/** Its line in the log. The wake phrase written out means somebody said it; no words at all points to a false wake. */
+export function missLine(heard: string | undefined): string {
+  return heard ? `Voice wake: nothing heard after "${heard}"` : "Voice wake: nothing heard, no words at all";
 }
 
 /**

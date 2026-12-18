@@ -305,7 +305,7 @@ declare global {
       /** "Hey Chief": always-listening voice on this computer */
       voiceListen?: {
         get: () => Promise<{ settings: VoiceListenSettings; status: VoiceListenStatus }>;
-        set: (patch: { enabled?: boolean; deviceId?: string; deviceLabel?: string; strictness?: VoiceListenSettings["strictness"] }) => Promise<VoiceListenStatus>;
+        set: (patch: { enabled?: boolean; deviceId?: string; deviceLabel?: string; strictness?: VoiceListenSettings["strictness"]; repeatBack?: VoiceListenSettings["repeatBack"]; showPill?: boolean; sounds?: boolean }) => Promise<VoiceListenStatus>;
         mute: (v: number | "forever" | "unmute") => Promise<void>;
         cancelDownload: () => Promise<void>;
         /** "Try again" after the model download failed */
@@ -317,13 +317,21 @@ declare global {
         cancelEnroll: () => Promise<void>;
         deleteVoiceprint: () => Promise<void>;
         onStatus: (cb: (s: VoiceListenStatus) => void) => () => void;
+        /** the wake word was heard; onHeard or onMissed follows */
+        onWake: (cb: () => void) => () => void;
         onHeard: (cb: (h: VoiceHeard) => void) => () => void;
         /** a wake, or a follow-up window, that gave no words */
         onMissed: (cb: (m: VoiceMissed) => void) => () => void;
+        /** Esc twice in any app, or Stop on the pill: end the conversation and everything it started */
+        onStop: (cb: () => void) => () => void;
         /** tell the listener Clowder is speaking, so it ignores its own voice */
         speaking: (on: boolean) => void;
         /** open the 8 s window for an answer without "Hey Chief" */
         followUp: () => void;
+        /** how long a request took, stage by stage (times only) */
+        timing: (t: import("./lib/voiceTiming").VoiceTiming) => void;
+        /** what the pill shows; null hides it */
+        pill: (view: import("./lib/voicePill").PillView | null) => void;
       };
       alwaysOn?: {
         get: () => Promise<AlwaysOnState>;
@@ -482,7 +490,7 @@ declare global {
         onOpen: (fn: (threadId: string) => void) => () => void;
       };
       workspace?: {
-        onAction: (fn: (id: string, action: string, input: Record<string, unknown>, botId: string) => void) => () => void;
+        onAction: (fn: (id: string, action: string, input: Record<string, unknown>, botId: string, threadId: string) => void) => () => void;
         answer: (id: string, res: { ok: boolean; text: string }) => void;
       };
       data?: {

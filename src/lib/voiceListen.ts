@@ -1,5 +1,11 @@
 /** Shared by the main process and the page: no node or electron imports. */
 import type { Strictness, VoiceResult } from "./voiceCheck";
+import type { ProviderConnection } from "../types";
+
+/** relaxed: a request starts straight away. strict: it is repeated back and waits for "yes". */
+export type RepeatBack = "relaxed" | "strict";
+/** where a request (the words after "Hey Chief") is turned into text; listening for "Hey Chief" is always on this PC */
+export type Recognition = "local" | "cloud";
 
 export interface VoiceListenSettings {
   enabled: boolean;
@@ -10,6 +16,18 @@ export interface VoiceListenSettings {
   muteUntil: number;
   /** how the voice check treats other voices (only when a voiceprint exists) */
   strictness: Strictness;
+  repeatBack: RepeatBack;
+  /** the pill at the bottom of the screen while Hey Chief is in use */
+  showPill: boolean;
+  /** the chime on a wake and when the reply window opens */
+  sounds: boolean;
+  recognition: Recognition;
+}
+export const DEFAULT_VOICE_SETTINGS: VoiceListenSettings = { enabled: false, deviceId: "", deviceLabel: "", muteUntil: 0, strictness: "normal", repeatBack: "relaxed", showPill: true, sounds: true, recognition: "local" };
+
+/** The Groq account that cloud recognition uses: switched on and with a key. */
+export function groqReady(connections: ProviderConnection[]): ProviderConnection | undefined {
+  return connections.find((c) => c.kind === "groq" && c.enabled && c.hasKey);
 }
 export type VoiceListenPhase = "off" | "needs-models" | "downloading" | "starting" | "listening" | "muted" | "locked" | "error";
 export interface VoiceListenStatus {
@@ -21,6 +39,10 @@ export interface VoiceListenStatus {
   retry?: "download";
   /** a voiceprint is saved: the voice check is on */
   voiceprint: boolean;
+  /** ms from the end of the last request to its first spoken word */
+  lastFirstWordMs?: number;
+  /** a voice conversation is under way (what the pill shows) */
+  inUse?: true;
 }
 export interface VoiceHeard {
   text: string;
@@ -30,11 +52,17 @@ export interface VoiceHeard {
   /** the voice check's result for this speech, and its score (null when not judged) */
   voice: VoiceResult;
   score: number | null;
+  /** ms from when the user stopped speaking to this text */
+  endedMs: number;
+  /** the text had the wake phrase (or needed none); false = maybe a false wake, or cut off at the time limit */
+  wakeConfirmed: boolean;
 }
 /** A wake (or a follow-up window) that gave no words. */
 export interface VoiceMissed {
   followUp: boolean;
   at: number;
+  /** what was heard after the wake, if anything: the wake phrase on its own */
+  heard?: string;
 }
 /** The status message while listening normally (anything else while listening is a notice worth showing). */
 export const LISTENING_MESSAGE = 'Listening for "Hey Chief".';

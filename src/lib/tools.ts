@@ -14,6 +14,8 @@ export interface ToolContext {
 
 export interface ToolOutcome {
   text: string;
+  /** what it was really run on, when that became clear only once its turn came (calls in one reply run in order) */
+  detail?: string;
   isError?: boolean;
   denied?: boolean;
   /** paused because the user was using the computer; the action wasn't run */

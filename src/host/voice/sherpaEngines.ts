@@ -6,7 +6,9 @@
  */
 import fs from "node:fs";
 import path from "node:path";
-import { SAMPLE_RATE, type Engines, type Speaker, type Spotter, type Transcriber, type Vad } from "./pipeline";
+import { hotwordString } from "./hotwords";
+import { AudioHistory } from "./padding";
+import { SAMPLE_RATE, VAD_SILENCE_MS, type Engines, type Speaker, type Spotter, type Transcriber, type Vad } from "./pipeline";
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const sherpa = require("sherpa-onnx-node");
@@ -18,7 +20,13 @@ export interface EngineDirs {
   parakeet: string;
 }
 
-const KEYWORDS = ["▁HE Y ▁CHI E F :1.5 #0.25 @HEY_CHIEF", "▁HE Y ▁C HE F :1.5 #0.25 @HEY_CHIEF"];
+const KEYWORDS = ["▁HE Y ▁CHI E F :1.0 #0.25 @HEY_CHIEF", "▁HE Y ▁C HE F :1.0 #0.25 @HEY_CHIEF"];
+/**
+ * The spotter works in fixed time slices, and misses the phrase when it falls badly across them. So the same
+ * audio goes through four streams, each starting 80 ms later. On 20 real recordings at 8 timings each, one
+ * stream caught 69% and four caught 93% (2026-12-17); a lower threshold barely helped.
+ */
+const SPOTTER_OFFSETS = [0, 1280, 2560, 3840];
 const VAD_WINDOW = 512;
 const MIN_TRANSCRIBE_SAMPLES = SAMPLE_RATE / 10; // under 100 ms is never speech
 
@@ -41,26 +49,34 @@ export function makeSpotter(bundled: string, scratch: string): Spotter {
       debug: 0,
     },
     maxActivePaths: 16,
-    keywordsScore: 1.5,
+    keywordsScore: 1.0,
     keywordsThreshold: 0.25,
     keywordsFile,
   });
-  let stream = spotter.createStream();
+  const open = () =>
+    SPOTTER_OFFSETS.map((offset) => {
+      const stream = spotter.createStream();
+      if (offset) stream.acceptWaveform({ sampleRate: SAMPLE_RATE, samples: new Float32Array(offset) });
+      return stream;
+    });
+  let streams = open();
   return {
     accept(frame) {
-      stream.acceptWaveform({ sampleRate: SAMPLE_RATE, samples: frame });
       let hit = false;
-      while (spotter.isReady(stream)) {
-        spotter.decode(stream);
-        if (spotter.getResult(stream).keyword) {
-          hit = true;
-          spotter.reset(stream);
+      for (const stream of streams) {
+        stream.acceptWaveform({ sampleRate: SAMPLE_RATE, samples: frame });
+        while (!hit && spotter.isReady(stream)) {
+          spotter.decode(stream);
+          hit = !!spotter.getResult(stream).keyword;
         }
+        if (hit) break;
       }
+      // all of them start again, or the others would report the same "Hey Chief" a moment later
+      if (hit) streams = open();
       return hit;
     },
     reset() {
-      stream = spotter.createStream();
+      streams = open();
     },
   };
 }
@@ -70,7 +86,7 @@ function makeVad(bundled: string): Vad {
     sileroVad: {
       model: path.join(bundled, "silero_vad.onnx"),
       threshold: 0.5, // the library default, chosen deliberately
-      minSilenceDuration: 0.6,
+      minSilenceDuration: VAD_SILENCE_MS / 1000,
       minSpeechDuration: 0.25,
       maxSpeechDuration: 12,
       windowSize: VAD_WINDOW,
@@ -82,6 +98,9 @@ function makeVad(bundled: string): Vad {
   };
   const vad = new sherpa.Vad(config, 30);
   let pending = new Float32Array(0);
+  // what the VAD has been fed, by the same sample index as its segments' start
+  // a whole piece (up to maxSpeechDuration 12 s), the 600 ms silence after it and both margins
+  const history = new AudioHistory(SAMPLE_RATE * 14);
   return {
     accept(frame) {
       const joined = new Float32Array(pending.length + frame.length);
@@ -91,10 +110,12 @@ function makeVad(bundled: string): Vad {
       for (; at + VAD_WINDOW <= joined.length; at += VAD_WINDOW) {
         vad.acceptWaveform(joined.subarray(at, at + VAD_WINDOW));
       }
+      history.push(joined.subarray(0, at));
       pending = joined.slice(at);
       const out: Float32Array[] = [];
       while (!vad.isEmpty()) {
-        out.push(Float32Array.from(vad.front(false).samples));
+        const seg = vad.front(false);
+        out.push(history.padded(Number(seg.start), seg.samples.length));
         vad.pop();
       }
       return out;
@@ -102,6 +123,7 @@ function makeVad(bundled: string): Vad {
     speaking: () => vad.isDetected(),
     reset() {
       pending = new Float32Array(0);
+      history.reset();
       vad.clear();
       vad.reset();
     },
@@ -123,12 +145,22 @@ function makeTranscriber(dir: string): Transcriber {
       modelType: "nemo_transducer",
       debug: 0,
     },
-    decodingMethod: "greedy_search",
+    // beam search, so the word list can lean towards names; light weight (heavier made it invent words)
+    decodingMethod: "modified_beam_search",
+    maxActivePaths: 4,
+    hotwordsScore: 1.0,
   });
+  const vocab = new Set(
+    fs.readFileSync(path.join(dir, "tokens.txt"), "utf8").split(/\r?\n/).map((l) => l.split(" ")[0]!).filter(Boolean),
+  );
+  let hotwords = "";
   return {
+    setHotwords(phrases) {
+      hotwords = hotwordString(phrases, vocab);
+    },
     transcribe(audio) {
       if (audio.length < MIN_TRANSCRIBE_SAMPLES) return "";
-      const stream = recognizer.createStream();
+      const stream = hotwords ? recognizer.createStream(hotwords) : recognizer.createStream();
       stream.acceptWaveform({ sampleRate: SAMPLE_RATE, samples: audio });
       recognizer.decode(stream);
       return String(recognizer.getResult(stream).text ?? "").trim();

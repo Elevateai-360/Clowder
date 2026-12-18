@@ -1,0 +1,22 @@
+[
+  { "say": "Hey Chief, what time is it?", "pause": false },
+  { "say": "Hey Chief, stop.", "pause": false },
+  { "say": "Hey Chief, open Gmail.", "pause": false },
+  { "say": "Hey Chief, go back.", "pause": false },
+  { "say": "Hey Chief, email Sam … and tell him I'm late.", "pause": true },
+  { "say": "Hey Chief, open my calendar … and find a free hour tomorrow.", "pause": true },
+  { "say": "Hey Chief, book a table for … four people on Friday.", "pause": true },
+  { "say": "Hey Chief, draft an email to the … design team about the launch.", "pause": true },
+  { "say": "Hey Chief, can you … um … check my inbox?", "pause": true },
+  { "say": "Hey Chief, look up flights to Delhi. … The cheapest one, next week.", "pause": true },
+  { "say": "Hey Chief, send the report to Priya … but not the last page.", "pause": true },
+  { "say": "Hey Chief, close this window … then open my notes.", "pause": true },
+  { "say": "Hey Chief, remind me to call Arjun at half past four.", "pause": false },
+  { "say": "Hey Chief, what is eighteen percent of two thousand four hundred and fifty?", "pause": false },
+  { "say": "Hey Chief, open invoice number seven three one nine.", "pause": false },
+  { "say": "Hey Chief, message Katherine that the meeting moved to the twenty third.", "pause": false },
+  { "say": "Hey Chief, summarise the page I'm looking at.", "pause": false },
+  { "say": "Hey Chief, what did I miss in my email this morning?", "pause": false },
+  { "say": "Hey Chief, find the presentation I was working on yesterday.", "pause": false },
+  { "say": "Hey Chief, turn this table into a chart and save it on my desktop.", "pause": false }
+]
