@@ -65,6 +65,7 @@ import {
 import { useActiveBot, useActiveThread } from "./state/selectors";
 import { applyRemote, DEFAULT_PREFS, getState, setUi, useApp } from "./state/store";
 import { watchNaturalVoiceSwitch } from "./state/naturalVoiceSwitch";
+import { refreshListPrices } from "./state/listPrices";
 
 /** Fallback when the preload cannot report the platform it was launched with. */
 function detectPlatform(): "win32" | "darwin" | "linux" {
@@ -115,6 +116,11 @@ export default function App() {
   }, []);
 
   useAppCursor();
+
+  // prices for models Clowder has no price for (public list, at most once a day)
+  useEffect(() => {
+    void refreshListPrices();
+  }, []);
 
   useEffect(() => {
     document.documentElement.style.setProperty("--color-accent", accent);

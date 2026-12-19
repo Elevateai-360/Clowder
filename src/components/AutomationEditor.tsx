@@ -15,6 +15,9 @@ import { WebhookDetails } from "./VoiceAndApi";
 import { RunOnPicker } from "./CloudDesktop";
 
 import { Select } from "./Select";
+import { CostEstimate } from "./CostEstimate";
+import { forecastAutomation } from "../lib/costForecast";
+import { useForecastState } from "../state/costForecast";
 export type AutomationDraft = Omit<Automation, "nextRun">;
 
 /** What opens the flow: nothing (start at "What should happen?"), or a draft to edit / prefill. */
@@ -301,6 +304,9 @@ function AutomationForm({
         return { kind: repeat, time, start: at };
     }
   }, [date, time, repeat]);
+  // what this automation would cost, as it would be saved (switched on)
+  const forecastState = useForecastState();
+  const forecast = useMemo(() => forecastAutomation({ ...d, schedule, enabled: true } as Automation, forecastState, Date.now()), [d, schedule, forecastState]);
 
   const next = nextRunAfter(schedule, Date.now() - 1);
   const inPast = isScheduled(d) && repeat === "once" && next < Date.now();
@@ -545,6 +551,8 @@ function AutomationForm({
                 Runs while the app is open. A run missed by less than 12 hours happens when the app is back; older ones are skipped.
               </p>
             </Section>}
+
+            <CostEstimate forecast={forecast} automation={d} botName={bots.find((b) => b.id === d.botId)?.name ?? "This agent"} />
 
             <Section title="Advanced">
               <label className="flex flex-wrap items-center gap-2 text-[12.5px] text-ink-secondary">

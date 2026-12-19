@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { externalSignature, parseExternalWatch } from "../lib/externalEvents";
 import { useExternalStatus } from "../state/externalEvents";
 import { AlertTriangle, ArrowLeft, ArrowUpRight, CalendarDays, List, Loader2, Play, Plus, Timer, Zap } from "lucide-react";
@@ -10,6 +10,9 @@ import type { Automation } from "../types";
 import { AutomationCalendar } from "./AutomationCalendar";
 import { AutomationFlow, blankDraft, type EditorRequest } from "./AutomationEditor";
 import { CatAvatar } from "./CatAvatar";
+import { forecastAutomation } from "../lib/costForecast";
+import { formatUsd } from "../lib/pricing";
+import { useForecastState } from "../state/costForecast";
 import { Switch } from "./Sheet";
 
 /** The Automations page: list or calendar of routines, opened from the profile menu and the side panel. */
@@ -128,6 +131,17 @@ export function AutomationsPanel() {
 
 function Row({ automation: a, index, onEdit }: { automation: Automation; index: number; onEdit: () => void }) {
   const bot = useApp((s) => s.bots.find((b) => b.id === a.botId));
+  const forecastState = useForecastState();
+  const forecast = useMemo(() => forecastAutomation(a, forecastState, Date.now()), [a, forecastState]);
+  const cost =
+    forecast.kind === "free"
+      ? "$0"
+      : forecast.kind === "dollars" && forecast.perMonth !== undefined
+        ? `≈ ${formatUsd(forecast.perMonth)}/mo`
+        : forecast.kind === "dollars"
+          ? `≈ ${formatUsd(forecast.perRun)}/run`
+          : null;
+  const costWarning = a.enabled && forecast.warnings.length ? (forecast.warnings.some((w) => w.kind === "budget") ? "may pass budget" : "may pass limit") : null;
   const live = useApp((s) => !!(a.lastThreadId && s.running[a.lastThreadId]));
   const hasLog = useApp((s) => !!(a.lastThreadId && s.threads[a.lastThreadId]));
   const watch = useExternalStatus(a.id);
@@ -146,6 +160,7 @@ function Row({ automation: a, index, onEdit }: { automation: Automation; index: 
     a.enabled && !live ? isScheduled(a) ? `next: ${formatWhen(a.nextRun)}` : "waiting for an event" : null,
     a.type === "goal" ? "goal" : null,
     a.postTo === "main" ? "posts to main thread" : null,
+    cost,
   ].filter(Boolean);
 
   return (
@@ -167,7 +182,10 @@ function Row({ automation: a, index, onEdit }: { automation: Automation; index: 
           <span className="block truncate text-[12.5px] text-ink-secondary">
             {describeTrigger(a)}, {bot?.name ?? "a missing bot"} — {a.prompt}
           </span>
-          <span className="mt-0.5 block truncate text-[11.5px] text-ink-tertiary">{status.join(" · ")}</span>
+          <span className="mt-0.5 block truncate text-[11.5px] text-ink-tertiary">
+            {status.join(" · ")}
+            {costWarning && <span className="text-[#f5a524]"> · {costWarning}</span>}
+          </span>
           {a.enabled && watch?.error && <span role="status" className="mt-1 block whitespace-normal text-[11.5px] text-danger">{watch.error}</span>}
         </span>
       </button>

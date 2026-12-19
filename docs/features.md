@@ -32,12 +32,12 @@ you need to change it.
 | **Memory** | Agent editor → Memory | `host/memory.ts`, `components/AgentExtras.tsx` (`MemorySection`) |
 | **Lessons, playbooks, repeats** | Agent editor → Learn from finished work | `host/learning.ts`, `state/learning.ts`, `lib/recall.ts`, `components/LearnedSection.tsx` |
 | **Check before done** | Agent editor | `state/actions.ts` (`checkBeforeDone`) |
-| **Automations** | Sidebar → Automations | `components/AutomationsPanel.tsx`, `AutomationEditor.tsx`, `lib/schedule.ts`, `state/actions.ts` (`startScheduler`, `runRoutine`) |
+| **Automations** (each shows an estimated cost per run and per month, from its past runs or a first-run guess, with a warning when it may pass a budget or spend limit) | Sidebar → Automations; the editor's Estimated cost section | `components/AutomationsPanel.tsx`, `AutomationEditor.tsx`, `components/CostEstimate.tsx`, `lib/costForecast.ts`, `lib/runOwner.ts`, `state/costForecast.ts`, `lib/schedule.ts`, `state/actions.ts` (`startScheduler`, `runRoutine`) |
 | **Tasks and goals** | Sidebar → Tasks | `components/TasksPage.tsx`, `TaskDialogs.tsx`, `state/tasks.ts`, `lib/tasks.ts` |
 | **Inbox** | Sidebar → Inbox | `components/InboxPanel.tsx`, `state/selectors.ts` |
 | **Approvals and permissions** | Approval cards; Settings → Permissions | `host/engine.ts` (`guard`), `host/permissions.ts`, `components/TrustPanels.tsx` |
 | **Audit log** | Settings → Audit log | `host/audit.ts`, `components/TrustPanels.tsx` |
-| **Spending and budgets** | Settings → Spending; agent budget | `lib/pricing.ts`, `lib/usage.ts`, `components/SpendDashboard.tsx` |
+| **Spending and budgets** (models with no price of their own use OpenRouter's public list price, refreshed daily; these count toward budgets and limits; Spending also shows automations' next 30 days) | Settings → Spending; agent budget | `lib/pricing.ts`, `lib/listPrices.ts`, `lib/listPriceRefresh.ts`, `state/listPrices.ts`, `lib/usage.ts`, `components/SpendDashboard.tsx` |
 | **Vault** | Settings → Vault | `electron/main.cjs`, `lib/vault.ts` |
 | **Service keys** | Settings → Vault → Service keys; agents use them with `call_api` (each call asks first) | `host/serviceKeys.ts`, `components/ServiceKeys.tsx` |
 | **Voice** | Composer mic, call mode, read aloud | `lib/voice.ts`, `host/voice.ts`, `components/VoiceAndApi.tsx` |

@@ -111,6 +111,8 @@ export interface AppState {
   appStatus?: import("../host/composio").AppsStatus;
   /** Reset live task-trigger baselines when restoring a workspace. Never persisted. */
   taskEventEpoch?: number;
+  /** Bumped when new list prices arrive, so money shown on screen is redrawn. Never persisted. */
+  listPricesEpoch?: number;
   avatar: Record<string, AvatarState>;
   running: Record<string, boolean>;
   ui: UiState;
@@ -269,7 +271,7 @@ const listeners = new Set<() => void>();
 let saveTimer: number | undefined;
 
 function persisted(): Persisted {
-  const { avatar: _a, running: _r, ui: _u, appStatus: _apps, taskEventEpoch: _te, ...rest } = state;
+  const { avatar: _a, running: _r, ui: _u, appStatus: _apps, taskEventEpoch: _te, listPricesEpoch: _lp, ...rest } = state;
   return rest;
 }
 
@@ -427,7 +429,7 @@ export function resetAll(): void {
 }
 
 export function exportSnapshot(): string {
-  const { avatar: _a, running: _r, ui: _u, appStatus: _apps, taskEventEpoch: _te, ...rest } = state;
+  const { avatar: _a, running: _r, ui: _u, appStatus: _apps, taskEventEpoch: _te, listPricesEpoch: _lp, ...rest } = state;
   return JSON.stringify({ app: "tombot", version: 2, exportedAt: new Date().toISOString(), data: rest }, null, 2);
 }
 

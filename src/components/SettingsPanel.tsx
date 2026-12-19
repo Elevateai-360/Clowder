@@ -34,7 +34,9 @@ import {
 } from "lucide-react";
 import { HardDrive as HardDriveIcon, Monitor as MonitorIcon } from "lucide-react";
 import { allConnections, modelRef } from "../lib/providers";
-import { formatUsd, priceFor, spendSince, startOfMonth } from "../lib/pricing";
+import { formatUsd, priceFor, priceSource, spendSince, startOfMonth } from "../lib/pricing";
+import { forecastAll } from "../lib/costForecast";
+import { useForecastState } from "../state/costForecast";
 import { updatesApi, useUpdates } from "../lib/updates";
 import { formatTokens, totalsByConnection } from "../lib/usage";
 import { removeKey, vaultStatus } from "../lib/vault";
@@ -444,6 +446,9 @@ function Vault() {
 
 function Spending() {
   const connections = useApp((s) => s.connections);
+  useApp((s) => s.listPricesEpoch); // redraw when list prices arrive
+  const forecastState = useForecastState();
+  const ahead = useMemo(() => forecastAll(forecastState, Date.now()), [forecastState]);
   const usage = useApp((s) => s.usage);
   const bots = useApp((s) => s.bots);
   const prefs = useApp((s) => s.prefs);
@@ -486,8 +491,9 @@ function Spending() {
       {connections.length === 0 && <p className="text-[12.5px] text-ink-tertiary">Connect a provider to start tracking spend.</p>}
       {connections.length > 0 && (
         <Group title="This month">
-          <div className="grid grid-cols-2 gap-px bg-white/[0.04]">
+          <div className="grid grid-cols-3 gap-px bg-white/[0.04]">
             <Stat label="Total" value={formatUsd(total.total)} sub={total.unpricedTokens ? `+ ${formatTokens(total.unpricedTokens)} tokens without a price` : "all usage priced"} />
+            <Stat label="Automations, next 30 days" value={`≈ ${formatUsd(ahead.perMonth)}`} sub={ahead.unpricedTokens ? `+ ${formatTokens(Math.round(ahead.unpricedTokens))} tokens without a price` : "switched-on automations"} />
             <Stat label="Top agent" value={byAgent[0] ? byAgent[0].bot.name : "—"} sub={byAgent[0] ? formatUsd(byAgent[0].spend) : "nothing yet"} />
           </div>
           {byAgent.length > 1 && (
@@ -545,6 +551,11 @@ function Spending() {
               <div key={model} className="flex items-center gap-3 px-3.5 py-2">
                 <span className="min-w-0 flex-1 truncate font-mono text-[12px] text-ink">{model}</span>
                 {!price && <span className="text-[11px] text-[#f5a524]">no price</span>}
+                {price && !custom && priceSource(model, connection, prices) === "list" && (
+                  <span className="text-[11px] text-ink-tertiary" title="From OpenRouter's public price list. Type your own to override.">
+                    list price
+                  </span>
+                )}
                 {custom && (
                   <button type="button" onClick={() => { const next = { ...prices }; delete next[model]; setPrefs({ prices: next }); }} className="text-[11px] text-ink-tertiary hover:text-ink">
                     reset
@@ -555,7 +566,7 @@ function Spending() {
               </div>
             );
           })}
-          <p className="px-3.5 py-2.5 text-[11px] leading-4 text-ink-tertiary">Claude prices are built in. Local servers are free. Enter prices for other providers from their pricing pages.</p>
+          <p className="px-3.5 py-2.5 text-[11px] leading-4 text-ink-tertiary">Claude prices are built in. Local servers and your ChatGPT plan are free. Other models use OpenRouter's public list prices until you enter your own.</p>
         </Group>
       )}
     </>

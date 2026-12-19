@@ -293,6 +293,8 @@ export interface Thread {
   originCardId?: string;
   /** answers with no tools and no delegation (the Bot API thread) */
   toolsOff?: boolean;
+  /** the log thread of a run of this automation */
+  automationId?: string;
   /** A real first task chosen during onboarding; its replies get result cards. */
   firstTask?: boolean;
   /** Teaching conversations stay separate from ordinary chat learning. */
@@ -362,6 +364,8 @@ export interface UsageRecord {
   output: number;
   /** input tokens served from the prompt cache, billed at ~10% */
   cacheRead?: number;
+  /** written for a run of this automation (its own agent or a teammate it handed work to) */
+  automationId?: string;
 }
 
 /* ------------------------------------------------------------ the rest */
@@ -591,6 +595,8 @@ export interface Price {
   /** US dollars per million tokens */
   input: number;
   output: number;
+  /** cached input tokens, when the provider lists a price for them; else 10% of input */
+  cacheRead?: number;
 }
 
 export interface FirstTask {

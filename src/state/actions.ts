@@ -13,6 +13,7 @@ import { riskJudgeFor } from "../lib/riskJudge";
 import { buildSystemPrompt, buildTurns, demoReply, parseAsks, parseMentions, parseTells, threadsOf, type AskRequest } from "../lib/agents";
 import { streamChat, ProviderError } from "../lib/llm";
 import { costFor, formatUsd, spendSince, startOfMonth } from "../lib/pricing";
+import { automationOf } from "../lib/runOwner";
 import { DEMO_MODEL, modelRef, protocolFor, resolveModel, splitModelRef } from "../lib/providers";
 import { nextRunAfter, parseAutomation } from "../lib/schedule";
 import { isScheduled, nextAutomationRun, watchTaskStatusTriggers, type TaskStatusEvent } from "../lib/taskTriggers";
@@ -22,7 +23,7 @@ import { buildTools } from "../lib/tools";
 import { connectableApps } from "../lib/appConnections";
 import { removeKey } from "../lib/vault";
 import type { ApprovalRequest, RunRequest, RunResult, RunSnapshot } from "../host/protocol";
-import type { AvatarState, Bot, Message, Prefs, ProviderConnection, QueuedItem, Thread, ToolActivity, ProfileChange, VoiceTurn } from "../types";
+import type { AvatarState, Bot, Message, Prefs, ProviderConnection, QueuedItem, Thread, ToolActivity, ProfileChange, UsageRecord, VoiceTurn } from "../types";
 import { getState, setState, setUi, subscribe, type AppState, type SheetId } from "./store";
 
 let seq = 0;
@@ -131,6 +132,7 @@ export function newThread(
     meeting?: string;
     voice?: Thread["voice"];
     voiceFrom?: string;
+    automationId?: string;
   } = {},
 ): string {
   const thread: Thread = {
@@ -146,6 +148,7 @@ export function newThread(
     meeting: opts.meeting,
     voice: opts.voice,
     voiceFrom: opts.voiceFrom,
+    automationId: opts.automationId,
     cloud: isCloud() || undefined,
     messages: [],
     at: Date.now(),
@@ -739,7 +742,8 @@ function finishRun(ctx: RunCtx, outcome: Outcome): void {
     let cost: number | undefined;
     const connection = s.connections.find((c) => c.id === ctx.connectionId);
     if (connection && connection.kind !== "demo") {
-      const usage = { connectionId: connection.id, model: r.servedBy ?? ctx.modelId, botId: bot.id, at: Date.now(), input: r.input, output: r.output, cacheRead: r.cacheRead };
+      const automationId = automationOf(s.threads, ctx.threadId);
+      const usage: UsageRecord = { connectionId: connection.id, model: r.servedBy ?? ctx.modelId, botId: bot.id, at: Date.now(), input: r.input, output: r.output, cacheRead: r.cacheRead, ...(automationId ? { automationId } : {}) };
       cost = costFor(usage, connection, s.prefs.prices) ?? undefined;
       setState((st) => ({ usage: [...st.usage.slice(-4999), usage] }));
     }
@@ -1462,7 +1466,7 @@ export async function runRoutine(automationId: string, opts: { manual?: boolean;
   }
   runningRoutines.add(routine.id);
   const now = Date.now();
-  const threadId = newThread(bot.id, { title: `⏱ ${routine.name}`, open: false });
+  const threadId = newThread(bot.id, { title: `⏱ ${routine.name}`, open: false, automationId: routine.id });
   const once = isScheduled(routine) && routine.schedule.kind === "once";
   setState((st) => ({
     automations: st.automations.map((a) =>

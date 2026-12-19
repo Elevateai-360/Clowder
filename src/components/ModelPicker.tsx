@@ -68,6 +68,7 @@ export function ModelPicker({ bot, onClose }: { bot: Bot; onClose: () => void })
 
   const windows = usageWindows(usage, tabConnection.id);
   const prices = useApp((s) => s.prefs.prices);
+  useApp((s) => s.listPricesEpoch); // redraw when list prices arrive
   const monthSpend = spendSince(usage, connections, prices, startOfMonth(), (r) => r.connectionId === tabConnection.id).total;
   const budget = budgets[tabConnection.id] ?? {};
 

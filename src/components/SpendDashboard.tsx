@@ -22,6 +22,8 @@ export function SpendDashboard() {
   const connections = useApp((s) => s.connections);
   const bots = useApp((s) => s.bots);
   const prices = useApp((s) => s.prefs.prices);
+  // new list prices change what past usage cost
+  const listPricesEpoch = useApp((s) => s.listPricesEpoch);
   const [range, setRange] = useState<Range>(30);
   const [measure, setMeasure] = useState<Measure>("spend");
 
@@ -65,7 +67,7 @@ export function SpendDashboard() {
       byAgent: group((r) => bots.find((b) => b.id === r.botId)?.name ?? "Removed agent"),
       byModel: group((r) => r.model),
     };
-  }, [usage, connections, bots, prices, range, measure]);
+  }, [usage, connections, bots, prices, range, measure, listPricesEpoch]);
 
   const peak = Math.max(...data.days.map((d) => d[measure]), measure === "spend" ? 0.0001 : 1);
   const value = (n: number) => (measure === "spend" ? formatUsd(n) : `${compact(n)} tok`);

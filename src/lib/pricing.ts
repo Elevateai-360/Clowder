@@ -1,4 +1,5 @@
 import type { Price, ProviderConnection, UsageRecord } from "../types";
+import { matchListPrice, type ListPrices } from "./listPrices";
 
 /**
  * Anthropic list prices, $ per million tokens (first-party API). Other
@@ -18,6 +19,27 @@ const ANTHROPIC: [RegExp, Price][] = [
 // local models, the demo, and the user's ChatGPT plan (paid by their subscription, not per token)
 const FREE_KINDS = new Set(["ollama", "lmstudio", "demo", "chatgpt"]);
 
+/** OpenRouter's public list prices, last fetched (state/listPrices.ts keeps this fresh). */
+let listPrices: ListPrices = {};
+
+export function setListPrices(list: ListPrices): void {
+  listPrices = list;
+}
+
+export type PriceSource = "yours" | "free" | "built-in" | "list";
+
+/** Where a model's price comes from, first hit wins; null when nobody has told us. */
+export function priceSource(
+  model: string,
+  connection: Pick<ProviderConnection, "kind"> | undefined,
+  overrides: Record<string, Price>,
+): PriceSource | null {
+  if (overrides[model]) return "yours";
+  if (connection && FREE_KINDS.has(connection.kind)) return "free";
+  if (ANTHROPIC.some(([pattern]) => pattern.test(model))) return "built-in";
+  return matchListPrice(model, connection?.kind, listPrices) ? "list" : null;
+}
+
 /** The price for a model, or null when nobody has told us. */
 export function priceFor(
   model: string,
@@ -27,7 +49,7 @@ export function priceFor(
   if (overrides[model]) return overrides[model]!;
   if (connection && FREE_KINDS.has(connection.kind)) return { input: 0, output: 0 };
   for (const [pattern, price] of ANTHROPIC) if (pattern.test(model)) return price;
-  return null;
+  return matchListPrice(model, connection?.kind, listPrices);
 }
 
 /**
@@ -61,7 +83,8 @@ export function costOf(
   price: Price | null,
 ): number | null {
   if (!price) return null;
-  return ((usage.input + (usage.cacheRead ?? 0) * 0.1) * price.input + usage.output * price.output) / 1_000_000;
+  const cached = (usage.cacheRead ?? 0) * (price.cacheRead ?? price.input * 0.1);
+  return (usage.input * price.input + cached + usage.output * price.output) / 1_000_000;
 }
 
 export function formatUsd(amount: number | null | undefined): string {
@@ -92,7 +115,7 @@ export function spendSince(
   return { total, unpricedTokens };
 }
 
-export function startOfMonth(): number {
-  const d = new Date();
+export function startOfMonth(at = Date.now()): number {
+  const d = new Date(at);
   return new Date(d.getFullYear(), d.getMonth(), 1).getTime();
 }
