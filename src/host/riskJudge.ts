@@ -3,7 +3,8 @@
 // whether it sends or commits. Only a clear low score lets the step go ahead; anything else asks, as without it.
 // The real model call, settings and window view are passed in (engine.ts hostRiskDeps), so this is checked alone.
 import { judgePrompt, parseRisk, RISK_GO, RISK_LIMIT_MS, showBreaks, type JudgeModel, type JudgeView, type RiskJudgeReq } from "../lib/riskJudge";
-import { isShellWindow, unclearCase, type UnclearCase } from "../lib/voiceRisk";
+import { commandRisk, isShellWindow, unclearCase, type ConfirmCategory, type UnclearCase } from "../lib/voiceRisk";
+import type { RepeatBack } from "../lib/voiceListen";
 
 export interface RiskVerdict {
   go: boolean;
@@ -55,21 +56,47 @@ export function riskOutcome(v: RiskVerdict | null, aborted: boolean): "go" | "as
   return v?.go ? "go" : "ask";
 }
 
+/**
+ * Relaxed: the judge is an extra look, not a gate (spec 2026-12-19-voice-approval-modes). Only a scored "this pays or
+ * deletes" asks; a judge that is off, can't see, times out or fails lets the step run, as Relaxed does without it.
+ */
+export function relaxedOutcome(v: RiskVerdict | null, aborted: boolean): "go" | "ask" | "stop" {
+  if (aborted) return "stop";
+  return v?.reason === "scored" && !v.go ? "ask" : "go";
+}
+
+/** What a Relaxed card is about: the judge was asked about paying or deleting, and its reason says which. */
+export function relaxedCategory(v: RiskVerdict): Extract<ConfirmCategory, "pay" | "delete"> {
+  return /\b(pay|pays|paid|buy|buys|purchas\w*|orders?|checks? out|checkout|charges?|subscri\w*|book\w*)\b/i.test(v.why) ? "pay" : "delete";
+}
+
 export async function riskCheck(
-  o: { voice?: "chief" | "teammate"; key: string; what: string; preview?: string; judge?: RiskJudgeReq; control?: number },
+  o: { voice?: "chief" | "teammate"; key: string; what: string; preview?: string; judge?: RiskJudgeReq; control?: number; mode?: RepeatBack; signal?: AbortSignal },
   deps: RiskDeps,
 ): Promise<RiskVerdict | null> {
-  if (!o.voice || !o.judge) return null;
+  if (!o.voice || !o.judge || o.signal?.aborted) return null;
   const c = unclearCase(o.key, o.what, o.preview);
   if (!c || !deps.enabled()) return null;
   const view = deps.view(c, o.control);
   if (!view) return null;
-  // a terminal runs what Enter sends; and an Enter straight after a read leaves the caret's box unknown: both ask
-  if (isShellWindow(view.title)) return null;
+  // a terminal runs what Enter sends (Strict asks; Relaxed has the judge look for a delete or a payment); and an
+  // Enter straight after a read leaves the caret's box unknown
+  const relaxed = o.mode === "relaxed";
+  if (isShellWindow(view.title) && !relaxed) return null;
   if (c === "enter" && view.typed.length === 0) return null;
   const action = actionLine(c, o.control, o.preview, view);
-  const { system, prompt } = judgePrompt({ request: o.judge.request, view, action });
+  // Relaxed, a terminal: a command that deletes or pays asks by its words, whatever the model would say or if it can't
+  if (relaxed && isShellWindow(view.title)) {
+    const words = commandRisk([...view.typed.map((t) => t.text), o.preview ?? ""].join("\n"));
+    if (words === "delete" || words === "pay")
+      return { go: false, score: 1, why: words === "pay" ? "the command pays" : "the command deletes", reason: "scored", action, input: 0, output: 0 };
+  }
+  const { system, prompt } = judgePrompt({ request: o.judge.request, view, action, ...(relaxed ? { focus: "pay-delete" as const } : {}) });
   const controller = new AbortController();
+  // Stop on the run ends the check at once (no 2.5 s wait)
+  const stopped = () => controller.abort();
+  o.signal?.addEventListener("abort", stopped, { once: true });
+  const stop = new Promise<"timeout">((resolve) => controller.signal.addEventListener("abort", () => resolve("timeout"), { once: true }));
   let timer: ReturnType<typeof setTimeout> | undefined;
   // raced against the limit too, so a call that ignores the signal still gives up on time
   const limit = new Promise<"timeout">((resolve) => {
@@ -83,7 +110,7 @@ export async function riskCheck(
     () => "failed" as const,
   );
   try {
-    const got = await Promise.race([asking, limit]);
+    const got = await Promise.race([asking, limit, stop]);
     if (got === "timeout" || controller.signal.aborted) return { go: false, score: null, why: "", reason: "timeout", action, input: 0, output: 0 };
     if (got === "failed") return { go: false, score: null, why: "", reason: "failed", action, input: 0, output: 0 };
     const r = parseRisk(got.text);
@@ -91,11 +118,15 @@ export async function riskCheck(
     return { go: r.risk < RISK_GO, score: r.risk, why: r.why, reason: "scored", action, input: got.input, output: got.output };
   } finally {
     clearTimeout(timer);
+    o.signal?.removeEventListener("abort", stopped);
   }
 }
 
-/** `Risk check: Enter in "Chat - App" · 0.08 · search box · went ahead`, or `… · timed out · asked`, `… · failed · asked`. */
-export function riskAuditLine(v: RiskVerdict): string {
+/**
+ * `Risk check: Enter in "Chat - App" · 0.08 · search box · went ahead`, or `… · timed out · asked`, `… · failed · asked`.
+ * `went` is what really happened (Relaxed goes ahead when the judge times out or fails); by default, the verdict's.
+ */
+export function riskAuditLine(v: RiskVerdict, went: boolean = v.go): string {
   const how = v.reason === "scored" ? `${(v.score ?? 0).toFixed(2)}${v.why ? ` · ${v.why}` : ""}` : v.reason === "timeout" ? "timed out" : "failed";
-  return `Risk check: ${v.action} · ${how} · ${v.go ? "went ahead" : "asked"}`;
+  return `Risk check: ${v.action} · ${how} · ${went ? "went ahead" : "asked"}`;
 }

@@ -1,6 +1,6 @@
 // Run: bash .superpowers/all.sh riskCheck
 import assert from "node:assert/strict";
-import { riskAuditLine, riskCheck, riskOutcome } from "./riskJudge";
+import { relaxedCategory, relaxedOutcome, riskAuditLine, riskCheck, riskOutcome } from "./riskJudge";
 
 const judge = { connection: { id: "g", name: "Groq", kind: "groq" } as never, modelId: "openai/gpt-oss-20b", request: "search for flights" };
 const view = { title: "Flights - Chrome", lines: ['[2] Edit "Search"', "[4] Button"], typed: [{ text: "flights to Rome", into: '[2] Edit "Search"' }] as { text: string; into?: string }[] };
@@ -84,6 +84,52 @@ async function main() {
   await riskCheck(enter, counting);
   await riskCheck(enter, counting);
   assert.equal(asked, 2, "no verdict reused");
+
+  // Relaxed (spec 2026-12-19-voice-approval-modes): only paying or deleting asks, so the judge is asked that alone
+  let system = "";
+  const seeing = (answer: string) => ({ ...deps(answer), ask: (m: unknown, s: string, p: string, sig: AbortSignal) => ((system = s), deps(answer).ask(m, s, p, sig)) });
+  const relaxed = { ...enter, mode: "relaxed" as const };
+  await riskCheck(relaxed, seeing('{"risk":0.1}'));
+  assert.match(system, /pay for something or delete/);
+  assert.match(system, /Sending a message[^.]*is not/);
+  await riskCheck(enter, seeing('{"risk":0.1}'));
+  assert.match(system, /send, submit, post, delete, pay/, "Strict keeps its question");
+  // a terminal is judged in Relaxed (a typed delete command must not slip through), still not in Strict
+  const shellRelaxed = await riskCheck({ ...relaxed, what: 'computer_key enter in "Windows PowerShell"' }, { ...deps('{"risk":0.9,"why":"deletes files"}'), view: () => shellView });
+  assert.equal(shellRelaxed?.go, false);
+  assert.equal(shellRelaxed?.reason, "scored");
+  // what permit() does with a Relaxed verdict: only a scored "risky" asks; a judge that can't tell lets it run
+  const scored = (risk: number) => ({ go: risk < 0.3, score: risk, why: "", reason: "scored" as const, action: "x", input: 0, output: 0 });
+  assert.equal(relaxedOutcome(scored(0.9), false), "ask");
+  assert.equal(relaxedOutcome(scored(0.1), false), "go");
+  assert.equal(relaxedOutcome({ ...scored(1), go: false, score: null, reason: "timeout" }, false), "go");
+  assert.equal(relaxedOutcome({ ...scored(1), go: false, score: null, reason: "failed" }, false), "go");
+  assert.equal(relaxedOutcome(null, false), "go");
+  assert.equal(relaxedOutcome(scored(0.9), true), "stop");
+  // the audit line says what happened: a Relaxed step that timed out went ahead
+  assert.match(riskAuditLine({ ...scored(1), go: false, score: null, reason: "timeout" }, true), / · timed out · went ahead$/);
+  assert.match(riskAuditLine(scored(0.9), false), / · asked$/);
+  // a delete typed into a terminal asks by its words alone, without waiting for the model
+  const delView = { ...shellView, typed: [{ text: "del /s *.docx" }] };
+  const t1 = Date.now();
+  const byWords = await riskCheck({ ...relaxed, what: 'computer_key enter in "Windows PowerShell"' }, { ...deps("hang"), view: () => delView });
+  assert.equal(byWords?.go, false);
+  assert.equal(byWords?.reason, "scored");
+  assert.ok(Date.now() - t1 < 500, "no model wait");
+  assert.equal(relaxedCategory(byWords!), "delete");
+  // the card names what the judge saw: paying or deleting
+  assert.equal(relaxedCategory({ ...scored(0.9), why: "buys the tickets" }), "pay");
+  assert.equal(relaxedCategory({ ...scored(0.9), why: "places the order" }), "pay");
+  assert.equal(relaxedCategory({ ...scored(0.9), why: "empties the trash" }), "delete");
+  // Stop during the check ends it at once
+  const stopper = new AbortController();
+  const t2 = Date.now();
+  const pending = riskCheck({ ...relaxed, signal: stopper.signal }, { ...deps('{"risk":0}'), ask: () => new Promise<never>(() => undefined) });
+  setTimeout(() => stopper.abort(), 50);
+  await pending;
+  assert.ok(Date.now() - t2 < 500, "stopped, not timed out");
+  stopper.abort();
+  assert.equal(await riskCheck({ ...relaxed, signal: stopper.signal }, deps('{"risk":0}')), null, "already stopped: not asked");
   console.log("riskCheck checks passed");
 }
 main().catch((e) => {

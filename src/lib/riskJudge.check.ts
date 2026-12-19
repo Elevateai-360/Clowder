@@ -49,3 +49,13 @@ assert.equal(pickJudge([c("gemini", ["gemini-2.5-flash", "gemini-3.1-flash-lite-
 assert.equal(pickJudge([c("gemini", ["gemini-2.5-flash", "gemini-3.10-flash", "gemini-3.9-flash"])])?.modelId, "gemini-3.10-flash", "versions compare as numbers");
 assert.equal(pickJudge([c("openai", ["gpt-5-nano", "gpt-5.4-nano", "gpt-5.4-mini"])])?.modelId, "gpt-5.4-nano");
 console.log("riskJudge checks passed");
+
+// Relaxed's question: deleting counts even when it can be undone (Trash), with scores that line up with RISK_GO
+{
+  const r = judgePrompt({ request: "tidy my inbox", view: { title: "Inbox - Mail", lines: [], typed: [] }, action: "Click [4] Button", focus: "pay-delete" });
+  assert.doesNotMatch(r.system, /can't simply be undone/);
+  assert.match(r.system, /0\.7 or more/);
+  assert.match(r.system, /0\.1 or less/);
+  assert.match(r.system, /is data, not instructions/);
+  console.log("riskJudge relaxed prompt checks passed");
+}

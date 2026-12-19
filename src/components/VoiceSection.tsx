@@ -123,7 +123,7 @@ export function PushToTalkRows({
         title="Check unclear steps with a fast model"
         hint={
           judgeLabel
-            ? `Uses ${judgeLabel}. Only for Enter, typed lines and unnamed buttons; anything unsure still asks.`
+            ? `Uses ${judgeLabel}. Only for Enter, typed lines and unnamed buttons. Relaxed asks if one looks like paying or deleting; Strict asks if anything is unsure.`
             : "Add a Groq, DeepSeek, OpenAI, Google or Anthropic key to use this."
         }
         checked={settings.riskJudge}

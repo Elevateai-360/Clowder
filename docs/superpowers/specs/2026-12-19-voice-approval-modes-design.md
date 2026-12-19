@@ -48,10 +48,11 @@ safety check into the model.
 ## Builder's calls (marked as mine, not the user's)
 
 - An Enter press or typed line break counts as `send` today: in Strict it asks (the fast risk judge may still let a
-  plain Enter go, as now); in Relaxed it runs.
+  plain Enter go, as now); in Relaxed it runs unless the fast model sees it paying or deleting (added 2026-12-19 at the user's request; see below).
 - A click whose button names an action ("Delete", "Pay", "Place order") asks per its category. A click on a button
   that commits without saying what ("Confirm", "OK") or has no useful name (category `click`): Strict keeps today's
-  handling (a commit button asks; an unnamed one goes to the risk judge, which asks if unsure); Relaxed runs it.
+  handling (a commit button asks; an unnamed one goes to the risk judge, which asks if unsure); Relaxed runs it unless the
+  fast model sees it paying or deleting.
 - A request whose wake phrase wasn't clearly heard (it may have been the TV) is still repeated back in both modes,
   and only a clear "yes" goes on. This is a mishearing guard, not an approval, and is kept as it is today.
 - Wording of the settings line and the prompts.
@@ -60,3 +61,13 @@ safety check into the model.
 
 - No change to typed runs, access levels, Permissions rules, the voice check (Anyone / Mostly me / Only me) or
   the spoken yes/no approval flow itself.
+
+## Relaxed fast check (added 2026-12-19, user: "add the fast check for Enter and unnamed clicks in Relaxed")
+
+- In Relaxed, an Enter, a typed line ending in a line break, or a click on a nameless button goes to the fast model
+  with a narrower question: does it pay or delete? A scored "yes" raises the card, named as paying or deleting; a
+  "no" runs it.
+- The check is an extra look, not a gate: if it is off, has no model, can't see the window, times out or fails, the
+  step runs, as Relaxed did before.
+- In a terminal, Relaxed also checks the typed command's words first (no model needed): a delete or payment asks.
+- Stop ends the check at once. The audit log records what really happened (went ahead / asked).

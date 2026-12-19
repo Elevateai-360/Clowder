@@ -45,7 +45,8 @@ import { learningPrompt } from "./learning";
 import { buildHostTools, type FileApi, type HostTool } from "./tools";
 import { controlWindow, forgetControls, keyTarget, openedWindow, screenNow } from "./computer";
 import { judgeView } from "./judgeView";
-import { riskAuditLine, riskCheck, riskOutcome, type RiskDeps } from "./riskJudge";
+import { relaxedCategory, relaxedOutcome, riskAuditLine, riskCheck, riskOutcome, type RiskDeps, type RiskVerdict } from "./riskJudge";
+import type { RepeatBack } from "../lib/voiceListen";
 import { validRiskJudge, type RiskJudgeReq } from "../lib/riskJudge";
 import { voiceListenSettings } from "./voiceListen";
 import { cantRun, EnterGuard, inOrder, readInstead } from "./screenSteps";
@@ -309,7 +310,33 @@ async function permit(run: LiveRun, key: string, what: string, preview?: string,
   // "Hey Chief": paying and deleting always ask; Strict also asks before sending, posting, sharing, settings
   // and buttons that commit (spec 2026-12-19-voice-approval-modes)
   const category = run.voice ? alwaysConfirm(key, what, preview) : null;
-  const forced = asksInMode(category, voiceListenSettings().repeatBack) ? category : null;
+  const mode = voiceListenSettings().repeatBack;
+  let forced = asksInMode(category, mode) ? category : null;
+  /** ask the fast model about an Enter, a typed line or an unnamed click */
+  const judgeStep = (m: RepeatBack) =>
+    riskCheck({ voice: run.voice, key, what, preview, judge: run.riskJudge, control, mode: m, signal: run.controller.signal }, hostRiskDeps());
+  /** the verdict and what really happened go in the audit log; its tokens count as usage */
+  const logJudged = (v: RiskVerdict | null, went: boolean) => {
+    const judge = run.riskJudge;
+    if (!v || !judge) return;
+    record({ kind: "voice", source: "voice", runId: run.snap.runId, threadId: run.snap.threadId, decidedBy: "system", outcome: "ok", summary: riskAuditLine(v, went) });
+    if (v.input || v.output) emit(run.snap, { type: "risk-check", runId: run.snap.runId, connectionId: judge.connection.id, model: judge.modelId, input: v.input, output: v.output });
+  };
+  // Relaxed runs an Enter, a typed line or an unnamed click without asking, unless the fast model (or a terminal
+  // command's words) shows it paying or deleting; a judge that can't tell lets it run (spec 2026-12-19-voice-approval-modes).
+  // Not asked when the step is refused anyway, or a teammate's access card comes first.
+  let judged = false;
+  const levelNow = run.voice ? threadAccess(run.snap.threadId) : undefined;
+  if (run.voice && !forced && category && mode === "relaxed" && levelNow !== "none" && !unattended && !(levelNow === undefined && run.voice !== "chief")) {
+    const v = await judgeStep("relaxed");
+    const next = relaxedOutcome(v, run.controller.signal.aborted);
+    logJudged(v, next === "go");
+    if (next === "stop") return { ok: false, decidedBy: "system" };
+    if (next === "ask" && v) {
+      forced = relaxedCategory(v);
+      judged = true;
+    }
+  }
   if (verdict.decision === "allow" && !forced) return { ok: true, decidedBy: verdict.source };
   if (run.voice) {
     const level = threadAccess(run.snap.threadId);
@@ -318,16 +345,12 @@ async function permit(run: LiveRun, key: string, what: string, preview?: string,
     if (step === "ask-thread") return permitByThread(run, key, what, preview);
     if (step !== "ask-action") return { ok: step === "allow", decidedBy: "user", thread: level };
     if (unattended) return { ok: false, decidedBy: "system", unattended: true };
-    // an Enter, a typed line or an unnamed click: a fast model may settle it (anything unsure still asks)
-    if (forced) {
-      const judge = run.riskJudge;
-      const v = await riskCheck({ voice: run.voice, key, what, preview, judge, control }, hostRiskDeps());
-      if (v && judge) {
-        record({ kind: "voice", source: "voice", runId: run.snap.runId, threadId: run.snap.threadId, decidedBy: "system", outcome: "ok", summary: riskAuditLine(v) });
-        if (v.input || v.output) emit(run.snap, { type: "risk-check", runId: run.snap.runId, connectionId: judge.connection.id, model: judge.modelId, input: v.input, output: v.output });
-      }
+    // Strict: an Enter, a typed line or an unnamed click: a fast model may settle it (anything unsure still asks)
+    if (forced && !judged) {
+      const v = await judgeStep(mode);
       // stopped while the judge was asked: no card after Stop (its wait would never end)
       const next = riskOutcome(v, run.controller.signal.aborted);
+      logJudged(v, next === "go");
       if (next === "stop") return { ok: false, decidedBy: "system" };
       if (next === "go") return { ok: true, decidedBy: "system" };
     }

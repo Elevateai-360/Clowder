@@ -122,7 +122,7 @@ const GIT_DISCARD = / git (clean|reset hard) /;
  * A command (a shell line, or text typed and run): a delete or a payment by its words, else just a command.
  * Paying and deleting ask in every mode, so a command that does either must say so.
  */
-function commandRisk(text: string): ConfirmCategory {
+export function commandRisk(text: string): ConfirmCategory {
   const w = words(text);
   const deleteWords = WORDS.find(([c]) => c === "delete")![1];
   if ([...deleteWords, ...SHELL_DELETE].some((x) => w.includes(` ${x} `)) || GIT_DISCARD.test(w)) return "delete";

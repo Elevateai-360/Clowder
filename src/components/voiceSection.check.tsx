@@ -269,7 +269,7 @@ assert.equal(dotLabel(true, true), "Hey Chief is in use"); // muted while a requ
   // the risk judge switch says which fast model it uses, or what to add
   const judged = renderToStaticMarkup(<PushToTalkRows settings={{ ...DEFAULT_VOICE_SETTINGS, enabled: true }} status={ok} onChange={noop} recording={false} keysProblem="" onRecord={noop} judgeLabel="Groq · openai/gpt-oss-20b" />);
   assert.ok(sw(judged, "Check unclear steps with a fast model").includes('aria-checked="true"'), "on by default");
-  assert.ok(judged.includes("Uses Groq · openai/gpt-oss-20b. Only for Enter, typed lines and unnamed buttons; anything unsure still asks."));
+  assert.ok(judged.includes("Uses Groq · openai/gpt-oss-20b. Only for Enter, typed lines and unnamed buttons. Relaxed asks if one looks like paying or deleting; Strict asks if anything is unsure."));
   const unjudged = renderToStaticMarkup(<PushToTalkRows settings={{ ...DEFAULT_VOICE_SETTINGS, enabled: true }} status={ok} onChange={noop} recording={false} keysProblem="" onRecord={noop} judgeLabel="" />);
   assert.ok(unjudged.includes("Add a Groq, DeepSeek, OpenAI, Google or Anthropic key to use this."));
   const judgePatches: object[] = [];
