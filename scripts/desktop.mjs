@@ -1,15 +1,31 @@
 // Runs the desktop app: starts Vite, waits for it, then opens the Electron
 // shell. Killing the window shuts the dev server down with it.
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { setTimeout as sleep } from "node:timers/promises";
 import path from "node:path";
+import { existsSync } from "node:fs";
 
 const require = createRequire(import.meta.url);
 const electronPath = require("electron");
 const root = path.resolve(import.meta.dirname, "..");
 const viteBin = path.join(root, "node_modules", "vite", "bin", "vite.js");
 const captureArg = process.argv.find((a) => a.startsWith("--capture="));
+
+// Mac: build the "This PC" helper every run. Swift's build is incremental, so this is quick when nothing
+// changed, and a helper left over from older Swift sources never runs. A failure only means This PC
+// may not work (or runs the old helper) in this run.
+if (process.platform === "darwin") {
+  const helper = path.join(root, "native", "mac-computer", ".build", "release", "clowder-computer");
+  const built = spawnSync(process.execPath, [path.join(root, "scripts", "mac-helper.mjs")], { cwd: root, stdio: "inherit" });
+  if (built.status !== 0) {
+    console.warn(
+      existsSync(helper)
+        ? "Warning: the Mac helper didn't build, so this run uses the helper from the last good build."
+        : "Warning: the Mac helper didn't build, so This PC won't work in this run.",
+    );
+  }
+}
 
 // An inherited ELECTRON_RUN_AS_NODE=1 would run Electron as plain Node and the
 // main process would get no `app`/`BrowserWindow`, so strip it explicitly.

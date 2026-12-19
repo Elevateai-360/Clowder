@@ -76,8 +76,9 @@ export function ModelPicker({ bot, onClose }: { bot: Bot; onClose: () => void })
     <div
       ref={ref}
       role="dialog"
+      id="model-picker"
       aria-label="Choose a model"
-      className="absolute right-0 top-[calc(100%+8px)] z-40 w-[340px] animate-pop-in overflow-hidden rounded-[14px] border border-white/[0.08] bg-card shadow-[0_28px_70px_-18px_rgba(0,0,0,0.95)]"
+      className="fixed right-3 top-[54px] z-40 w-[min(340px,calc(100vw-24px))] sm:absolute sm:right-0 sm:top-[calc(100%+8px)] animate-pop-in overflow-hidden rounded-[14px] border border-white/[0.08] bg-card shadow-[0_28px_70px_-18px_rgba(0,0,0,0.95)]"
     >
       {/* accounts */}
       <div className="flex gap-1 overflow-x-auto border-b border-white/[0.06] p-2 no-scrollbar">

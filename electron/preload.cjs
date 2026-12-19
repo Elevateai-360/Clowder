@@ -310,6 +310,11 @@ try {
         return () => ipcRenderer.removeListener("chatgpt:changed", handler);
       },
     },
+    // Mac: whether Clowder may use other apps, and opening the System Settings pane for it
+    computerTrust: {
+      get: () => ipcRenderer.invoke("computer:trust-get"),
+      open: (which) => ipcRenderer.invoke("computer:trust-open", which),
+    },
     // This PC: how long an agent waits after the user stops using the computer, and the key watch
     takeover: {
       get: () => ipcRenderer.invoke("computer:takeover-get"),
@@ -319,6 +324,12 @@ try {
     },
     // "Hey Chief": always-listening voice on this computer
     voiceListen: {
+      action: (action) => ipcRenderer.invoke("voice-listen:action", action),
+      onOpenSettings: (cb) => {
+        const handler = () => cb();
+        ipcRenderer.on("voice-listen:settings", handler);
+        return () => ipcRenderer.removeListener("voice-listen:settings", handler);
+      },
       get: () => ipcRenderer.invoke("voice-listen:get"),
       set: (patch) => ipcRenderer.invoke("voice-listen:set", patch),
       mute: (v) => ipcRenderer.invoke("voice-listen:mute", v),

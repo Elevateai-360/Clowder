@@ -1,3 +1,4 @@
+import { useDialogEscape } from "../hooks";
 import { useEffect, useState, type ReactNode } from "react";
 import { ArrowUpRight, Check, Loader2, MessageSquare, Plus, RotateCcw, Sparkles, Trash2, X } from "lucide-react";
 import { formatUsd } from "../lib/pricing";
@@ -31,15 +32,9 @@ import { Select } from "./Select";
 /* ---------------------------------------------------------------- shell */
 
 function Modal({ label, width, onClose, children }: { label: string; width: string; onClose: () => void; children: ReactNode }) {
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  const ref = useDialogEscape(onClose);
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+    <div ref={ref} className="fixed inset-0 z-50 flex items-center justify-center p-4">
       <button type="button" aria-label="Close" onClick={onClose} className="absolute inset-0 animate-fade-in bg-black/60 backdrop-blur-[2px]" />
       <div role="dialog" aria-modal="true" aria-label={label} className={`relative flex max-h-[90vh] w-full ${width} animate-pop-in flex-col overflow-hidden rounded-[18px] border border-white/[0.08] bg-panel shadow-[0_30px_80px_-20px_rgba(0,0,0,0.9)]`}>
         {children}
@@ -50,7 +45,7 @@ function Modal({ label, width, onClose, children }: { label: string; width: stri
 
 function Head({ children, onClose }: { children: ReactNode; onClose: () => void }) {
   return (
-    <header className="flex items-center gap-2 border-b border-white/[0.06] px-5 py-3">
+    <header className="flex items-center gap-2 border-b border-white/[0.07] px-5 py-4">
       <div className="flex min-w-0 flex-1 items-center gap-2">{children}</div>
       <button type="button" aria-label="Close" onClick={onClose} className="grid size-7 place-items-center rounded-md text-ink-secondary transition hover:bg-white/[0.08] hover:text-ink">
         <X size={15} />
@@ -432,7 +427,7 @@ export function NewTaskDialog({ defaults, onClose, onCreated }: { defaults: { pa
   return (
     <Modal label="New task" width="max-w-[600px]" onClose={onClose}>
       <Head onClose={onClose}>
-        <p className="text-[13px] font-medium text-ink-secondary">{parent ? `New subtask of ${parent.key}` : "New task"}</p>
+        <p className="text-[16px] font-semibold tracking-tight text-ink">{parent ? `New subtask of ${parent.key}` : "New task"}</p>
       </Head>
       <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-6 py-5">
         <input autoFocus value={title} onChange={(e) => setTitle(e.target.value)} placeholder="What needs doing?" aria-label="Title" className="w-full bg-transparent text-[19px] font-semibold tracking-[-0.01em] text-ink outline-none placeholder:text-ink-tertiary" />

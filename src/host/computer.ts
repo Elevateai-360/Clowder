@@ -8,10 +8,13 @@
  * Clowder's own windows are off limits: an agent can't read them, click them
  * or type into them, so it can never approve its own permission requests.
  */
+import { app } from "electron";
 import { noteRead, noteSpoiled, noteTyped } from "./judgeView";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { logHelperStderr, MAC_HELPER_MISSING, MAC_NEEDS_INPUT_MONITORING, MAC_NO_ACCESS, macHelperPath } from "./macHelper";
+import { macKeyCombo } from "./macKeys";
 import { mediaList, mediaResult, pickMedia, type Media, type MediaAction } from "./media";
 import { newTabButton, pickApp, pickOpened, type StartApp, type Win } from "./openApp";
 import type { ScreenNow } from "./screenSteps";
@@ -261,17 +264,29 @@ export function initComputer(userData: string): void {
   dir = userData;
 }
 
-export function computerSupported(): boolean {
-  return process.platform === "win32";
+export function computerSupported(platform: NodeJS.Platform = process.platform): boolean {
+  return platform === "win32" || platform === "darwin";
+}
+
+const mac = () => process.platform === "darwin";
+
+/** The Swift helper's file: bundled when packaged, the local build in development. */
+function macHelper(): string {
+  return macHelperPath({ packaged: app.isPackaged, resourcesPath: process.resourcesPath, appRoot: app.getAppPath() });
 }
 
 function start(): ChildProcessWithoutNullStreams {
   if (proc && !proc.killed && proc.exitCode === null) return proc;
-  const file = path.join(dir || process.cwd(), "computer-use.ps1");
-  // UTF-8 with BOM so Windows PowerShell 5 reads the script's text correctly
-  fs.writeFileSync(file, `\ufeff${SCRIPT}`, "utf8");
-  const ps = path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-  proc = spawn(ps, ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", file, String(process.pid)], { windowsHide: true });
+  if (mac()) {
+    proc = spawn(macHelper(), ["serve", String(process.pid)]);
+    logHelperStderr(proc, "[mac-helper]");
+  } else {
+    const file = path.join(dir || process.cwd(), "computer-use.ps1");
+    // UTF-8 with BOM so Windows PowerShell 5 reads the script's text correctly
+    fs.writeFileSync(file, `\ufeff${SCRIPT}`, "utf8");
+    const ps = path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+    proc = spawn(ps, ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", file, String(process.pid)], { windowsHide: true });
+  }
   buffer = "";
   proc.stdout.setEncoding("utf8");
   proc.stdout.on("data", (chunk: string) => {
@@ -294,7 +309,10 @@ function start(): ChildProcessWithoutNullStreams {
       }
     }
   });
-  proc.on("exit", () => {
+  const child = proc;
+  const ended = () => {
+    // a late error or exit of an old Mac helper mustn't clear a newer one
+    if (mac() && proc !== child) return;
     for (const [, p] of pending) {
       clearTimeout(p.timer);
       p.reject(new Error("The computer-use helper stopped."));
@@ -305,12 +323,36 @@ function start(): ChildProcessWithoutNullStreams {
     target = lastRead = 0;
     controls.clear();
     controlNames.clear();
-  });
+  };
+  proc.on("exit", ended);
+  // the Mac helper failing to start (e.g. not executable) gives "error" and no "exit": fail what's waiting
+  if (mac()) {
+    proc.on("error", ended);
+    proc.stdin.on("error", () => undefined);
+  }
   return proc;
 }
 
+/** macOS has been asked to show its Accessibility prompt this session. */
+let trustAsked = false;
+
 function call(op: string, args: Record<string, unknown> = {}, timeoutMs = 25_000): Promise<Record<string, unknown>> {
-  if (!computerSupported()) return Promise.reject(new Error("Using this PC's windows is only available on Windows."));
+  if (!computerSupported()) return Promise.reject(new Error("Using this computer's windows is only available on Windows and macOS."));
+  if (mac()) {
+    if (!fs.existsSync(macHelper())) return Promise.reject(new Error(MAC_HELPER_MISSING));
+    return send(op, args, timeoutMs).catch((e: unknown) => {
+      // the first time Accessibility is missing, let macOS show its own prompt
+      if (!trustAsked && e instanceof Error && e.message.startsWith(MAC_NO_ACCESS)) {
+        trustAsked = true;
+        void accessTrust(true).catch(() => undefined);
+      }
+      throw e;
+    });
+  }
+  return send(op, args, timeoutMs);
+}
+
+function send(op: string, args: Record<string, unknown>, timeoutMs: number): Promise<Record<string, unknown>> {
   const p = start();
   const id = ++seq;
   return new Promise((resolve, reject) => {
@@ -321,6 +363,13 @@ function call(op: string, args: Record<string, unknown> = {}, timeoutMs = 25_000
     pending.set(id, { resolve, reject, timer });
     p.stdin.write(`${JSON.stringify({ id, op, ...args })}\n`);
   });
+}
+
+/** Whether this Mac lets Clowder use other apps' windows (and watch input); Windows needs no permission. */
+export async function accessTrust(prompt = false): Promise<{ accessibility: boolean; inputMonitoring: boolean }> {
+  if (!mac()) return { accessibility: true, inputMonitoring: true };
+  const res = await call("trust", { prompt, input: MAC_NEEDS_INPUT_MONITORING });
+  return { accessibility: res.accessibility === true, inputMonitoring: res.inputMonitoring === true };
 }
 
 /** Titles by handle, so an approval card can name the window instead of showing a number. */
@@ -371,7 +420,8 @@ export function screenNow(): ScreenNow {
     controls,
     open: async (handle) => Number.isSafeInteger(handle) && handle > 0 && (await call("alive", { handle })).open === true,
     title: async () => String((await call("alive", { handle: target })).title ?? ""),
-    media,
+    // no media controls on a Mac: a play/pause key isn't caught there
+    media: mac() ? undefined : media,
   };
 }
 
@@ -545,7 +595,8 @@ export async function typeText(text: string, index?: number, signal?: AbortSigna
       return `Stopped after ${typed} of ${Array.from(text).length} characters because the user started using the computer. The rest wasn't typed: "${rest.slice(0, 300)}${rest.length > 300 ? "…" : ""}". Read the window again before typing the rest.`;
     }
     // only the first piece goes into the numbered control; the rest follows the caret
-    const res = await call("type", { keys: sendKeysLiteral(chunks[i]!), index: i === 0 ? index : undefined }).catch((e: unknown) => {
+    const piece = mac() ? { text: chunks[i]! } : { keys: sendKeysLiteral(chunks[i]!) };
+    const res = await call("type", { ...piece, index: i === 0 ? index : undefined }).catch((e: unknown) => {
       noteSpoiled(window);
       throw e;
     });
@@ -570,7 +621,7 @@ export function forgetControls(): void {
 
 export async function pressKey(combo: string): Promise<string> {
   const into = target;
-  const res = await call("type", { keys: keyCombo(combo) }).finally(() => noteSpoiled(into));
+  const res = await call("type", mac() ? { key: macKeyCombo(combo) } : { keys: keyCombo(combo) }).finally(() => noteSpoiled(into));
   return `Pressed ${combo} in "${String(res.into ?? "the window")}". That only says the key was sent: read the window to see what it did before you tell the user it's done.`;
 }
 

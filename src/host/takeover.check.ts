@@ -12,6 +12,7 @@ import {
   takeoverSettings,
   validResumeAfter,
   afterWatcherExit,
+  restartAfterFallback,
   watcherLine,
   watcherSession,
   watchPlan,
@@ -369,6 +370,18 @@ async function main() {
     assert.equal(afterWatcherExit("raw", false), "poll");
     assert.equal(afterWatcherExit("raw", true), null);
     assert.equal(afterWatcherExit("poll", false), null);
+  }
+  // final review fix 1: a Mac raw watcher that fell back (no Accessibility) and then ended cleanly
+  // (Accessibility was granted) is restarted; nothing else is
+  {
+    const base = { platform: "darwin" as NodeJS.Platform, mode: "raw" as const, fellBack: true, exitCode: 0 as number | null, wanted: true };
+    assert.equal(restartAfterFallback(base), true);
+    assert.equal(restartAfterFallback({ ...base, platform: "win32" }), false);
+    assert.equal(restartAfterFallback({ ...base, mode: "poll" }), false);
+    assert.equal(restartAfterFallback({ ...base, fellBack: false }), false);
+    assert.equal(restartAfterFallback({ ...base, exitCode: 1 }), false);
+    assert.equal(restartAfterFallback({ ...base, exitCode: null }), false);
+    assert.equal(restartAfterFallback({ ...base, wanted: false }), false);
   }
   // review fix 4: a stopped run types nothing more (Esc twice while the agent types)
   {

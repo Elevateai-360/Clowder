@@ -62,10 +62,10 @@ function SignIn({ status }: { status: AccountStatus }) {
   };
 
   return (
-    <main className="grid h-full w-full place-items-center bg-canvas px-4">
-      <div className="w-full max-w-[400px] animate-rise-in text-center">
+    <main className="grid h-full w-full place-items-center overflow-y-auto bg-canvas p-5">
+      <div className="panel-feature w-full max-w-[440px] animate-rise-in rounded-[26px] bg-panel px-6 py-10 text-center ring-1 ring-white/10 sm:px-10">
         <img src="./icon.png" alt="" className="mx-auto mb-5 size-16 rounded-[18px]" />
-        <h1 className="text-[22px] font-semibold tracking-[-0.01em] text-ink">Sign in to Clowder</h1>
+        <h1 className="text-[26px] font-semibold tracking-[-0.035em] text-ink">Sign in to Clowder</h1>
         <p className="mx-auto mt-2 max-w-[340px] text-[13px] leading-5 text-ink-secondary">
           Your Google account is your Clowder ID. It lets teammates share agents with you, and you with them.
         </p>

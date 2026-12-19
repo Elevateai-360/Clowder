@@ -1,7 +1,9 @@
-// "Hey Chief" always-confirm list (spec §6): in a voice request, sending, deleting, paying, posting,
-// sharing and changing account settings always raise an approval card. The host only knows the
-// permission key, the card summary ("<tool> <describe>") and the raw input, so this matches action
-// words in them; asking needlessly is the safe way to be wrong. Used by permit() in src/host/engine.ts.
+// "Hey Chief" always-confirm list (spec §6): sorts a voice request's action into what it would do (send,
+// delete, pay, post, share, settings, command, click). Relaxed / Strict then decide which of these raise an
+// approval card (asksInMode, spec 2026-12-19-voice-approval-modes). The host only knows the permission key,
+// the card summary ("<tool> <describe>") and the raw input, so this matches action words in them; asking
+// needlessly is the safe way to be wrong. Used by permit() in src/host/engine.ts.
+import type { RepeatBack } from "./voiceListen";
 
 export type ConfirmCategory = "send" | "delete" | "pay" | "post" | "share" | "settings" | "command" | "click";
 
@@ -111,17 +113,44 @@ export function isShellWindow(title: string): boolean {
   return SHELL_APP.test(title);
 }
 
+/** Shell commands that delete, beyond the delete words above ("rm", "remove", "erase"…). */
+const SHELL_DELETE = ["del", "rd", "rmdir", "unlink", "shred", "truncate", "drop"];
+/** `git clean` and `git reset --hard` throw away files and changes. */
+const GIT_DISCARD = / git (clean|reset hard) /;
+
+/**
+ * A command (a shell line, or text typed and run): a delete or a payment by its words, else just a command.
+ * Paying and deleting ask in every mode, so a command that does either must say so.
+ */
+function commandRisk(text: string): ConfirmCategory {
+  const w = words(text);
+  const deleteWords = WORDS.find(([c]) => c === "delete")![1];
+  if ([...deleteWords, ...SHELL_DELETE].some((x) => w.includes(` ${x} `)) || GIT_DISCARD.test(w)) return "delete";
+  const payWords = WORDS.find(([c]) => c === "pay")![1];
+  if (payWords.some((x) => w.includes(` ${x} `)) || /\b(charges|payment intents|payouts)\b/.test(w)) return "pay";
+  return "command";
+}
+
+/** A coding agent's tools that run shell commands (the others edit or read files). */
+const CLI_SHELL_TOOL = /^(bash|shell|powershell|pwsh|exec|run|command|terminal|local_shell)/i;
+
 export function alwaysConfirm(key: string, what: string, preview?: string): ConfirmCategory | null {
   if (key === "web.fetch" || key.endsWith(".read")) return null;
-  // a coding agent (Claude Code, Codex…) asking to run or edit something: always ask
-  if (key.startsWith("cli.")) return "command";
   const tool = what.trim().split(/\s+/)[0] ?? "";
   const rest = what.trim().slice(tool.length).trim();
+  // a coding agent (Claude Code, Codex…) asking to run or edit something: a command, unless it deletes or pays
+  if (key.startsWith("cli.")) return CLI_SHELL_TOOL.test(tool) ? commandRisk(`${rest} ${preview ?? ""}`) : "command";
+  /** typed text with a line break runs or sends it: a command that deletes or pays is that, the rest sends */
+  const typedRisk = (): ConfirmCategory | null => {
+    if (!/[\r\n]/.test(preview ?? "")) return null;
+    const c = commandRisk(preview ?? "");
+    return c === "command" ? "send" : c;
+  };
   if (key === "cloud.act" || key === "remote.act") {
     // the agent's own computer is signed in to real accounts: the shell, and anything that sends or commits, ask
-    if (tool === "cloud_bash") return "command";
+    if (tool === "cloud_bash") return commandRisk(`${rest} ${preview ?? ""}`);
     if (tool === "cloud_key") return isEnter(rest) ? "send" : null;
-    if (tool === "cloud_type") return /[\r\n]/.test(preview ?? "") ? "send" : null;
+    if (tool === "cloud_type") return typedRisk();
     if (tool === "cloud_click") return clickRisk(what);
     return null;
   }
@@ -135,7 +164,7 @@ export function alwaysConfirm(key: string, what: string, preview?: string): Conf
     // Enter, a typed newline or a typed-then-submitted field sends, as a Send button does
     if (tool === "computer_open") return SHELL_APP.test(rest) ? "command" : null;
     if (tool === "computer_key") return isEnter(rest) ? "send" : null;
-    if (tool === "computer_type") return /[\r\n]/.test(preview ?? "") ? "send" : null;
+    if (tool === "computer_type") return typedRisk();
     if (tool === "browser_type") return /\+ Enter$/.test(rest) ? "send" : null;
     if (tool !== "computer_click" && !/^browser_.*click/.test(tool)) return null;
     return clickRisk(what);
@@ -149,4 +178,15 @@ export function alwaysConfirm(key: string, what: string, preview?: string): Conf
   if (named) return named;
   if (READ_WORDS.some((x) => words(name).includes(` ${x} `))) return null;
   return byWords(`${what} ${preview ?? ""}`);
+}
+
+/** Relaxed asks only before paying or deleting; ordinary steps, sending and the rest just run. */
+const RELAXED_ASKS: ReadonlySet<ConfirmCategory> = new Set(["pay", "delete"]);
+/** Strict also asks before sending, posting, sharing, account settings and buttons that commit; commands never ask. */
+const STRICT_ASKS: ReadonlySet<ConfirmCategory> = new Set(["pay", "delete", "send", "post", "share", "settings", "click"]);
+
+/** Whether a voice run's action of this category raises an approval card in this mode. */
+export function asksInMode(category: ConfirmCategory | null, mode: RepeatBack): boolean {
+  if (!category) return false;
+  return (mode === "strict" ? STRICT_ASKS : RELAXED_ASKS).has(category);
 }

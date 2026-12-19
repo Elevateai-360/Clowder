@@ -18,10 +18,12 @@
  * Allow on its approval card must not pause it. Input of unknown origin during
  * the agent's own action is taken for the agent's.
  */
+import { app } from "electron";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { noteSpoiled } from "./judgeView";
 import fs from "node:fs";
 import path from "node:path";
+import { logHelperStderr, macHelperPath } from "./macHelper";
 
 /** seconds of stillness before carrying on; 0 = only when the user clicks Resume */
 export type ResumeAfter = 0 | 3 | 5 | 10;
@@ -493,6 +495,21 @@ export function afterWatcherExit(mode: "raw" | "poll", ready: boolean): "poll" |
 }
 
 /**
+ * The Mac raw watcher fell back to the poll (no Accessibility yet) and then ended cleanly: it does
+ * that once Accessibility is granted, so start a fresh raw watcher. Only then, and only while a
+ * watch is still wanted, so a helper that keeps failing isn't restarted in a loop.
+ */
+export function restartAfterFallback(o: {
+  platform: NodeJS.Platform;
+  mode: "raw" | "poll";
+  fellBack: boolean;
+  exitCode: number | null;
+  wanted: boolean;
+}): boolean {
+  return o.platform === "darwin" && o.mode === "raw" && o.fellBack && o.exitCode === 0 && o.wanted;
+}
+
+/**
  * Apply one line from the watcher to the core. Real keys and clicks always count; input of
  * unknown origin and the poll keep today's rules. Says when Esc was pressed twice, or when raw
  * input couldn't be set up.
@@ -603,9 +620,12 @@ export function watcherRunning(): boolean {
   return !!watcher && watcher.exitCode === null;
 }
 
-/** An agent is using This PC: make sure input is being watched (Windows only). */
+/** Input is watched on Windows (PowerShell) and macOS (the Swift helper). */
+const watchable = () => process.platform === "win32" || process.platform === "darwin";
+
+/** An agent is using This PC: make sure input is being watched. */
 export function touchTakeover(): void {
-  if (process.platform !== "win32" || !core) return;
+  if (!watchable() || !core) return;
   clearTimeout(idleTimer);
   idleTimer = setTimeout(function idle() {
     if (core?.hasWaiters()) idleTimer = setTimeout(idle, WATCH_IDLE_MS);
@@ -618,9 +638,9 @@ export function touchTakeover(): void {
   syncWatcher();
 }
 
-/** A "Hey Chief" conversation began or ended: Esc twice stops it, from any app (Windows only). */
+/** A "Hey Chief" conversation began or ended: Esc twice stops it, from any app. */
 export function watchForVoice(on: boolean): void {
-  if (process.platform !== "win32" || !core) return;
+  if (!watchable() || !core) return;
   voiceUse = on;
   syncWatcher();
 }
@@ -633,19 +653,45 @@ function syncWatcher(): void {
   if (plan) startWatcher(plan);
 }
 
-function startWatcher(mode: "raw" | "poll"): void {
-  const file = path.join(dir || process.cwd(), "takeover-watch.ps1");
-  try {
-    fs.writeFileSync(file, `\ufeff${watchScript(mode)}`, "utf8");
-  } catch {
-    return;
+/** the Mac helper wasn't found: said once in the log */
+let macMissingLogged = false;
+
+/** The Mac watcher: the Swift helper, which ends when its stdin closes, so stdin stays an open pipe. */
+function spawnMacWatcher(mode: "raw" | "poll"): ChildProcessWithoutNullStreams | null {
+  const file = macHelperPath({ packaged: app.isPackaged, resourcesPath: process.resourcesPath, appRoot: app.getAppPath() });
+  if (!fs.existsSync(file)) {
+    if (!macMissingLogged) console.warn(`[takeover] the Mac helper isn't at ${file}: input isn't watched`);
+    macMissingLogged = true;
+    return null;
   }
-  if (mode === "raw") keysAvailable = true;
-  const ps = path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-  const child = spawn(ps, ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", file, String(process.pid), mode], { windowsHide: true });
+  const child = spawn(file, ["watch", String(process.pid), mode], { stdio: ["pipe", "pipe", "pipe"] });
+  child.stdin.on("error", () => undefined);
+  logHelperStderr(child, "[mac-watch]");
+  return child;
+}
+
+function startWatcher(mode: "raw" | "poll"): void {
+  let child: ChildProcessWithoutNullStreams;
+  if (process.platform === "darwin") {
+    const mac = spawnMacWatcher(mode);
+    if (!mac) return;
+    if (mode === "raw") keysAvailable = true;
+    child = mac;
+  } else {
+    const file = path.join(dir || process.cwd(), "takeover-watch.ps1");
+    try {
+      fs.writeFileSync(file, `\ufeff${watchScript(mode)}`, "utf8");
+    } catch {
+      return;
+    }
+    if (mode === "raw") keysAvailable = true;
+    const ps = path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+    child = spawn(ps, ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", file, String(process.pid), mode], { windowsHide: true });
+  }
   watcher = child;
   watcherMode = mode;
   let ready = false;
+  let fellBack = false;
   const line = core ? watcherSession(mode, core, new EscTwice(), () => screenUse) : () => null;
   let rest = "";
   child.stdout.setEncoding("utf8");
@@ -656,17 +702,26 @@ function startWatcher(mode: "raw" | "poll"): void {
       if (l.startsWith("ready")) ready = true;
       const r = line(l);
       if (r === "esc-twice") onEscTwice?.();
-      else if (r === "fallback") keysAvailable = false;
+      else if (r === "fallback") {
+        fellBack = true;
+        keysAvailable = false;
+      }
     }
   });
-  child.on("error", () => undefined);
-  child.on("exit", () => {
+  // a failed spawn: forget this watcher so the next screen action can try again
+  child.on("error", () => {
+    if (watcher === child) watcher = null;
+  });
+  child.on("exit", (code) => {
     if (watcher !== child) return; // stopped on purpose
     watcher = null;
     if (afterWatcherExit(mode, ready) === "poll") {
       rawBroken = true;
       keysAvailable = false;
       syncWatcher();
+    } else {
+      const wanted = watchPlan({ screen: screenUse, voice: voiceUse, watchKeys, rawBroken }) !== null;
+      if (restartAfterFallback({ platform: process.platform, mode, fellBack, exitCode: code, wanted })) syncWatcher();
     }
   });
 }

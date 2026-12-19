@@ -122,7 +122,8 @@ export function TeamMap() {
   return (
     <Sheet
       title="Team"
-      subtitle="How your agents split the work: who asks whom for help, what each one can use, and what it remembers."
+      icon={Network}
+      subtitle="See how agents collaborate, what they can use and what they remember."
       onClose={closeSheet}
       width="max-w-[1160px]"
     >
@@ -583,7 +584,7 @@ function Inspector({ bot, handoffs, bots, onSelect }: { bot: Bot; handoffs: Hand
     <aside className={`${card} animate-rise-in divide-y divide-white/[0.06] !p-0 lg:sticky lg:top-0 lg:max-h-[calc(100vh-180px)] lg:self-start lg:overflow-y-auto`} aria-label={`${bot.name} details`}>
       <div className={section}>
         <div className="flex items-center gap-3">
-          <CatAvatar bot={bot} size={48} state={avatar} />
+          <CatAvatar bot={bot} size={52} state={avatar} full />
           <div className="min-w-0 flex-1">
             <p className="flex flex-wrap items-center gap-2 text-[15px] font-semibold text-ink">
               {bot.name}

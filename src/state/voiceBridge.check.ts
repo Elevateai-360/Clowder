@@ -135,6 +135,8 @@ const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const settle = () => wait(260);
 const emit = (name: string, x?: unknown) => engine[name]!(x as never);
 const hear = (text: string, followUp = false) => emit("heard", { text, seconds: 2, followUp, at: Date.now(), voice: "unknown", score: null, endedMs: 900, wakeConfirmed: true });
+/** the wake phrase wasn't clearly heard: the request is repeated back (Relaxed and Strict alike) */
+const hearDoubt = (text: string) => emit("heard", { text, seconds: 2, followUp: false, at: Date.now(), voice: "unknown", score: null, endedMs: 900, wakeConfirmed: false });
 const last = () => pills.at(-1) ?? null;
 const kind = () => last()?.kind ?? null;
 
@@ -367,11 +369,12 @@ async function main(): Promise<void> {
   open();
   await settle();
   assert.equal(runs.length, n);
-  // Strict: a stop in the repeat-back, then "yes" starts nothing
+  // a stop in the repeat-back (a doubtful wake, in Strict): the request doesn't start
+  // (a "yes" after the stop is a new request, as in Relaxed: spec 2026-12-19-voice-approval-modes)
   gate = Promise.resolve();
   repeatBack = "strict";
   emit("wake");
-  hear("book a table");
+  hearDoubt("book a table");
   await settle();
   assert.equal(kind(), "speaking");
   assert.equal(spoken.at(-1), "Shall I do that?");
@@ -379,19 +382,16 @@ async function main(): Promise<void> {
   await settle();
   emit("stop");
   await settle();
-  hear("yes", true);
-  await settle();
-  // "yes" on its own is now a new request to repeat back; what must not happen is the booking
   assert.equal(runs.length, n, "the cancelled request must not start");
   finish();
   emit("stop");
 
-  // Strict: stopped while the repeat-back is still being written
+  // stopped while the repeat-back is still being written
   await wait(1100);
   writing = new Promise((r) => (open = r));
   const lines = spoken.length;
   emit("wake");
-  hear("cancel my dentist");
+  hearDoubt("cancel my dentist");
   await settle();
   emit("stop");
   open();
@@ -579,10 +579,10 @@ async function main(): Promise<void> {
   emit("missed", { followUp: true, at: Date.now() });
   await settle();
 
-  // Strict: after the repeat-back's "Shall I…?", a pushed "yes" confirms it, like a "yes" in the reply window
+  // after a repeat-back's "Shall I…?" (a doubtful wake), a pushed "yes" confirms it, like a "yes" in the reply window
   repeatBack = "strict";
   emit("wake");
-  hear("book a table for two");
+  hearDoubt("book a table for two");
   await settle();
   assert.equal(spoken.at(-1), "Shall I do that?");
   finish();
@@ -600,22 +600,16 @@ async function main(): Promise<void> {
   emit("missed", { followUp: true, at: Date.now() });
   await settle();
 
-  // push-to-talk only (the mic is closed): no reply window; a press answers what was asked
+  // push-to-talk only (the mic is closed), Strict: a press is never a doubtful wake, so the request starts at once
   emit("status", { phase: "push-only" });
   repeatBack = "strict";
+  const onlyRuns = runs.length;
   emit("push");
   hearPushed("book the car wash");
   await settle();
-  assert.equal(spoken.at(-1), "Shall I do that?");
+  assert.notEqual(spoken.at(-1), "Shall I do that?", "Strict doesn't repeat a request back");
+  assert.equal(runs.length, onlyRuns + 1, "started at once");
   const onlyUps = followUps;
-  const onlyRuns = runs.length;
-  finish();
-  await settle();
-  assert.equal(followUps, onlyUps, "no reply window: nothing could hear it");
-  emit("push");
-  hearPushed("yes");
-  await settle();
-  assert.equal(runs.length, onlyRuns + 1, "the press answered");
   repeatBack = "relaxed";
   done("Booked the car wash.");
   await settle();
@@ -847,7 +841,7 @@ async function main(): Promise<void> {
   emit("push");
   hearPushed("book the window seat");
   await settle();
-  assert.equal(spoken.at(-1), "Shall I do that?");
+  assert.notEqual(spoken.at(-1), "Shall I do that?", "Strict doesn't repeat a request back");
   const lateUps = followUps;
   finish();
   await settle();

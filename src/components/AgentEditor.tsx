@@ -3,7 +3,7 @@ import { Check, Crown, Share2, TerminalSquare, TriangleAlert, ChevronDown } from
 import { ACP_PRESETS } from "../host/protocol";
 import { allConnections, modelRef } from "../lib/providers";
 import { changedFields } from "../lib/agentForm";
-import { closeSheet, createBot, openSheet, setChief, toast, updateBot } from "../state/actions";
+import { closeSheet, createBot, openSheet, setChief, toast, uid, updateBot } from "../state/actions";
 import { useApp } from "../state/store";
 import { creditsAvailable } from "../lib/crew";
 import { useCrewPlan } from "../state/crew";
@@ -95,6 +95,7 @@ export function AgentEditor() {
   const skills = useApp((s) => s.skills);
   const connections = useApp((s) => s.connections);
   const defaultModel = useApp((s) => s.prefs.defaultModel);
+  const [draftId] = useState(() => uid("bot"));
   const existing = editingId ? bots.find((b) => b.id === editingId) : undefined;
   const browserProfiles = useApp((s) => s.prefs.browserProfiles) ?? [];
   // the crew's rules may make a crew agent's shared fields (setup) read-only here; private ones stay editable
@@ -182,14 +183,14 @@ export function AgentEditor() {
       updateBot(existing.id, changed);
       toast(`${patch.name} updated`);
     } else {
-      createBot(patch);
+      createBot({ ...patch, id: draftId });
       toast(`${patch.name} joined the team`);
     }
     closeSheet();
   };
 
   return (
-    <Sheet title={existing ? `Edit ${existing.name}` : "New agent"} subtitle="Every agent has its own threads, can see the team's context, and can be asked things by teammates." onClose={closeSheet} width="max-w-[640px]">
+    <Sheet title={existing ? `Edit ${existing.name}` : "New agent"} subtitle="Choose a role, model and tools for this agent." onClose={closeSheet} width="max-w-[640px]">
       <div className="space-y-4 p-5">
         {locked && (
           <p id="crew-lock-note" role="status" className="rounded-[10px] bg-white/[0.04] px-3 py-2 text-[12px] leading-4 text-ink-secondary ring-1 ring-white/[0.07]">
@@ -215,8 +216,8 @@ export function AgentEditor() {
           </div>
         )}
 
-        <div className="flex items-start gap-4">
-          <CatAvatar bot={{ id: existing?.id ?? "preview", from: color[0], to: color[1] }} size={64} />
+        <div className="panel-feature flex items-start gap-4 rounded-2xl bg-card p-4 ring-1 ring-white/[0.08]">
+          <CatAvatar bot={{ id: existing?.id ?? draftId, from: color[0], to: color[1] }} size={64} full />
           <Shared locked={locked} className="min-w-0 flex-1 space-y-3">
             <Field label="Name" error={clash ? "Another agent already has this name." : undefined}>
               <input autoFocus value={name} onChange={(e) => setName(e.target.value)} maxLength={24} placeholder="e.g. Nova" className={input} />

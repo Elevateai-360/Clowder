@@ -22,3 +22,7 @@ tsconfig.tsbuildinfo
 # Paddle live API key and webhook secret (local only)
 .paddle-live-key
 .paddle-live-webhook-secret
+
+# Mac helper build output
+native/mac-computer/.build/
+build/mac-bin/

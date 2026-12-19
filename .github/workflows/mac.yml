@@ -47,6 +47,20 @@ jobs:
       - name: Version matches
         run: test "$(node -p "require('./package.json').version")" = "${{ inputs.version }}"
 
+      - name: Test the Mac helper
+        working-directory: native/mac-computer
+        run: swift test
+
+      - name: Build the Mac helper (universal)
+        run: node scripts/mac-helper.mjs --universal
+
+      - name: Check the helper's architectures
+        run: |
+          INFO=$(lipo -info build/mac-bin/clowder-computer)
+          echo "$INFO"
+          echo "$INFO" | grep -q x86_64
+          echo "$INFO" | grep -q arm64
+
       - name: Typecheck and build
         run: |
           npx tsc -p tsconfig.json --noEmit
@@ -90,6 +104,11 @@ jobs:
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
         run: npx electron-builder --mac dmg --arm64 --x64 --publish never -c.directories.output=out -c.mac.identity=-
+
+      - name: Mac helper in both apps
+        run: |
+          test -x out/mac-arm64/Clowder.app/Contents/Resources/bin/clowder-computer
+          test -x out/mac/Clowder.app/Contents/Resources/bin/clowder-computer
 
       - name: Voice library in both apps
         run: |

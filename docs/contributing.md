@@ -24,6 +24,11 @@ flowchart LR
   rebuild the host too.
 - Use a throwaway profile while testing so your own data is safe:
   `TOMBOT_USER_DATA=./.ref/test-profile npm run desktop`.
+- **Mac, This PC:** under `npm run desktop` the Accessibility permission belongs
+  to the terminal or editor that launched Electron, so grant it to that app (in
+  System Settings > Privacy & Security > Accessibility), not to Clowder.
+  `npm run desktop` rebuilds the Swift helper each run; `npm run mac-helper`
+  rebuilds it on its own.
 
 ## Conventions
 

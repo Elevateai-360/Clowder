@@ -1,8 +1,9 @@
-import { useEffect, useRef } from "react";
-import { X } from "lucide-react";
+import { useDialogEscape } from "../hooks";
+import { X, type LucideIcon } from "lucide-react";
 
 interface SheetProps {
   title: string;
+  icon?: LucideIcon;
   subtitle?: string;
   onClose: () => void;
   children: React.ReactNode;
@@ -10,16 +11,8 @@ interface SheetProps {
 }
 
 /** Centered modal panel with the same chrome the app uses elsewhere. */
-export function Sheet({ title, subtitle, onClose, children, width = "max-w-[820px]" }: SheetProps) {
-  const ref = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [onClose]);
+export function Sheet({ title, icon: Icon, subtitle, onClose, children, width = "max-w-[820px]" }: SheetProps) {
+  const ref = useDialogEscape(onClose);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
@@ -36,9 +29,10 @@ export function Sheet({ title, subtitle, onClose, children, width = "max-w-[820p
         aria-label={title}
         className={`relative flex max-h-[82vh] w-full ${width} animate-pop-in flex-col overflow-hidden rounded-[16px] border border-white/[0.08] bg-panel shadow-[0_30px_80px_-20px_rgba(0,0,0,0.9)]`}
       >
-        <header className="flex items-start gap-3 border-b border-white/[0.06] px-5 py-4">
+        <header className="flex shrink-0 items-start gap-3 border-b border-white/[0.07] px-5 py-5">
+          {Icon && <span className="panel-icon"><Icon size={20} /></span>}
           <div className="min-w-0 flex-1">
-            <h2 className="text-[15.5px] font-medium text-ink">{title}</h2>
+            <h2 className="text-[19px] font-semibold leading-6 tracking-[-0.025em] text-ink">{title}</h2>
             {subtitle && (
               <p className="mt-0.5 text-[12.5px] leading-5 text-ink-secondary">{subtitle}</p>
             )}
@@ -82,8 +76,8 @@ export function Switch({
       }`}
     >
       <span
-        className={`absolute top-[3px] size-4 rounded-full bg-[#fff] shadow-sm transition-all ${
-          checked ? "left-[19px]" : "left-[3px]"
+        className={`absolute left-[3px] top-[3px] size-4 rounded-full bg-[#fff] shadow-sm transition-transform duration-250 ease-quint ${
+          checked ? "translate-x-4" : "translate-x-0"
         }`}
       />
     </button>

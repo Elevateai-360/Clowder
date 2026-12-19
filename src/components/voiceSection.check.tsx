@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { Choice, NaturalVoiceCard, PushToTalkRows, VOICE_CONSENT, VoiceCard, missingMic, onRecordKey } from "./VoiceSection";
 import type { NaturalVoiceStatus } from "../lib/naturalVoice";
 import { NaturalVoiceDownload, naturalOptions } from "./NaturalVoicePick";
-import { dotLabel } from "./ListeningDot";
+import { dotLabel, voiceControls } from "../lib/voiceControls";
 import { DEFAULT_VOICE_SETTINGS, LISTENING_MESSAGE, type VoiceHeard, type VoiceListenSettings, type VoiceListenStatus } from "../lib/voiceListen";
 
 const noop = () => undefined;
@@ -35,7 +35,7 @@ function render(
   const html = render({ enabled: false }, { phase: "off", message: "", voiceprint: false });
   assert.ok(html.includes("Listen for &quot;Hey Chief&quot;"), "title");
   assert.ok(
-    html.includes("Your Chief listens for &quot;Hey Chief&quot; and does what you ask. Audio never leaves this PC."),
+    html.includes("This PC listens for &quot;Hey Chief&quot; and transcribes your requests locally."),
     "description",
   );
   assert.ok(/role="switch"[^>]*aria-checked="false"/.test(html) || /aria-checked="false"[^>]*role="switch"/.test(html), "switch off");
@@ -112,6 +112,14 @@ function render(
   ]);
   assert.ok(html.includes("Microphone 2"), "placeholder shown for an unlabelled mic");
 }
+const commands = (phase: VoiceListenStatus["phase"]) =>
+  voiceControls({ phase, message: "", voiceprint: false }).actions.map((item) => item.action);
+assert.deepEqual(commands("off"), []);
+assert.equal(voiceControls({ phase: "push-only", inUse: true, message: "", voiceprint: false }).actions[0]?.action, "stop");
+assert.deepEqual(commands("listening"), ["hour", "mute", "off"]);
+assert.deepEqual(commands("muted"), ["unmute", "off"]);
+assert.deepEqual(commands("push-only"), ["off"]);
+assert.deepEqual(commands("error"), ["off"]);
 assert.equal(dotLabel(true), "Hey Chief is muted");
 assert.equal(dotLabel(false), "Listening for Hey Chief");
 assert.equal(dotLabel(false, true), "Hey Chief is in use");
@@ -150,10 +158,10 @@ assert.equal(dotLabel(true, true), "Hey Chief is in use"); // muted while a requ
 {
   const ok: VoiceListenStatus = { phase: "listening", message: LISTENING_MESSAGE, voiceprint: false };
   const html = render({ enabled: true }, ok);
-  assert.ok(html.includes("Before starting a request"), "mode label");
+  assert.ok(html.includes("When to ask first"), "mode label");
   assert.ok(/aria-checked="true"[^>]*>Relaxed</.test(html) && /aria-checked="false"[^>]*>Strict</.test(html), "Relaxed by default");
-  assert.ok(html.includes("Relaxed starts straight away. Strict repeats your request and waits for &quot;yes&quot;."), "what they do");
-  assert.ok(html.includes("Sending, deleting, paying, posting and sharing always ask."), "what never changes");
+  assert.ok(html.includes("Relaxed asks only before paying or deleting. Strict also asks before sending, posting, sharing or changing settings."), "what they ask about");
+  assert.ok(!html.includes("repeats your request"), "Strict no longer repeats requests back");
   assert.ok(/aria-checked="true"[^>]*>Strict</.test(render({ enabled: true, repeatBack: "strict" }, ok)), "Strict chosen");
   for (const label of ["Show on screen", "Sounds"]) {
     const sw = (h: string) => h.match(new RegExp(`<button[^>]*aria-label="${label}"[^>]*>`))?.[0] ?? "";
@@ -173,9 +181,11 @@ assert.equal(dotLabel(true, true), "Hey Chief is in use"); // muted while a requ
   assert.ok(local.includes("Connect Groq in Settings → AI to use this."), "no Groq: the connect hint");
   assert.match(local, /aria-disabled="true"[^>]*>Cloud \(Groq\)/, "no Groq: Cloud can't be picked");
   const ready = render({ enabled: true }, listening, [], undefined, true);
-  assert.ok(ready.includes("Nothing you say leaves this computer."), "on this PC: its hint");
+  assert.ok(ready.includes("Speech is transcribed on this PC. Your agent receives the text."), "on this PC: its hint");
   assert.ok(!/aria-disabled="true"[^>]*>Cloud \(Groq\)/.test(ready), "Groq ready: Cloud can be picked");
   const cloud = render({ enabled: true, recognition: "cloud" }, listening, [], undefined, true);
+  assert.ok(cloud.includes("Groq receives your request audio for transcription."));
+  assert.ok(!cloud.includes("transcribes your requests locally"));
   assert.ok(cloud.includes("Your request is sent to Groq after &quot;Hey Chief&quot;. Listening for &quot;Hey Chief&quot; stays on this computer."));
   // Cloud picked, then Groq removed: requests are really understood on this PC, so the hint says so
   const gone = render({ enabled: true, recognition: "cloud" }, listening);
@@ -206,7 +216,7 @@ assert.equal(dotLabel(true, true), "Hey Chief is in use"); // muted while a requ
   assert.ok(sw(html, "Push-to-talk").includes('aria-checked="false"'), "push-to-talk off by default");
   assert.ok(sw(html, "Say what it&#x27;s doing").includes('aria-checked="true"'), "say what it's doing on by default");
   assert.ok(html.includes("Ctrl+Alt+Space") && html.includes(">Change<"), "the shortcut and Change");
-  assert.ok(html.indexOf('aria-label="Hey Chief"') < html.indexOf("Before starting a request"), "above Relaxed/Strict");
+  assert.ok(html.indexOf('aria-label="Hey Chief"') < html.indexOf("When to ask first"), "above Relaxed/Strict");
   assert.ok(render({ enabled: true, pushToTalk: true, pushToTalkKeys: "Alt+F9" }, ok).includes("Alt+F9"), "the chosen shortcut");
   const err = "Another app is using Ctrl+Alt+Space. Pick a different shortcut.";
   assert.ok(render({ enabled: true, pushToTalk: true }, { ...ok, pushError: err }).includes(err), "registration failed");

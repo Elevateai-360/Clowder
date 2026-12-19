@@ -1,0 +1,77 @@
+name: Mac helper
+
+on:
+  push:
+    paths:
+      - 'native/**'
+      - '.github/workflows/mac-helper.yml'
+      - 'scripts/mac-helper.mjs'
+      - 'scripts/mac-helper-smoke.mjs'
+      - 'package.json'
+  pull_request:
+    paths:
+      - 'native/**'
+      - '.github/workflows/mac-helper.yml'
+      - 'scripts/mac-helper.mjs'
+      - 'scripts/mac-helper-smoke.mjs'
+      - 'package.json'
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15
+    defaults:
+      run:
+        working-directory: native/mac-computer
+    steps:
+      - uses: actions/checkout@v7
+      - name: Test
+        run: swift test
+      - name: Build universal release
+        run: swift build -c release --arch arm64 --arch x86_64
+      - name: Collect binary
+        run: |
+          mkdir -p .build/release
+          cp .build/apple/Products/Release/clowder-computer .build/release/clowder-computer
+      - name: Check architectures
+        run: |
+          INFO=$(lipo -info .build/release/clowder-computer)
+          echo "$INFO"
+          echo "$INFO" | grep -q x86_64
+          echo "$INFO" | grep -q arm64
+      - name: Smoke test
+        run: test "$(.build/release/clowder-computer --version)" = "1"
+      - name: Serve protocol smoke test
+        run: node ../../scripts/mac-helper-smoke.mjs .build/release/clowder-computer
+
+  # Proves the helper ends up inside the packaged app (mac.yml does the same for releases).
+  package:
+    needs: build
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install
+        run: npm ci --no-audit --no-fund
+      - name: Build the helper (universal)
+        run: node scripts/mac-helper.mjs --universal
+      - name: Build the app files
+        run: |
+          npx vite build
+          node scripts/build-host.mjs
+      - name: Package (unpacked, ad-hoc signed)
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+        run: npx electron-builder --mac dir --arm64 --publish never -c.directories.output=out -c.mac.identity=-
+      - name: Helper is in the app
+        run: |
+          H=out/mac-arm64/Clowder.app/Contents/Resources/bin/clowder-computer
+          test -x "$H" && echo "test -x: ok"
+          V=$("$H" --version)
+          echo "--version: $V"
+          test "$V" = "1"
+          codesign -dv "$H" || true

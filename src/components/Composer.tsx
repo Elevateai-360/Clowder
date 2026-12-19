@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowUp, AtSign, CornerDownRight, Gauge, Mic, MicOff, Paperclip, Pause, Pencil, Play, Plus, Split, Square, X } from "lucide-react";
+import { ListChecks, Lightbulb, NotebookPen, ArrowUp, AtSign, CornerDownRight, Gauge, Mic, MicOff, Paperclip, Pause, Pencil, Play, Plus, Split, Square, X } from "lucide-react";
 import { useDismiss } from "../hooks";
 import {
   editQueued,
@@ -35,6 +35,12 @@ type SpeechCtor = new () => {
 const Speech: SpeechCtor | undefined =
   (window as unknown as { SpeechRecognition?: SpeechCtor }).SpeechRecognition ??
   (window as unknown as { webkitSpeechRecognition?: SpeechCtor }).webkitSpeechRecognition;
+
+const starters = [
+  { icon: ListChecks, label: "Plan", prompt: "Break this goal into practical steps: " },
+  { icon: Lightbulb, label: "Explore", prompt: "Suggest three different approaches to " },
+  { icon: NotebookPen, label: "Draft", prompt: "Help me write a first draft of " },
+];
 
 const drafts = new Map<string, string>();
 const canDictate = () => !!Speech || canTranscribe();
@@ -174,8 +180,23 @@ export function Composer({ bot, thread }: { bot: Bot; thread?: Thread }) {
   return (
     <div className="shrink-0 px-3 pb-3 pt-1 sm:px-6 sm:pb-5">
       <div className="relative mx-auto w-full max-w-[var(--chat-width,46rem)]">
+        {!thread?.messages.length && !value && !running && (
+          <div className="mb-3 flex justify-center gap-2" role="group" aria-label="Start a draft">
+            {starters.map(({ icon: Icon, label, prompt }) => (
+              <button key={label} type="button" title={prompt}
+                className="lift flex items-center gap-1.5 rounded-full bg-card px-3 py-2 text-xs text-ink-secondary ring-1 ring-line hover:text-ink"
+                onClick={() => {
+                  update(prompt);
+                  setCaret(prompt.length);
+                  field.current?.focus();
+                }}>
+                <Icon size={14} />{label}
+              </button>
+            ))}
+          </div>
+        )}
         {slash && (
-          <div role="listbox" aria-label="Commands" className="absolute bottom-[calc(100%+8px)] left-2 z-30 w-[320px] animate-pop-in rounded-[12px] border border-white/[0.08] bg-surface p-1 shadow-[0_18px_50px_-12px_rgba(0,0,0,0.9)]">
+          <div role="listbox" aria-label="Commands" className="absolute menu-up bottom-[calc(100%+8px)] left-2 z-30 w-[320px] animate-pop-in rounded-[12px] border border-white/[0.08] bg-surface p-1 shadow-[0_18px_50px_-12px_rgba(0,0,0,0.9)]">
             <p className="px-2.5 pb-1 pt-1.5 text-[10.5px] font-semibold uppercase tracking-[0.12em] text-ink-tertiary">{bot.name}'s commands</p>
             {slash.options.map((c, i) => (
               <button
@@ -196,7 +217,7 @@ export function Composer({ bot, thread }: { bot: Bot; thread?: Thread }) {
           </div>
         )}
         {mention && (
-          <div role="listbox" aria-label="Ask a teammate" className="absolute bottom-[calc(100%+8px)] left-2 z-30 w-[260px] animate-pop-in rounded-[12px] border border-white/[0.08] bg-surface p-1 shadow-[0_18px_50px_-12px_rgba(0,0,0,0.9)]">
+          <div role="listbox" aria-label="Ask a teammate" className="absolute menu-up bottom-[calc(100%+8px)] left-2 z-30 w-[260px] animate-pop-in rounded-[12px] border border-white/[0.08] bg-surface p-1 shadow-[0_18px_50px_-12px_rgba(0,0,0,0.9)]">
             <p className="px-2.5 pb-1 pt-1.5 text-[10.5px] font-semibold uppercase tracking-[0.12em] text-ink-tertiary">Ask a teammate</p>
             {mention.options.map((b, i) => (
               <button
@@ -226,14 +247,14 @@ export function Composer({ bot, thread }: { bot: Bot; thread?: Thread }) {
             e.preventDefault();
             send();
           }}
-          className="flex items-end gap-1 rounded-[24px] bg-field py-1.5 pl-1.5 pr-1.5 ring-1 ring-white/[0.06] transition-shadow focus-within:ring-white/[0.13] focus-within:shadow-[0_0_0_4px_rgba(255,255,255,0.02)]"
+          className="chat-compose flex items-end gap-1 rounded-[24px] bg-field p-2"
         >
           <div ref={plusRef} className="relative flex items-end">
-            <ComposerButton label="Add" active={plusOpen} onClick={() => setPlusOpen((v) => !v)}>
+            <ComposerButton label="Add" expanded={plusOpen} active={plusOpen} onClick={() => setPlusOpen((v) => !v)}>
               <Plus size={18} strokeWidth={1.9} className={`transition-transform duration-200 ${plusOpen ? "rotate-45" : ""}`} />
             </ComposerButton>
             {plusOpen && (
-              <div className="absolute bottom-[calc(100%+10px)] left-0 z-30 w-[230px] animate-pop-in rounded-[12px] border border-white/[0.08] bg-surface p-1 shadow-[0_18px_50px_-12px_rgba(0,0,0,0.9)]">
+              <div className="absolute menu-up bottom-[calc(100%+10px)] left-0 z-30 w-[230px] animate-pop-in rounded-[12px] border border-white/[0.08] bg-surface p-1 shadow-[0_18px_50px_-12px_rgba(0,0,0,0.9)]">
                 <MenuRow icon={<Paperclip size={14} />} label="Attach a text file" onClick={() => { setPlusOpen(false); fileInput.current?.click(); }} />
                 {delegation && (
                   <MenuRow
@@ -335,11 +356,11 @@ export function Composer({ bot, thread }: { bot: Bot; thread?: Thread }) {
 
           {thread && <ThreadAccessButton threadId={thread.id} />}
           <div ref={thinkRef} className="relative flex items-end">
-            <ComposerButton label={`Thinking: ${thinkingLabel(bot.thinking)}`} active={thinkOpen || bot.thinking !== "auto"} onClick={() => setThinkOpen((v) => !v)}>
+            <ComposerButton label={`Thinking: ${thinkingLabel(bot.thinking)}`} expanded={thinkOpen} active={thinkOpen || bot.thinking !== "auto"} onClick={() => setThinkOpen((v) => !v)}>
               <Gauge size={17} strokeWidth={1.9} />
             </ComposerButton>
             {thinkOpen && (
-              <div className="absolute bottom-[calc(100%+10px)] right-0 z-30 w-[190px] animate-pop-in rounded-[12px] border border-white/[0.08] bg-surface p-1 shadow-[0_18px_50px_-12px_rgba(0,0,0,0.9)]">
+              <div className="absolute menu-up bottom-[calc(100%+10px)] right-0 z-30 w-[190px] animate-pop-in rounded-[12px] border border-white/[0.08] bg-surface p-1 shadow-[0_18px_50px_-12px_rgba(0,0,0,0.9)]">
                 <p className="px-2.5 pb-1 pt-1.5 text-[10.5px] font-semibold uppercase tracking-[0.12em] text-ink-tertiary">Thinking effort</p>
                 {!/claude-/i.test(bot.modelId) && <p className="px-2.5 pb-1.5 text-[11px] leading-4 text-ink-tertiary">Only Claude models use this. {bot.name}'s model ignores it.</p>}
                 {(["auto", "low", "medium", "high", "xhigh", "max"] as ThinkingLevel[]).map((level) => (
@@ -495,18 +516,21 @@ function ComposerButton({
   onClick,
   children,
   active,
+  expanded,
   disabled,
 }: {
   label: string;
   onClick: () => void;
   children: React.ReactNode;
   active?: boolean;
+  expanded?: boolean;
   disabled?: boolean;
 }) {
   return (
     <button
       type="button"
       aria-label={label}
+      aria-expanded={expanded}
       title={label}
       onClick={onClick}
       disabled={disabled}

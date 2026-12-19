@@ -65,8 +65,8 @@ export function Select({ value, onChange, children, className = "", disabled, id
     const below = window.innerHeight - r.bottom - GAP - 8;
     const aboveRoom = r.top - GAP - 8;
     const above = below < Math.min(MAX_H, options.length * 34 + 8) && aboveRoom > below;
-    const maxHeight = Math.max(120, Math.min(MAX_H, above ? aboveRoom : below));
-    const width = Math.max(r.width, 180);
+    const maxHeight = Math.max(32, Math.min(MAX_H, above ? aboveRoom : below));
+    const width = Math.min(Math.max(r.width, 180), window.innerWidth - 16);
     // a list wider than its trigger lines up with the trigger's outer edge, so it stays inside panels on the right
     const preferred = r.left + r.width / 2 > window.innerWidth / 2 ? r.right - width : r.left;
     const left = Math.max(8, Math.min(preferred, window.innerWidth - width - 8));
@@ -78,16 +78,19 @@ export function Select({ value, onChange, children, className = "", disabled, id
     place();
     setClosing(false);
     setOpen(true);
-    setActive(Math.max(0, options.findIndex((o) => o.value === current)));
+    typed.current = { text: "", at: 0 };
+    const chosen = options.findIndex((o) => o.value === current && !o.disabled);
+    setActive(chosen >= 0 ? chosen : options.findIndex((o) => !o.disabled));
   };
 
   const hide = useCallback((refocus = true) => {
-    setClosing(true);
     if (refocus) trigger.current?.focus({ preventScroll: true });
-    window.setTimeout(() => {
+    // Keep the portal only while its exit animation is running. Reopening
+    // cancels that animation, so an old timeout cannot close the new list.
+    if (document.documentElement.classList.contains("reduce-motion") || window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
       setOpen(false);
       setClosing(false);
-    }, 110);
+    } else setClosing(true);
   }, []);
 
   const pick = (o: Opt | undefined) => {
@@ -132,7 +135,7 @@ export function Select({ value, onChange, children, className = "", disabled, id
 
   const onKeyDown = (e: React.KeyboardEvent) => {
     if (disabled) return;
-    if (!open) {
+    if (!open || closing) {
       if (["ArrowDown", "ArrowUp", "Enter", " "].includes(e.key)) {
         e.preventDefault();
         show();
@@ -166,12 +169,13 @@ export function Select({ value, onChange, children, className = "", disabled, id
         type="button"
         title={title}
         disabled={disabled}
+        role="combobox"
         aria-haspopup="listbox"
         aria-expanded={open && !closing}
-        aria-controls={open ? listId : undefined}
-        aria-activedescendant={open && active >= 0 ? `${listId}-${active}` : undefined}
+        aria-controls={open && !closing ? listId : undefined}
+        aria-activedescendant={open && !closing && active >= 0 ? `${listId}-${active}` : undefined}
         {...aria}
-        onClick={() => (open ? hide() : show())}
+        onClick={() => (open && !closing ? hide() : show())}
         onKeyDown={onKeyDown}
         className={`${className} inline-flex cursor-pointer items-center justify-between gap-2 text-left outline-none transition-[box-shadow,background-color] duration-150 focus-visible:ring-2 focus-visible:ring-accent/50 disabled:cursor-not-allowed disabled:opacity-50 ${open && !closing ? "ring-white/20" : ""}`}
       >
@@ -185,11 +189,19 @@ export function Select({ value, onChange, children, className = "", disabled, id
             id={listId}
             role="listbox"
             aria-label={aria["aria-label"]}
+            aria-labelledby={aria["aria-labelledby"]}
             tabIndex={-1}
             onKeyDown={onKeyDown}
+            aria-hidden={closing || undefined}
+            onAnimationEnd={(event) => {
+              if (event.target === event.currentTarget && event.animationName === "select-out" && closing) {
+                setOpen(false);
+                setClosing(false);
+              }
+            }}
             data-closing={closing || undefined}
             data-above={pos.above || undefined}
-            style={{ left: pos.left, top: pos.top, bottom: pos.bottom, minWidth: pos.width, maxWidth: Math.max(pos.width, 420), maxHeight: pos.maxHeight }}
+            style={{ left: pos.left, top: pos.top, bottom: pos.bottom, minWidth: pos.width, maxWidth: Math.min(window.innerWidth - pos.left - 8, Math.max(pos.width, 420)), maxHeight: pos.maxHeight }}
             className="select-pop fixed z-[1000] overflow-y-auto overscroll-contain rounded-[11px] border border-white/[0.09] bg-raised p-1 shadow-[0_18px_44px_-12px_rgba(0,0,0,0.85)]"
           >
             {options.map((o, i) => {
@@ -208,7 +220,7 @@ export function Select({ value, onChange, children, className = "", disabled, id
                     o.disabled ? "cursor-not-allowed text-ink-tertiary opacity-50" : i === active ? "bg-white/[0.07] text-ink" : isSel ? "text-ink" : "text-ink-secondary"
                   }`}
                 >
-                  <span className="min-w-0 flex-1">{o.label}</span>
+                  <span className="min-w-0 flex-1 break-words">{o.label}</span>
                   <Check size={13} strokeWidth={2.4} aria-hidden className={`shrink-0 text-accent ${isSel ? "opacity-100" : "opacity-0"}`} />
                 </div>
               );

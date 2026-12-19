@@ -25,7 +25,7 @@ const said = (busyWith?: string[]) =>
 
 const act = buildSystemPrompt(state, bot, { ...base, voice: true, messages: [said()] }, true);
 assert.match(act, /## Voice conversation/);
-assert.match(act, /Do it now/);
+assert.match(act, /Start at once/);
 assert.ok(act.trimEnd().endsWith(act.slice(act.indexOf("## Voice conversation")).trimEnd()), "voice section comes last");
 
 const busy = buildSystemPrompt(state, bot, { ...base, voice: true, messages: [said(["Weekly report"])] }, true);
@@ -42,9 +42,11 @@ console.log("agentsVoice checks passed");
 
 // Relaxed: the turn's mode picks the wording, and a result that arrives later keeps it
 const relaxed = { ...said(), voiceTurn: { stage: "act", mode: "relaxed" } } as Msg;
-assert.match(buildSystemPrompt(state, bot, { ...base, voice: true, messages: [relaxed] }, true), /Start at once/);
+assert.match(buildSystemPrompt(state, bot, { ...base, voice: true, messages: [relaxed] }, true), /only before paying for or deleting/);
+assert.match(buildSystemPrompt(state, bot, { ...base, voice: true, messages: [said()] }, true), /sending, posting, sharing or changing settings/); // older turns have none: Strict
+// a report never asks permission in words, in either mode
 assert.doesNotMatch(buildSystemPrompt(state, bot, { ...base, voice: true, messages: [relaxed, relay] }, true), /always confirm/);
-assert.match(buildSystemPrompt(state, bot, { ...base, voice: true, messages: [said(), relay] }, true), /always confirm/); // older turns have none: Strict
+assert.doesNotMatch(buildSystemPrompt(state, bot, { ...base, voice: true, messages: [said(), relay] }, true), /always confirm/);
 console.log("agentsVoice mode checks passed");
 
 // lists: only the first three items are read aloud, so the most important go first (both modes, reports too)

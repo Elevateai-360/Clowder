@@ -27,6 +27,7 @@ import {
   resolveAccess,
   resolveApproval,
   retryLast,
+  selectBot,
   selectThread,
   toast,
   canAlwaysAllow,
@@ -58,6 +59,13 @@ export function MessageList({ thread, bot }: { thread?: Thread; bot: Bot }) {
   const threads = useApp((s) => s.threads);
   const messages = thread?.messages ?? [];
   const last = messages.at(-1);
+  const finding = useApp((s) => s.ui.find != null);
+  // Present the untouched sample thread as a start screen. Keep the transcript
+  // available to Find, and show normal message controls once the user replies.
+  const intro = !finding && thread?.id === "tombot-t1" && messages.length === 3
+    && !Object.values(threads).some((t) => t.parentId === thread.id)
+    && messages[0]?.id === "tb-1" && messages[1]?.id === "tb-2"
+    && last?.id === "tb-3" && last.body.kind === "suggestions" ? last.body : null;
   const lastLen = last?.body.kind === "text" ? last.body.text.length : 0;
 
   const scrollToBottom = (behavior: ScrollBehavior = "smooth") => {
@@ -66,13 +74,14 @@ export function MessageList({ thread, bot }: { thread?: Thread; bot: Bot }) {
   };
 
   useLayoutEffect(() => {
-    scrollToBottom("auto");
+    if (intro) scroller.current?.scrollTo({ top: 0 });
+    else scrollToBottom("auto");
     setAtBottom(true);
-  }, [thread?.id]);
+  }, [thread?.id, intro]);
 
   useEffect(() => {
-    if (atBottom) scrollToBottom("auto");
-  }, [messages.length, lastLen, atBottom]);
+    if (atBottom && !intro) scrollToBottom("auto");
+  }, [messages.length, lastLen, atBottom, intro]);
 
   // sub-threads hanging off each message
   const branches = useMemo(() => {
@@ -103,21 +112,26 @@ export function MessageList({ thread, bot }: { thread?: Thread; bot: Bot }) {
         role="log"
         aria-label={`Conversation with ${bot.name}`}
       >
-        <div className="mx-auto flex w-full max-w-[var(--chat-width,46rem)] flex-col gap-2 px-4 py-5 sm:px-6">
+        <div className={`mx-auto flex w-full max-w-[var(--chat-width,46rem)] flex-col gap-2 px-4 py-5 sm:px-6 ${intro || !messages.length ? "min-h-full" : ""}`}>
           {(parent || thread?.origin) && <ContextBanner thread={thread!} parent={parent} />}
 
-          {messages.length === 0 && (
-            <div className="flex animate-rise-in flex-col items-center justify-center py-20 text-center">
-              <CatAvatar bot={bot} size={56} />
-              <p className="mt-3 text-[16px] font-semibold text-ink">{bot.name}</p>
-              <p className="text-[12.5px] text-ink-tertiary">{bot.role}</p>
-              <p className="mt-3 text-[13px] text-ink-secondary">
-                {parent ? "This sub-thread already knows the conversation it came from." : "Send a message to start the conversation."}
+          {(intro || !messages.length) && (
+            <div className="my-auto w-full animate-rise-in pb-4 text-center">
+              <AgentPortrait bot={bot} team={!!intro} />
+              <p className="mt-2 text-[11px] font-semibold uppercase tracking-[0.14em] text-ink-secondary">{bot.role}</p>
+              <h1 className="mt-1 break-words text-[28px] font-semibold leading-tight tracking-[-0.04em] sm:text-[34px]">
+                {intro ? "Welcome to Clowder" : bot.name}
+              </h1>
+              <p className="mx-auto mt-3 max-w-[420px] text-[14px] leading-[22px] text-ink-secondary">
+                {intro ? "Tell me what you need and I'll bring in the right agents. You can also mention a teammate with @."
+                  : parent ? "This sub-thread already knows the conversation it came from."
+                  : bot.subtitle || "What would you like to work on?"}
               </p>
+              {intro && <Suggestions items={intro.items} featured />}
             </div>
           )}
 
-          {messages.map((message, i) => {
+          {!intro && messages.map((message, i) => {
             const prev = messages[i - 1];
             const showStamp = !prev || message.at - prev.at > GAP_MS;
             // a teammate's message under the owner's (or vice versa) needs its own author line
@@ -144,8 +158,9 @@ export function MessageList({ thread, bot }: { thread?: Thread; bot: Bot }) {
         type="button"
         onClick={() => scrollToBottom()}
         aria-label="Scroll to latest"
+        tabIndex={atBottom || intro ? -1 : 0}
         className={`absolute bottom-3 left-1/2 grid size-8 -translate-x-1/2 place-items-center rounded-full border border-white/10 bg-surface/95 text-ink shadow-lg backdrop-blur transition-all duration-200 hover:bg-raised ${
-          atBottom ? "pointer-events-none translate-y-2 opacity-0" : "opacity-100"
+          atBottom || intro ? "pointer-events-none translate-y-2 opacity-0" : "opacity-100"
         }`}
       >
         <ArrowDown size={15} strokeWidth={2.2} />
@@ -747,7 +762,43 @@ const SUGGESTION_ICONS: Record<string, React.ReactNode> = {
   clock: <Clock size={13.5} strokeWidth={1.9} />,
 };
 
-function Suggestions({ items }: { items: { id: string; label: string; icon: string }[] }) {
+// The order follows the seven keys of the Clowder wordmark.
+const crewKeys = ["brody", "pixel", "scout", "tombot", "gitscout", "emailly", "atlas"];
+
+function AgentPortrait({ bot, team }: { bot: Bot; team: boolean }) {
+  const bots = useApp((s) => s.bots);
+  const avatars = useApp((s) => s.avatar);
+  const crew = crewKeys.flatMap((id) => bots.filter((b) => b.id === id && !b.hidden));
+  if (team && crew.length === crewKeys.length) {
+    return (
+      <div className="crew-keys" role="group" aria-label="Choose an agent">
+        {crew.map((agent, i) => (
+          <button
+            key={agent.id}
+            type="button"
+            aria-label={`Chat with ${agent.name}`}
+            title={`${agent.name} \u2014 ${agent.role}`}
+            style={{ "--agent-color": agent.from } as React.CSSProperties}
+            onClick={() => {
+              if (agent.id === bot.id) document.querySelector<HTMLTextAreaElement>(".composer-field")?.focus();
+              else selectBot(agent.id);
+            }}
+          >
+            <CatAvatar bot={agent} state={avatars[agent.id]} size={76} full className="crew-character" />
+            <span aria-hidden="true" className="crew-keycap">{"clowder"[i]}</span>
+          </button>
+        ))}
+      </div>
+    );
+  }
+  return (
+    <div className="agent-portrait" aria-hidden="true">
+      <CatAvatar bot={bot} state={avatars[bot.id]} size={94} full />
+    </div>
+  );
+}
+
+function Suggestions({ items, featured }: { items: { id: string; label: string; icon: string }[]; featured?: boolean }) {
   const go = (id: string) => {
     if (id.startsWith("automation:")) {
       // a request from the chat, opened in the automation editor already filled in
@@ -760,17 +811,18 @@ function Suggestions({ items }: { items: { id: string; label: string; icon: stri
     else if (id === "team") openSheet("team");
   };
   return (
-    <div className="flex flex-wrap gap-2 pt-1">
+    <div className={featured ? "welcome-actions" : "flex flex-wrap gap-2 pt-1"}>
       {items.map((item, i) => (
         <button
           key={item.id}
           type="button"
           onClick={() => go(item.id)}
-          style={{ animationDelay: `${i * 50}ms` }}
-          className="lift flex h-8 animate-tile-in items-center gap-2 rounded-full bg-white/[0.04] px-3 text-[12.5px] font-medium text-ink ring-1 ring-white/[0.08] hover:bg-white/[0.08]"
+          style={{ animationDelay: `${Math.min(i, 6) * 40}ms` }}
+          className={featured ? "welcome-action animate-rise-in" : "lift flex h-8 animate-tile-in items-center gap-2 rounded-full bg-white/[0.04] px-3 text-[12.5px] font-medium text-ink ring-1 ring-white/[0.08] hover:bg-white/[0.08]"}
         >
           <span className="text-ink-secondary">{SUGGESTION_ICONS[item.icon]}</span>
           {item.label}
+          {featured && <ArrowRight size={15} className="ml-auto shrink-0" />}
         </button>
       ))}
     </div>

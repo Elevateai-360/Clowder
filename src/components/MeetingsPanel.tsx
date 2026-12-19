@@ -44,16 +44,16 @@ export function MeetingsPanel() {
     finally { setCreating(false); }
   };
 
-  if (available && meeting) return <main className="flex min-w-0 flex-1 animate-fade-in flex-col overflow-hidden bg-canvas">
+  if (available && meeting) return <main className="workspace-page flex min-w-0 flex-1 flex-col overflow-hidden bg-canvas">
     <MeetingDocument key={meeting.id} meeting={meeting} onClose={() => setSelected(undefined)} />
   </main>;
 
-  return <main className="flex min-w-0 flex-1 animate-fade-in flex-col overflow-hidden bg-canvas">
+  return <main className="workspace-page flex min-w-0 flex-1 flex-col overflow-hidden bg-canvas">
     <header className="flex shrink-0 items-center gap-2 px-4 pb-3 pt-4 sm:px-6">
       <button type="button" aria-label="Back to chat" onClick={() => closeSheet()} className="grid size-8 place-items-center rounded-[9px] text-ink-secondary transition hover:bg-white/[0.08] hover:text-ink">
         <ArrowLeft size={16} />
       </button>
-      <h1 className="min-w-0 flex-1 truncate text-[17px] font-semibold tracking-[-0.01em] text-ink">Meetings</h1>
+      <h1 className="min-w-0 flex-1 truncate text-[21px] font-semibold tracking-[-0.035em] text-ink">Meetings</h1>
       {available && rows.length > 0 && <button type="button" onClick={() => setComposing((c) => !c)} aria-expanded={composing} className="flex h-8 items-center gap-1.5 rounded-[9px] bg-accent px-3 text-[12.5px] font-medium text-accent-ink transition hover:brightness-110"><Plus size={14} /> New</button>}
     </header>
 
@@ -61,8 +61,8 @@ export function MeetingsPanel() {
       {!available ? <p className={`${hint} px-1`}>Recording and locally saved meetings need the desktop app on your computer.</p> : <>
         <p className={`${hint} px-1 pb-1`}>Record Google Meet, Zoom or Teams calls from your usual browser or app, then transcribe and summarize them when you choose. Everything stays on this computer unless you pick a cloud provider.</p>
 
-        {showForm && <section className={`${card} space-y-3 p-4`}>
-          <h2 className="text-[14px] font-medium text-ink">{rows.length ? "New meeting" : "Start your first meeting"}</h2>
+        {showForm && <section className={`${card} panel-feature space-y-5 p-5 sm:p-6`}>
+          <h2 className="flex items-center gap-3 text-[18px] font-semibold tracking-tight text-ink"><span className="panel-icon"><Video size={19} /></span>{rows.length ? "New meeting" : "Create your first meeting"}</h2>
           <div className="grid gap-3 sm:grid-cols-2">
             <label className="space-y-1.5 text-[12px] text-ink-secondary">Title<input aria-label="Meeting title" autoFocus={composing} className={field} value={title} onChange={(e) => setTitle(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && title.trim() && !creating) void create(); }} placeholder="Project catch-up" maxLength={200} /></label>
             <label className="space-y-1.5 text-[12px] text-ink-secondary">Meeting link <span className="text-ink-tertiary">(optional)</span><input aria-label="Meeting link" className={field} value={url} onChange={(e) => setUrl(e.target.value)} placeholder="Meet, Zoom or Teams URL" /></label>
@@ -88,7 +88,7 @@ function MeetingRow({ meeting: m, index, live, onOpen }: { meeting: Meeting; ind
     m.transcribing ? "transcribing…" : !overview && m.transcript.segments.length ? "transcript ready" : null,
   ].filter(Boolean);
   return (
-    <button type="button" onClick={onOpen} className={`${card} group flex w-full items-center gap-3 px-4 py-3.5 text-left transition hover:ring-white/[0.1]`} style={{ animationDelay: `${index * 35}ms` }}>
+    <button type="button" onClick={onOpen} className={`${card} group flex w-full items-center gap-3 px-4 py-3.5 text-left transition hover:ring-white/[0.1]`} style={{ animationDelay: `${Math.min(index, 6) * 40}ms` }}>
       <span className="relative grid size-[30px] shrink-0 place-items-center rounded-[9px] bg-white/[0.06] text-ink-secondary">
         <Video size={14} />
         {live && <span aria-label="Recording" className="absolute -right-0.5 -top-0.5 size-2.5 animate-pulse rounded-full bg-danger ring-2 ring-card" />}

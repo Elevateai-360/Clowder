@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useDialogEscape } from "../hooks";
+import { useMemo, useRef, useState, type ReactNode } from "react";
 import { ArrowLeft, CalendarClock, Check, ChevronDown, Flag, ListChecks, Paperclip, Phone, Sparkles, Trash2, Webhook, X } from "lucide-react";
 import { dateInput, describeSchedule, formatWhen, joinDateTime, nextRunAfter, parseAutomation, timeInput } from "../lib/schedule";
 import { describeTrigger, isScheduled, isTaskStatus } from "../lib/taskTriggers";
@@ -58,13 +59,7 @@ export function AutomationFlow({ request, onClose }: { request: EditorRequest; o
   const [draft, setDraft] = useState<AutomationDraft>(() => request.draft ?? blankDraft(fallbackBot));
   const [text, setText] = useState("");
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  const ref = useDialogEscape(onClose);
 
   const setUp = () => {
     const parsed = parseAutomation(text);
@@ -77,7 +72,7 @@ export function AutomationFlow({ request, onClose }: { request: EditorRequest; o
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+    <div ref={ref} className="fixed inset-0 z-50 flex items-center justify-center p-4">
       <button type="button" aria-label="Close" onClick={onClose} className="absolute inset-0 animate-fade-in bg-black/60 backdrop-blur-[2px]" />
       {step === "what" && (
         <Card key="what" label="What should happen?" width="max-w-[560px]">

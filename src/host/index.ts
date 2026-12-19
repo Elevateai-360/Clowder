@@ -70,7 +70,9 @@ import {
 } from "./mcpLocal";
 import { clearMcpCache, setRecall, setWorkspaceAction, setWorkspaceQuery, toolSizes } from "./tools";
 import { browserKey, browserState, go as browserGo, initBrowser, navigate as browserNavigate, setBounds as browserBounds, setUserControl } from "./browser";
-import { initComputer, startAppNames, stopComputer } from "./computer";
+import { accessTrust, initComputer, startAppNames, stopComputer } from "./computer";
+import { MAC_NEEDS_INPUT_MONITORING } from "./macHelper";
+import { muteValues, voiceControls, type VoiceAction } from "../lib/voiceControls";
 import { groqReady } from "../lib/voiceListen";
 import { cancelNaturalSpeech, cancelNaturalVoice, downloadNaturalVoice, dropNatural, initNaturalVoice, naturalVoiceStatus, removeNaturalVoice, sayNatural, warmNaturalVoice } from "./naturalVoice";
 import { chiefUsesNatural } from "../lib/naturalVoice";
@@ -148,8 +150,7 @@ export interface HostDeps {
   worker?: boolean;
   /** another computer asked every computer to update (Devices → Update all) */
   requestUpdate?: () => void;
-  /** tray tooltip: whether "Hey Chief" listening is on (no-op without a tray) */
-  setTrayListening?: (on: boolean) => void;
+  setVoiceTray?: (controls: ReturnType<typeof voiceControls>) => void;
 }
 
 const DECISIONS = new Set(["allow", "ask", "deny"]);
@@ -160,10 +161,17 @@ export interface HostApi {
   /** cloud desktop: the key for a vault id from the environment, with the origin it may go to */
   workerKey: (id: string) => { key: string; origin: string } | null;
   audit: (summary: string) => void;
+  voiceAction: (action: VoiceAction) => Promise<void>;
   /** the app window closed or came back: the hidden microphone window must not outlive it */
   stopVoiceListen: () => void;
   resumeVoiceListen: () => void;
 }
+
+/** The only System Settings panes the page can open. */
+const SETTINGS_URLS = {
+  accessibility: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
+  input: "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent",
+} as const;
 
 export function registerHost(deps: HostDeps): HostApi {
   const { ipcMain, app } = deps;
@@ -684,7 +692,7 @@ export function registerHost(deps: HostDeps): HostApi {
       onHeard: (h) => broadcast("voice-listen:heard", h),
       onMissed: (m) => broadcast("voice-listen:missed", m),
       onStop: () => broadcast("voice-listen:stop"),
-      setTray: (on) => deps.setTrayListening?.(on),
+      setTray: (status) => deps.setVoiceTray?.(voiceControls(status)),
       words: () => {
         const snap = loadSnapshot() as { bots?: { name?: string }[]; apps?: { name?: string }[] } | null;
         const names = (xs?: { name?: string }[]) => (xs ?? []).map((x) => String(x?.name ?? "")).filter(Boolean);
@@ -722,6 +730,15 @@ export function registerHost(deps: HostDeps): HostApi {
   ipcMain.handle("voice-listen:enroll-cancel", () => cancelEnroll());
   ipcMain.handle("voice-listen:voiceprint-delete", () => deleteVoiceprint());
   ipcMain.handle("voice-listen:retry", () => retryVoiceDownload());
+  // Either menu can stay open across a change of state. Only accept actions
+  // still offered for the current phase.
+  async function voiceAction(action: VoiceAction) {
+    if (worker || !voiceControls(voiceListenStatus()).actions.some((item) => item.action === action)) return;
+    if (action === "stop") stopVoice();
+    else if (action === "off") await setVoiceListenSettings({ enabled: false });
+    else muteVoiceListen(muteValues[action]);
+  }
+  ipcMain.handle("voice-listen:action", (_event, action: VoiceAction) => voiceAction(action));
   ipcMain.handle("voice-listen:mute", (_event, v: unknown) =>
     muteVoiceListen(v === "forever" || v === "unmute" ? v : typeof v === "number" ? v : "unmute"),
   );
@@ -750,6 +767,11 @@ export function registerHost(deps: HostDeps): HostApi {
   });
   ipcMain.handle("computer:takeover-get", () => takeoverSettings());
   ipcMain.handle("computer:takeover-set", (_event, v: { resumeAfter?: unknown; watchKeys?: unknown }) => setTakeoverSettings(v ?? {}));
+  ipcMain.handle("computer:trust-get", async () => ({ ...(await accessTrust()), needInput: process.platform === "darwin" && MAC_NEEDS_INPUT_MONITORING }));
+  ipcMain.handle("computer:trust-open", async (_event, which: unknown) => {
+    const url = which === "accessibility" ? SETTINGS_URLS.accessibility : which === "input" ? SETTINGS_URLS.input : null;
+    if (url) await (await import("electron")).shell.openExternal(url);
+  });
   ipcMain.handle("browser:state", (_event, key: string) => browserState(browserKey(key)));
   ipcMain.handle("browser:navigate", (_event, url: string, key: string) => browserNavigate(String(url ?? "").slice(0, 2000), browserKey(key)));
   ipcMain.handle("browser:go", (_event, action: string, key: string) =>
@@ -1156,6 +1178,7 @@ export function registerHost(deps: HostDeps): HostApi {
     audit: (summary) => {
       record({ kind: "policy", decidedBy: "system", summary });
     },
+    voiceAction,
     stopVoiceListen: () => {
       if (worker) return;
       stopVoiceListen();

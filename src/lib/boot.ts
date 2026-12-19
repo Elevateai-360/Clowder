@@ -1,18 +1,18 @@
 // The boot splash lives in index.html (painted before any script runs, with
 // the mascot asleep). This module tells its little story over SPLASH_FOR:
-//   asleep (first frame) -> eyes open (WAKE_AT) -> happy hop for the last
+//   asleep (first frame) -> eyes open (WAKE_AT) -> completion mark for the last
 //   CELEBRATE_FOR -> the splash fades and the panes rise in (html.boot-reveal).
 // A slower start stretches the awake part; a click or key press skips ahead.
-// The cat is the same neon cat the agents wear (cat-studio).
+// The cat is the same robot cat the agents wear (cat-studio).
 
 import { buildCatSvg, stateById } from "../../cat-studio/cat-icons.js";
 
 /** how long the splash stays up at least, counted from the page starting */
-const SPLASH_FOR = 9000;
+const SPLASH_FOR = 1450;
 /** when the cat opens its eyes */
-const WAKE_AT = 3000;
-/** the happy hop at the end (one full hop and the sparkles) */
-const CELEBRATE_FOR = 1600;
+const WAKE_AT = 320;
+/** time for the completion mark to settle */
+const CELEBRATE_FOR = 550;
 /** a new tip this often */
 const TIP_EVERY = 3200;
 /** splash fade (index.html #boot transition) */
@@ -31,7 +31,7 @@ const TIPS: { text: string; keys?: string[]; after?: string }[] = [
   { text: "Right-click an agent in the sidebar to hide or delete it." },
 ];
 
-const reduceMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+const reduceMotion = () => document.documentElement.classList.contains("reduce-motion") || window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 let done = false; // the app has rendered
 let finished = false; // the splash has started fading
@@ -48,16 +48,7 @@ function setMood(id: "idle" | "complete"): void {
   if (!host) return;
   layerSeq += 1;
   const prefix = `boot${id}${layerSeq}`;
-  let markup = buildCatSvg(stateById[id], prefix, { size: null });
-  if (id === "complete") {
-    // the hop sits late in its 2.4s loop and the sparkles are staggered over
-    // 0.9s: pull both forward so they land inside the celebration
-    markup = markup
-      .replace("<style>", `<style>.${prefix}-head{animation-delay:-1.4s !important}`)
-      .replace("animation-delay:0s", "animation-delay:-0.62s")
-      .replace("animation-delay:0.45s", "animation-delay:-0.5s")
-      .replace("animation-delay:0.9s", "animation-delay:-0.38s");
-  }
+  const markup = buildCatSvg(stateById[id], prefix, { size: null, agent: "tombot", colors: stateById.idle.colors });
   const layer = document.createElement("div");
   layer.className = "boot-layer is-in";
   layer.innerHTML = markup; // built locally from cat-studio, no outside input
@@ -121,7 +112,7 @@ function startTips(): void {
   later(next, TIP_EVERY);
 }
 
-/** The happy hop, then the fade. */
+/** The completion mark, then the fade. */
 function celebrateThenFade(): void {
   if (finished) return;
   finished = true;
@@ -179,7 +170,7 @@ export function bootStatus(text: string): void {
 
 /**
  * The first real screen has rendered. The splash stays up until SPLASH_FOR
- * (the cat hops for joy for the last CELEBRATE_FOR), then fades and the panes
+ * (the cat shows completion for the last CELEBRATE_FOR), then fades and the panes
  * rise in. `celebrate: false` (the sign-in screen) fades it straight away.
  * Safe to call more than once.
  */
@@ -187,7 +178,7 @@ export function bootDone({ celebrate = true }: { celebrate?: boolean } = {}): vo
   if (done) return;
   done = true;
   console.info(`boot: app ready ${Math.round(performance.now())}ms after the page started`);
-  if (!celebrate || reduceMotion()) {
+  if (!celebrate || reduceMotion() || performance.now() >= SPLASH_FOR) {
     finished = true;
     timers.forEach((t) => window.clearTimeout(t));
     const el = document.getElementById("boot");

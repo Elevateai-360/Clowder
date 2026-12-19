@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { confirmDialog } from "./ConfirmDialog";
-import { AlertTriangle, ArrowLeft, Columns3, Flag, List, Loader2, Pause, Play, Plus, Sparkles, Target, Trash2, Wallet } from "lucide-react";
+import { AlertTriangle, ArrowLeft, Columns3, ChevronDown, Flag, List, Loader2, Pause, Play, Plus, Sparkles, Target, Trash2, Wallet } from "lucide-react";
 import { formatUsd } from "../lib/pricing";
 import { BOARD_COLUMNS, STATUS_LABEL, STATUS_ORDER, STATUS_TONE, goalOf, goalTasks, openBlockers, rollup, taskCost } from "../lib/tasks";
 import { agentSpend, closeSheet } from "../state/actions";
@@ -28,13 +28,13 @@ export function TasksPage() {
   const filterGoal = goals.find((g) => g.id === goalFilter);
 
   return (
-    <main className="flex min-w-0 flex-1 animate-fade-in flex-col bg-canvas">
+    <main className="workspace-page flex min-w-0 flex-1 flex-col bg-canvas">
       <header className="flex shrink-0 flex-wrap items-center gap-2 px-4 pb-3 pt-4 sm:px-6">
         <button type="button" aria-label="Back to chat" onClick={closeSheet} className="grid size-8 place-items-center rounded-[9px] text-ink-secondary transition hover:bg-white/[0.08] hover:text-ink">
           <ArrowLeft size={16} />
         </button>
-        <h1 className="min-w-0 flex-1 truncate text-[17px] font-semibold tracking-[-0.01em] text-ink">Tasks</h1>
-        <div className="inline-flex rounded-[10px] bg-white/[0.05] p-0.5" role="group" aria-label="View">
+        <h1 className="min-w-[90px] flex-1 truncate text-[21px] font-semibold tracking-[-0.035em] text-ink">Tasks</h1>
+        <div className="view-control inline-flex rounded-[11px] bg-card p-1 ring-1 ring-white/[0.07]" role="group" aria-label="View">
           {(
             [
               ["list", <List key="l" size={13} />, "List"],
@@ -45,6 +45,7 @@ export function TasksPage() {
             <button
               key={id}
               type="button"
+              aria-label={label}
               aria-pressed={view === id}
               onClick={() => setView(id)}
               className={`flex h-7 items-center gap-1.5 rounded-[8px] px-2.5 text-[12.5px] transition ${view === id ? "bg-white/[0.12] text-ink" : "text-ink-secondary hover:text-ink"}`}
@@ -63,7 +64,14 @@ export function TasksPage() {
       </header>
 
       <div className="flex min-h-0 flex-1 flex-col gap-3 px-4 pb-4 sm:px-6">
-        <AgentStrip />
+        <details className="group shrink-0 rounded-[14px] bg-rail ring-1 ring-white/[0.07]">
+          <summary className="flex cursor-pointer list-none items-center gap-2 px-4 py-3 text-[13px] font-medium">
+            <Wallet size={15} className="text-accent" /> Agent budgets &amp; controls
+            <span className="ml-auto text-xs font-normal text-ink-secondary">{tasks.filter((t) => t.status !== "done" && t.status !== "cancelled").length} open</span>
+            <ChevronDown size={15} className="text-ink-secondary transition-transform group-open:rotate-180" />
+          </summary>
+          <AgentStrip />
+        </details>
 
         {(yours.length > 0 || blocked.length > 0) && view !== "goals" && (
           <div className="flex flex-wrap gap-2">
@@ -225,15 +233,15 @@ function ListView({ tasks, onOpen, onNew, onPlan }: { tasks: Task[]; onOpen: (id
 
   if (!tasks.length) {
     return (
-      <div className="mx-auto flex w-full max-w-[860px] animate-rise-in flex-col items-center rounded-[16px] px-6 py-14 text-center ring-1 ring-white/[0.06]">
-        <span className="grid size-11 place-items-center rounded-[13px] bg-accent/15 text-accent">
+      <div className="mx-auto flex min-h-0 w-full max-w-[860px] overflow-y-auto panel-feature animate-rise-in flex-col items-center rounded-[20px] bg-card px-4 py-14 text-center ring-1 ring-inset ring-white/[0.08]">
+        <span className="panel-icon">
           <Flag size={20} />
         </span>
-        <p className="mt-3 text-[15px] font-medium text-ink">No tasks yet</p>
+        <p className="mt-3 text-[20px] font-semibold tracking-tight text-ink">No tasks yet</p>
         <p className="mt-1 max-w-[440px] text-[12.5px] leading-5 text-ink-secondary">
-          Give a task to an agent and it works until it's done, blocked, or ready for review. Or describe a goal and let your Chief of Staff plan it into tasks for the team.
+          Assign work to an agent, or describe a goal and let your Chief of Staff break it into tasks for the team.
         </p>
-        <div className="mt-4 flex gap-2">
+        <div className="mt-4 flex flex-wrap justify-center gap-2">
           <button type="button" onClick={onPlan} className="flex h-9 items-center gap-1.5 rounded-[10px] px-4 text-[13px] text-ink ring-1 ring-white/[0.12] transition hover:bg-white/[0.06]">
             <Sparkles size={14} /> Plan a goal
           </button>
@@ -445,7 +453,7 @@ function AgentStrip() {
   const bots = useApp((s) => s.bots);
   const tasks = useApp((s) => s.tasks);
   return (
-    <div className="flex shrink-0 gap-2 overflow-x-auto [scrollbar-width:none]">
+    <div className="grid max-h-[28vh] animate-rise-in grid-cols-[repeat(auto-fit,minmax(min(200px,100%),1fr))] gap-2 overflow-y-auto px-3 pb-3">
       {bots
         .filter((b) => !b.hidden)
         .map((b) => (
@@ -470,7 +478,7 @@ function AgentChip({ bot, open }: { bot: Bot; open: number }) {
   };
 
   return (
-    <div className={`flex min-w-[180px] shrink-0 items-center gap-2 rounded-[12px] bg-card px-2.5 py-2 ring-1 transition ${bot.paused ? "opacity-60 ring-white/[0.05]" : over ? "ring-[#ff5f57]/40" : "ring-white/[0.05]"}`}>
+    <div className={`flex min-w-0 shrink-0 items-center gap-2 rounded-[12px] bg-card px-2.5 py-2 ring-1 transition ${bot.paused ? "opacity-60 ring-white/[0.05]" : over ? "ring-[#ff5f57]/40" : "ring-white/[0.05]"}`}>
       <CatAvatar bot={bot} size={26} />
       <div className="min-w-0 flex-1">
         <p className="flex items-center gap-1.5 text-[12.5px] text-ink">

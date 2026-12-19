@@ -1,3 +1,5 @@
+import { pcWords, type PcWords } from "./pcWords";
+
 /**
  * Opening an app for computer_open: which Start menu app was meant, and which window is the new one.
  * Only an app the Start menu lists can be started, by its name. Anything else an agent might write
@@ -51,9 +53,9 @@ function closeNames(usable: StartApp[], want: string): string[] {
 }
 
 /** The one app meant by this name, or an error that says what to do instead. */
-export function pickApp(apps: StartApp[], asked: string): StartApp {
+export function pickApp(apps: StartApp[], asked: string, words: PcWords = pcWords()): StartApp {
   const want = clean(asked).replace(/[.!?]+$/, "").replace(/^the /, "").replace(/ app(lication)?$/, "").replace(/\.exe$/, "");
-  if (!want) throw new Error("Say which app to open, by its name in the Start menu. Nothing was opened.");
+  if (!want) throw new Error(`Say which app to open, by its name in the ${words.appSource}. Nothing was opened.`);
   if (want === "clowder") throw new Error("That's Clowder's own window; agents can't use it. Nothing was opened.");
   const usable = apps.filter((a) => isApp(a) && clean(a.name) !== "clowder");
   const exact = usable.find((a) => clean(a.name) === want);
@@ -74,9 +76,9 @@ export function pickApp(apps: StartApp[], asked: string): StartApp {
   const close = /[\\/:|<>"]/.test(want) ? [] : closeNames(usable, want);
   if (close.length) {
     const list = close.length === 1 ? close[0] : `${close.slice(0, -1).join(", ")} or ${close.at(-1)}`;
-    throw new Error(`"${asked.trim().slice(0, 60)}" isn't in the Start menu. Did you mean ${list}? Nothing was opened. If one of these is what the user asked for, open it by that exact name; if not, tell the user it isn't installed.`);
+    throw new Error(`"${asked.trim().slice(0, 60)}" isn't in the ${words.appSource}. Did you mean ${list}? Nothing was opened. If one of these is what the user asked for, open it by that exact name; if not, tell the user it isn't installed.`);
   }
-  throw new Error(`"${asked.trim().slice(0, 60)}" isn't in the Start menu, so it can't be opened. Nothing was opened. Give just the app's name, or tell the user it isn't installed; don't start it another way.`);
+  throw new Error(`"${asked.trim().slice(0, 60)}" isn't in the ${words.appSource}, so it can't be opened. Nothing was opened. Give just the app's name, or tell the user it isn't installed; don't start it another way.`);
 }
 
 /** Notepad's "Add New Tab" button in a window reading: pressing it needs no keys, so the window needn't be in front. */

@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
-import { ArrowLeft, Check, X } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { ArrowLeft, ArrowRight, BookOpen, BriefcaseBusiness, Check, CodeXml, PenLine, Store, Sun, X, type LucideIcon } from "lucide-react";
 import { PRESETS, START_HERE } from "../lib/providers";
 import { describeSchedule } from "../lib/schedule";
 import { STARTER_PACKS, unusedSamples, type StarterPack } from "../lib/starterPacks";
@@ -7,6 +7,16 @@ import { openSheet, setPrefs, toast } from "../state/actions";
 import { applySetup } from "../state/onboarding";
 import { getState, setUi, useApp } from "../state/store";
 import type { ProviderKind } from "../types";
+
+const packIcons: Record<string, LucideIcon> = {
+  job: BriefcaseBusiness, study: BookOpen, business: Store,
+  research: PenLine, code: CodeXml, everyday: Sun,
+};
+
+function PackIcon({ pack }: { pack: StarterPack }) {
+  const Icon = packIcons[pack.id];
+  return Icon ? <Icon size={19} strokeWidth={1.8} /> : <>{pack.emoji}</>;
+}
 
 type Step = "packs" | "team" | "account";
 const STEPS: Step[] = ["packs", "team", "account"];
@@ -30,6 +40,7 @@ function finish(): void {
 export function Welcome() {
   const bots = useApp((s) => s.bots);
   const connections = useApp((s) => s.connections);
+  const dialog = useRef<HTMLDivElement>(null);
   const [step, setStep] = useState<Step>("packs");
   const [picked, setPicked] = useState<string[]>([]);
   const [about, setAbout] = useState("");
@@ -43,8 +54,23 @@ export function Welcome() {
   const real = connections.filter((c) => c.kind !== "demo" && c.enabled);
 
   useEffect(() => {
+    dialog.current?.focus({ preventScroll: true });
+  }, [step]);
+
+  useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") finish();
+      if (e.key !== "Tab" || !dialog.current) return;
+      const controls = dialog.current.querySelectorAll<HTMLElement>("button:enabled, textarea, input:enabled");
+      const first = controls[0];
+      const last = controls[controls.length - 1];
+      if (e.shiftKey && (document.activeElement === first || document.activeElement === dialog.current)) {
+        e.preventDefault();
+        last?.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first?.focus();
+      }
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
@@ -66,15 +92,24 @@ export function Welcome() {
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
       <div className="absolute inset-0 animate-fade-in bg-black/70 backdrop-blur-[3px]" />
       <div
+        ref={dialog}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-label="Welcome to Clowder"
-        className="relative flex max-h-[90vh] w-full max-w-[720px] animate-pop-in flex-col overflow-hidden rounded-[20px] border border-white/[0.08] bg-panel shadow-[0_30px_80px_-20px_rgba(0,0,0,0.9)]"
+        className="setup-dialog outline-none relative flex max-h-[94vh] w-full max-w-[760px] animate-pop-in flex-col overflow-hidden rounded-[20px] border border-white/[0.08] bg-panel shadow-[0_30px_80px_-20px_rgba(0,0,0,0.9)]"
       >
         <header className="flex items-center gap-3 px-6 pt-5">
-          <div className="flex flex-1 gap-1.5" aria-label={`Step ${STEPS.indexOf(step) + 1} of 3`}>
+          <div className="flex flex-1 items-center gap-2" aria-label={`Step ${STEPS.indexOf(step) + 1} of 3`}>
             {STEPS.map((s, i) => (
-              <span key={s} className={`h-1 flex-1 rounded-full ${i <= STEPS.indexOf(step) ? "bg-accent" : "bg-white/[0.08]"}`} />
+              <span key={s} aria-current={step === s ? "step" : undefined}
+                className={`flex items-center gap-1.5 text-xs font-medium transition-colors ${step === s ? "text-ink" : "text-ink-tertiary"}`}>
+                {i > 0 && <span className="mr-1 h-px w-3 bg-line sm:w-7" />}
+                <span className={`grid size-5 place-items-center rounded-full text-[11px] ${i <= STEPS.indexOf(step) ? "bg-accent text-accent-ink" : "bg-white/[0.07]"}`}>
+                  {i < STEPS.indexOf(step) ? <Check size={12} /> : i + 1}
+                </span>
+                <span className={step === s ? "" : "hidden sm:inline"}>{["Interests", "Team", "Account"][i]}</span>
+              </span>
             ))}
           </div>
           <button type="button" aria-label="Close" onClick={finish} className="grid size-7 place-items-center rounded-md text-ink-tertiary hover:bg-white/[0.08] hover:text-ink">
@@ -83,10 +118,10 @@ export function Welcome() {
         </header>
 
         {step === "packs" && (
-          <div className="min-h-0 flex-1 overflow-y-auto px-6 pb-6 pt-4">
-            <h2 className="text-[22px] font-semibold tracking-[-0.01em] text-ink">What do you want help with?</h2>
-            <p className="mt-1 text-[13px] text-ink-secondary">Pick one or more. You'll see exactly what gets set up before anything is created.</p>
-            <div className="mt-5 grid gap-2 sm:grid-cols-2">
+          <div className="min-h-0 flex-1 animate-rise-in overflow-y-auto px-4 pb-6 pt-5 sm:px-6">
+            <h2 className="text-[22px] font-semibold leading-tight sm:text-[25px] tracking-[-0.035em] text-ink">What do you want help with?</h2>
+            <p className="mt-1 text-[13px] text-ink-secondary">Choose one or more interests. Review your team before adding anyone.</p>
+            <div className="mt-5 grid gap-3 sm:grid-cols-2">
               {STARTER_PACKS.map((p, i) => {
                 const sel = picked.includes(p.id);
                 return (
@@ -95,13 +130,13 @@ export function Welcome() {
                     type="button"
                     aria-pressed={sel}
                     onClick={() => setPicked((l) => (sel ? l.filter((x) => x !== p.id) : [...l, p.id]))}
-                    style={{ animationDelay: `${i * 35}ms` }}
-                    className={`flex animate-rise-in items-start gap-3 rounded-[14px] p-3.5 text-left ring-1 transition ${sel ? "bg-accent/10 ring-accent/60" : "bg-white/[0.03] ring-white/[0.07] hover:bg-white/[0.06]"}`}
+                    style={{ animationDelay: `${i * 40}ms` }}
+                    className={`setup-choice flex animate-rise-in items-start gap-3 rounded-[14px] p-3.5 text-left ring-1 transition ${sel ? "bg-accent/10 ring-accent/60" : "bg-white/[0.03] ring-white/[0.07] hover:bg-white/[0.06]"}`}
                   >
-                    <span className="text-[22px] leading-none">{p.emoji}</span>
+                    <span className="pack-icon"><PackIcon pack={p} /></span>
                     <span className="min-w-0 flex-1">
                       <span className="block text-[14px] font-medium text-ink">{p.title}</span>
-                      <span className="block text-[12px] leading-4 text-ink-tertiary">{p.blurb}</span>
+                      <span className="mt-0.5 block text-[12px] leading-[17px] text-ink-secondary">{p.blurb}</span>
                     </span>
                     <span className={`grid size-5 shrink-0 place-items-center rounded-full ring-1 ${sel ? "bg-accent text-accent-ink ring-accent" : "ring-white/[0.2]"}`}>{sel && <Check size={12} />}</span>
                   </button>
@@ -121,20 +156,20 @@ export function Welcome() {
               />
               <span className="text-[11px] text-ink-tertiary">Every agent sees this. Change it any time in Settings → You and your agents.</span>
             </label>
-            <div className="mt-6 flex items-center justify-between">
+            <div className="sticky -bottom-6 -mx-4 -mb-6 mt-5 flex flex-wrap items-center justify-between gap-1 border-t border-white/[0.06] bg-panel px-4 py-4 sm:-mx-6 sm:px-6">
               <button type="button" onClick={finish} className={quiet}>
-                Skip, I'll explore myself
+                Skip setup
               </button>
               <button type="button" disabled={!picked.length} onClick={() => setStep("team")} className={primary}>
-                Continue
+                Review team <ArrowRight className="ml-1 inline" size={14} />
               </button>
             </div>
           </div>
         )}
 
         {step === "team" && (
-          <div className="min-h-0 flex-1 overflow-y-auto px-6 pb-6 pt-4">
-            <h2 className="text-[22px] font-semibold tracking-[-0.01em] text-ink">Here's your team</h2>
+          <div className="min-h-0 flex-1 animate-rise-in overflow-y-auto px-4 pb-6 pt-5 sm:px-6">
+            <h2 className="text-[22px] font-semibold leading-tight sm:text-[25px] tracking-[-0.035em] text-ink">Here's your team</h2>
             <p className="mt-1 text-[13px] text-ink-secondary">Untick anything you don't want. You can change all of it later.</p>
             <div className="mt-5 space-y-3">
               {packs.map((p) => (
@@ -156,7 +191,7 @@ export function Welcome() {
                 </span>
               </label>
             )}
-            <div className="mt-6 flex items-center justify-between">
+            <div className="sticky -bottom-6 -mx-4 -mb-6 mt-5 flex flex-wrap items-center justify-between gap-1 border-t border-white/[0.06] bg-panel px-4 py-4 sm:-mx-6 sm:px-6">
               <button type="button" onClick={() => setStep("packs")} className={`${quiet} flex items-center gap-1.5`}>
                 <ArrowLeft size={14} /> Back
               </button>
@@ -168,10 +203,10 @@ export function Welcome() {
         )}
 
         {step === "account" && (
-          <div className="min-h-0 flex-1 overflow-y-auto px-6 pb-6 pt-4">
+          <div className="min-h-0 flex-1 animate-rise-in overflow-y-auto px-4 pb-6 pt-5 sm:px-6">
             {real.length ? (
               <>
-                <h2 className="text-[22px] font-semibold tracking-[-0.01em] text-ink">You're all set</h2>
+                <h2 className="text-[22px] font-semibold leading-tight sm:text-[25px] tracking-[-0.035em] text-ink">You're all set</h2>
                 <p className="mt-1 text-[13px] text-ink-secondary">
                   Your agents use {real.map((c) => c.name).join(", ")}. Next, choose a request and get your first useful result. You can edit it before anything runs.
                 </p>
@@ -183,7 +218,7 @@ export function Welcome() {
               </>
             ) : (
               <>
-                <h2 className="text-[22px] font-semibold tracking-[-0.01em] text-ink">Connect an AI account</h2>
+                <h2 className="text-[22px] font-semibold leading-tight sm:text-[25px] tracking-[-0.035em] text-ink">Connect an AI account</h2>
                 <p className="mt-1 text-[13px] text-ink-secondary">
                   Your team is ready. Connect an account, then choose your first real task. Your request will stay saved while you connect, and your key stays on this computer.
                 </p>
@@ -208,12 +243,12 @@ export function Welcome() {
                     );
                   })}
                 </div>
-                <div className="mt-6 flex items-center justify-between">
+                <div className="sticky -bottom-6 -mx-4 -mb-6 mt-5 flex flex-wrap items-center justify-between gap-1 border-t border-white/[0.06] bg-panel px-4 py-4 sm:-mx-6 sm:px-6">
                   <button type="button" onClick={() => connect()} className={quiet}>
                     See all providers
                   </button>
                   <button type="button" onClick={finish} className={quiet}>
-                    Skip for now (keep the demo)
+                    Use demo for now
                   </button>
                 </div>
               </>
@@ -230,7 +265,7 @@ function PackPreview({ pack, ticked, onToggle }: { pack: StarterPack; ticked: Se
   return (
     <div className="rounded-[14px] bg-white/[0.03] p-3.5 ring-1 ring-white/[0.06]">
       <p className="text-[13.5px] font-medium text-ink">
-        {pack.emoji} {pack.title}
+        <span className="mr-2 inline-flex align-middle text-accent"><PackIcon pack={pack} /></span>{pack.title}
       </p>
       <ul className="mt-2 space-y-1">
         {pack.agents.map((a) => {

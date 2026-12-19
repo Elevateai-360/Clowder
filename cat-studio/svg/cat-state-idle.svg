@@ -1,62 +1,69 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" width="512" height="512" role="img" aria-label="Dark cat icon, idle state" style="display:block;overflow:visible">
-<title>Idle — animated dark cat icon</title>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" width="512" height="512" role="img" aria-label="Cat, Idle" style="display:block">
+<title>Idle</title>
 <style>
-.ci-idle-aura{transform-origin:64px 65px}
-.ci-idle-head{transform-origin:64px 65px}
-.ci-idle-eyes{transform-origin:64px 65px}
+.ci-idle-head{transform-origin:60px 82px;}
+.ci-idle-eyes{transform-origin:60px 66px;animation:ci-idle-blink 7.2s ease-in-out infinite}
+.ci-idle-ring{transform-origin:60px 60px;animation:ci-idle-turn 2s linear infinite}
+.ci-idle-meter rect{animation:ci-idle-pulse 1.2s ease-in-out infinite}
+.ci-idle-badge{animation:ci-idle-settle 500ms cubic-bezier(.22,1,.36,1)}
+@keyframes ci-idle-blink{0%,94%,98%,100%{transform:scaleY(1)}96%{transform:scaleY(.1)}}
+@keyframes ci-idle-turn{to{transform:rotate(360deg)}}
+@keyframes ci-idle-pulse{50%{transform:translateY(-2px);opacity:.4}}
+@keyframes ci-idle-rest{50%{transform:translateY(2px) scale(.98)}}
+@keyframes ci-idle-settle{from{transform:scale(.84)}65%{transform:scale(1.035)}}
 
-.ci-idle-aura{animation:ci-idle-aura 4.2s ease-in-out infinite}
-@keyframes ci-idle-aura{0%,100%{opacity:.44;transform:scale(1)}50%{opacity:.74;transform:scale(1.075)}}
-.ci-idle-head{animation:ci-idle-float 4.2s ease-in-out infinite}
-@keyframes ci-idle-float{0%,100%{transform:translateY(-1.6px)}50%{transform:translateY(1.8px)}}
-.ci-idle-eyes{animation:ci-idle-blink 5s linear infinite}
-@keyframes ci-idle-blink{0%,89%,100%{transform:scaleY(1)}90.5%,92.5%{transform:scaleY(.1)}93.5%{transform:scaleY(1)}95%,97%{transform:scaleY(.08)}98.5%{transform:scaleY(1)}}
-@media (prefers-reduced-motion: reduce){
-  .ci-idle-aura,.ci-idle-head,.ci-idle-eyes,.ci-idle-ring,.ci-idle-ping,.ci-idle-badge,.ci-idle-spark,
-  .ci-idle-orb,.ci-idle-eq rect,.ci-idle-zz,.ci-idle-arc1,.ci-idle-arc2,.ci-idle-dash,.ci-idle-rim,.ci-idle-hue{
-    animation:none !important}
-}</style>
+.ci-idle-pose{transform-origin:60px 93px;animation:ci-idle-pose 7.2s ease-in-out infinite}
+@keyframes ci-idle-pose{0%,100%{transform:none}12%,23%{transform:translateY(3px) rotate(3deg)}18%{transform:translateY(-1px)}}
+@media(prefers-reduced-motion:reduce){.ci-idle-head *,.ci-idle-head,.ci-idle-eyes,.ci-idle-ring,.ci-idle-meter rect,.ci-idle-badge{animation:none}}
+</style>
 <defs>
-  <radialGradient id="ci-idle-body" cx="34%" cy="26%" r="82%">
-    <stop offset="0" stop-color="#222530"/><stop offset=".52" stop-color="#0d0e14"/><stop offset="1" stop-color="#050508"/>
+  <radialGradient id="ci-idle-shell" cx=".34" cy=".14" r=".94">
+    <stop stop-color="#fffffa"/><stop offset=".56" stop-color="#fff3d7"/><stop offset="1" stop-color="#ae9680"/>
   </radialGradient>
-  <linearGradient id="ci-idle-glow" x1="0" y1="0" x2="1" y2="1">
-    <stop offset="0" stop-color="#38bdf8"/><stop offset=".5" stop-color="#6366f1"/><stop offset="1" stop-color="#a855f7"/>
+  <linearGradient id="ci-idle-edge" x2=".1" y2="1">
+    <stop stop-color="white" stop-opacity=".9"/><stop offset=".22" stop-color="white" stop-opacity=".1"/>
+    <stop offset=".75" stop-color="#141229" stop-opacity=".04"/><stop offset="1" stop-color="#1b1325" stop-opacity=".45"/>
   </linearGradient>
-  <linearGradient id="ci-idle-sheen" x1=".18" y1="0" x2=".62" y2="1">
-    <stop offset="0" stop-color="#ffffff" stop-opacity=".13"/>
-    <stop offset=".42" stop-color="#ffffff" stop-opacity=".03"/>
-    <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+  <linearGradient id="ci-idle-glass" x2=".36" y2="1">
+    <stop stop-color="#525162"/><stop offset=".3" stop-color="#25232c"/><stop offset=".84" stop-color="#14141d"/><stop offset="1" stop-color="#262334"/>
   </linearGradient>
-  <filter id="ci-idle-auraBlur" x="-60%" y="-60%" width="220%" height="220%">
-    <feGaussianBlur stdDeviation="6.5"/>
-  </filter>
-  <filter id="ci-idle-neon" x="-70%" y="-70%" width="240%" height="240%">
-    <feGaussianBlur stdDeviation="2" result="b"/>
-    <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
-  </filter>
-  <filter id="ci-idle-shadow" x="-40%" y="-40%" width="180%" height="190%">
-    <feDropShadow dx="0" dy="3.6" stdDeviation="3.2" flood-color="#000000" flood-opacity=".62"/>
-  </filter>
+  <linearGradient id="ci-idle-gold" x2="1" y2=".12">
+    <stop stop-color="#a3541c"/><stop offset=".24" stop-color="#fff4a3"/><stop offset=".56" stop-color="#f3a12b"/><stop offset=".8" stop-color="#ffe784"/><stop offset="1" stop-color="#ae641b"/>
+  </linearGradient>
+  <linearGradient id="ci-idle-steel" x2="1" y2="0">
+    <stop stop-color="#797987"/><stop offset=".32" stop-color="#fffdf6"/><stop offset=".6" stop-color="#dddce3"/><stop offset="1" stop-color="#787786"/>
+  </linearGradient>
+  <radialGradient id="ci-idle-blush" cx=".35" cy=".25" r=".8">
+    <stop stop-color="#ffd0b3"/><stop offset="1" stop-color="#f27b79"/>
+  </radialGradient>
 </defs>
+<g transform="translate(0 0)">
+  <g class="ci-idle-head" opacity="1">
+    <g transform="rotate(0 60 68)"><g class="ci-idle-pose">
 
-<g class="ci-idle-aura" filter="url(#ci-idle-auraBlur)" opacity=".46">
-  <path d="M54 46 C62 40,69 30,74 27 C77 25,80 27,81 31 C84 40,92 45,94 52 C96 63,81 84,69 90 C59 95,45 83,38 73 C31 63,25 57,24 53 C23 49,26 47,32 47 C40 47,48 48,54 46 Z" fill="url(#ci-idle-glow)" transform="translate(64 65) scale(1.13) translate(-64 -65)"/>
-</g>
-
-
-<g class="ci-idle-head">
-  <g filter="url(#ci-idle-shadow)"><path d="M54 46 C62 40,69 30,74 27 C77 25,80 27,81 31 C84 40,92 45,94 52 C96 63,81 84,69 90 C59 95,45 83,38 73 C31 63,25 57,24 53 C23 49,26 47,32 47 C40 47,48 48,54 46 Z" fill="url(#ci-idle-body)"/></g>
-  <path d="M54 46 C62 40,69 30,74 27 C77 25,80 27,81 31 C84 40,92 45,94 52 C96 63,81 84,69 90 C59 95,45 83,38 73 C31 63,25 57,24 53 C23 49,26 47,32 47 C40 47,48 48,54 46 Z" fill="url(#ci-idle-sheen)"/>
-  <path d="M54 46 C62 40,69 30,74 27 C77 25,80 27,81 31 C84 40,92 45,94 52 C96 63,81 84,69 90 C59 95,45 83,38 73 C31 63,25 57,24 53 C23 49,26 47,32 47 C40 47,48 48,54 46 Z" fill="none" stroke="url(#ci-idle-glow)" stroke-width="3.4" stroke-linejoin="round" opacity=".3" filter="url(#ci-idle-neon)"/>
-  <path d="M54 46 C62 40,69 30,74 27 C77 25,80 27,81 31 C84 40,92 45,94 52 C96 63,81 84,69 90 C59 95,45 83,38 73 C31 63,25 57,24 53 C23 49,26 47,32 47 C40 47,48 48,54 46 Z" fill="none" stroke="url(#ci-idle-glow)" stroke-width="1.7" stroke-linejoin="round" opacity=".95" filter="url(#ci-idle-neon)"/>
-  <g transform="rotate(-20 64 65)"><g class="ci-idle-eyes">
-        <circle cx="53" cy="65" r="5.1" fill="#38bdf8" opacity=".32" filter="url(#ci-idle-neon)"/>
-        <circle cx="75" cy="65" r="5.1" fill="#38bdf8" opacity=".32" filter="url(#ci-idle-neon)"/>
-        <circle cx="53" cy="65" r="3.6" fill="#f2fbff" filter="url(#ci-idle-neon)"/>
-        <circle cx="75" cy="65" r="3.6" fill="#f2fbff" filter="url(#ci-idle-neon)"/>
-        <circle cx="52" cy="63.9" r="1.05" fill="#fff"/>
-        <circle cx="74" cy="63.9" r="1.05" fill="#fff"/></g></g>
+    <path d="M14 39Q11 37 16 29L29 10Q34 4 38 13L47 34Z" fill="url(#ci-idle-shell)" stroke="url(#ci-idle-edge)" stroke-width="2"/>
+      <path d="M21 35L32 16Q34 13 35 18L39 32Z" fill="url(#ci-idle-blush)"/><g transform="translate(120 0) scale(-1 1)"><path d="M14 39Q11 37 16 29L29 10Q34 4 38 13L47 34Z" fill="url(#ci-idle-shell)" stroke="url(#ci-idle-edge)" stroke-width="2"/>
+      <path d="M21 35L32 16Q34 13 35 18L39 32Z" fill="url(#ci-idle-blush)"/></g>
+    <path d="M11 57 Q12 31 35 30 Q60 28 85 30 Q108 31 109 57 L109 80 Q108 103 87 104 Q60 106 33 104 Q12 103 11 80Z" fill="url(#ci-idle-shell)" stroke="url(#ci-idle-edge)" stroke-width="2"/>
+    <path d="M11 57 Q12 31 35 30 Q60 28 85 30 Q108 31 109 57 L109 80 Q108 103 87 104 Q60 106 33 104 Q12 103 11 80Z" fill="url(#ci-idle-edge)" opacity=".55"/>
+    <path d="M21 45Q28 31 55 34" stroke="white" opacity=".42" stroke-width="2" stroke-linecap="round" fill="none"/>
+    <rect x="4" y="55" width="12" height="31" rx="6" fill="url(#ci-idle-glass)" stroke="url(#ci-idle-steel)" stroke-width="2"/><g transform="translate(120 0) scale(-1 1)"><rect x="4" y="55" width="12" height="31" rx="6" fill="url(#ci-idle-glass)" stroke="url(#ci-idle-steel)" stroke-width="2"/></g>
+    <rect x="18" y="43" width="84" height="49" rx="12" fill="url(#ci-idle-glass)" stroke="#191724" stroke-opacity=".6" stroke-width="3"/>
+    <rect x="18" y="43" width="84" height="49" rx="12" fill="none" stroke="url(#ci-idle-edge)" stroke-width="2"/>
+    <path d="M21 63V55Q21 46 31 46H87Q46 49 21 63" fill="white" opacity=".11"/>
+    <g class="ci-idle-eyes"><g transform="translate(40 66)"><ellipse fill="#fff9dd" rx="8" ry="11.6"/><circle cx="-2" cy="-5" r="3.5" fill="#fff"/></g><g transform="translate(80 66)"><ellipse fill="#fff9dd" rx="8" ry="11.6"/><circle cx="-2" cy="-5" r="3.5" fill="#fff"/></g></g>
+    <g stroke="#fff9dd" fill="#fff9dd" stroke-linecap="round"><path d="M52 76q4 6 8 0q4 6 8 0" fill="none" stroke-width="2.7"/></g>
+    <circle cx="20" cy="84" r="6.3" fill="url(#ci-idle-blush)"/><g transform="translate(120 0) scale(-1 1)"><circle cx="20" cy="84" r="6.3" fill="url(#ci-idle-blush)"/></g>
+    <g fill="url(#ci-idle-gold)" stroke="#ae6817" stroke-width=".8">
+        <path d="M43 31L40 10 51 20 60 6 69 20 80 10 77 31Z" stroke-linejoin="round"/>
+        <rect x="42" y="26" width="36" height="7" rx="2"/>
+        <circle cx="40" cy="10" r="3.7"/><circle cx="60" cy="6" r="4"/><circle cx="80" cy="10" r="3.7"/>
+        <path d="M60 19l4 5-4 5-4-5Z" fill="#ee534d"/>
+      </g>
+      <path d="M107 73Q111 97 81 95" fill="none" stroke="#413d43" stroke-width="4"/>
+      <rect x="73" y="90" width="15" height="9" rx="4.5" fill="#302e38" stroke="url(#ci-idle-gold)" stroke-width="2"/>
+      </g></g>
+  </g>
 </g>
 
 </svg>

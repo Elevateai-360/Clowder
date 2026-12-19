@@ -32,6 +32,7 @@ import {
   Wallet,
   X,
 } from "lucide-react";
+import { CatAvatar } from "./CatAvatar";
 import { HardDrive as HardDriveIcon, Monitor as MonitorIcon } from "lucide-react";
 import { allConnections, modelRef } from "../lib/providers";
 import { formatUsd, priceFor, priceSource, spendSince, startOfMonth } from "../lib/pricing";
@@ -155,8 +156,8 @@ export function SettingsPanel() {
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
       <button type="button" aria-label="Close" onClick={closeSheet} className="absolute inset-0 animate-fade-in bg-black/60 backdrop-blur-[2px]" />
       <div role="dialog" aria-modal="true" aria-label="Settings" className="relative flex h-[min(720px,88vh)] w-full max-w-[920px] animate-pop-in overflow-hidden rounded-[16px] border border-white/[0.08] bg-panel shadow-[0_30px_80px_-20px_rgba(0,0,0,0.9)]">
-        <nav className="hidden w-[220px] shrink-0 flex-col border-r border-white/[0.06] p-2.5 sm:flex">
-          <label className="mb-2 flex h-8 items-center gap-2 rounded-[9px] bg-white/[0.04] px-2.5 text-ink-tertiary ring-1 ring-white/[0.06] focus-within:ring-accent/50">
+        <nav className="hidden w-[234px] shrink-0 flex-col bg-rail border-r border-white/[0.06] p-2.5 sm:flex">
+          <label className="mb-3 flex h-9 items-center gap-2 rounded-[9px] bg-white/[0.04] px-2.5 text-ink-tertiary ring-1 ring-white/[0.06] focus-within:ring-accent/50">
             <Search size={13} />
             <input ref={searchRef} value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search settings" className="w-full bg-transparent text-[12.5px] text-ink outline-none placeholder:text-ink-tertiary" />
             <kbd className="rounded border border-white/10 px-1 font-mono text-[10px]">/</kbd>
@@ -174,7 +175,7 @@ export function SettingsPanel() {
                       onClick={() => setUi({ settingsSection: id })}
                       aria-current={active ? "page" : undefined}
                       className={`relative flex h-8 w-full items-center gap-2.5 rounded-[8px] pl-3 pr-2 text-left text-[12.5px] transition ${
-                        active ? "bg-white/[0.08] font-medium text-ink" : "text-ink-secondary hover:bg-white/[0.04] hover:text-ink"
+                        active ? "bg-accent/10 font-medium text-ink ring-1 ring-inset ring-accent/20" : "text-ink-secondary hover:bg-white/[0.04] hover:text-ink"
                       } ${advanced ? "animate-rise-in" : ""}`}
                     >
                       {active && <span aria-hidden className="absolute left-0 top-2 bottom-2 w-[3px] rounded-r-full bg-accent" />}
@@ -205,7 +206,7 @@ export function SettingsPanel() {
           <button type="button" onClick={closeSheet} aria-label="Close settings" className="absolute right-3 top-3 z-10 grid size-8 place-items-center rounded-lg text-ink-tertiary transition hover:bg-white/[0.07] hover:text-ink">
             <X size={16} />
           </button>
-          <div key={shown} className="min-h-0 flex-1 animate-rise-in overflow-y-auto px-6 py-5">
+          <div key={shown} className="min-h-0 flex-1 animate-rise-in overflow-y-auto px-4 py-6 sm:px-7">
             <Section id={shown} />
           </div>
         </div>
@@ -292,7 +293,20 @@ function Overview() {
 
   return (
     <>
-      <Title title="Overview" sub={`Clowder ${__APP_VERSION__} · ${bots.length} agent${bots.length === 1 ? "" : "s"}`} />
+      <Title title="Overview" />
+      <div className="panel-feature mb-6 flex flex-wrap items-center justify-between gap-4 rounded-2xl bg-card p-5 ring-1 ring-white/[0.08]">
+        <div>
+          <p className="text-[16px] font-semibold tracking-tight">Clowder <span className="text-xs font-normal text-ink-secondary">v{__APP_VERSION__}</span></p>
+          <p className="mt-1 text-[12.5px] text-ink-secondary">Agents {bots.length} &middot; Threads {Object.keys(threads).length} &middot; Connected apps {appsConnected}</p>
+        </div>
+        <div className="flex -space-x-2">
+          {bots.filter((bot) => !bot.hidden).slice(0, 6).map((bot) => (
+            <span key={bot.id} title={bot.name} className="grid size-9 place-items-center rounded-full bg-panel ring-2 ring-card">
+              <CatAvatar bot={bot} size={26} />
+            </span>
+          ))}
+        </div>
+      </div>
       <Group title="At a glance">
         <LinkRow label="You & your agents" value={prefs.displayName && prefs.displayName !== "You" ? `Agents call you ${prefs.displayName}` : "Add your name"} to="account" />
         <LinkRow label="Devices" value={devicesSummary} to="devices" />
@@ -307,7 +321,6 @@ function Overview() {
                 {appsConnected ? `${appsConnected} connected` : "None yet"} <ArrowUpRight size={13} />
               </span>
             </button>
-            <LinkRow label="Threads" value={`${Object.keys(threads).length} across ${bots.length} agents`} />
           </>
         )}
       </Group>
@@ -1441,7 +1454,7 @@ const ghostBtn = "h-8 rounded-full px-3 text-[12.5px] text-ink-secondary transit
 function Title({ title, sub }: { title: string; sub?: string }) {
   return (
     <div className="mb-5 pr-8">
-      <h2 className="text-[17px] font-semibold text-ink">{title}</h2>
+      <h2 className="text-[22px] font-semibold tracking-[-0.035em] text-ink">{title}</h2>
       {sub && <p className="mt-0.5 text-[12.5px] text-ink-tertiary">{sub}</p>}
     </div>
   );
@@ -1451,7 +1464,7 @@ function Group({ title, children }: { title: string; children: React.ReactNode }
   return (
     <section className="mb-5">
       <h3 className="mb-2 text-[13px] font-medium text-ink">{title}</h3>
-      <div className="divide-y divide-white/[0.05] overflow-hidden rounded-[12px] bg-card ring-1 ring-white/[0.05]">{children}</div>
+      <div className="divide-y divide-white/[0.06] overflow-hidden rounded-[15px] bg-card ring-1 ring-white/[0.08]">{children}</div>
     </section>
   );
 }

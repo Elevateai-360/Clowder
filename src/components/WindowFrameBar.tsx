@@ -3,6 +3,8 @@ import { Minus, PanelLeft, Settings, Square, X } from "lucide-react";
 import { openSheet } from "../state/actions";
 import { ListeningDot } from "./ListeningDot";
 
+const openVoiceSettings = () => openSheet("settings", { section: "voice" });
+
 interface WindowFrameBarProps {
   sidebarOpen: boolean;
   onToggleSidebar: () => void;
@@ -46,7 +48,7 @@ export function WindowFrameBar({ sidebarOpen, onToggleSidebar }: WindowFrameBarP
 
       <div className="flex-1" />
 
-      <ListeningDot />
+      <ListeningDot onSettings={openVoiceSettings} />
 
       <button
         type="button"

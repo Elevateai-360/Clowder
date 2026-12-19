@@ -19,7 +19,7 @@ import { FirstTaskGuide } from "./components/FirstTaskGuide";
 import { applyAppStatus } from "./state/appConnections";
 import { answerWorkspaceQueries } from "./lib/workspaceData";
 import { lazy, Suspense, useEffect, useState } from "react";
-import { useMediaQuery } from "./hooks";
+import { useMediaQuery, usePressFeedback } from "./hooks";
 import { bootDone, isBooting, whenRevealed } from "./lib/boot";
 import { AgentEditor } from "./components/AgentEditor";
 import { CrewRemoveDialog } from "./components/CrewAgentBits";
@@ -76,6 +76,7 @@ function detectPlatform(): "win32" | "darwin" | "linux" {
 }
 
 export default function App() {
+  usePressFeedback();
   const bot = useActiveBot();
   const thread = useActiveThread();
   const ui = useApp((s) => s.ui);
@@ -88,7 +89,9 @@ export default function App() {
   const bots = useApp((s) => s.bots);
   const [menu, setMenu] = useState<MenuAnchor | null>(null);
   const [crewRemoving, setCrewRemoving] = useState<string | null>(null);
+  const compactWorkspace = useMediaQuery("(max-width: 1199px)");
   const narrow = useMediaQuery("(max-width: 1023px)");
+  const overlayPanel = narrow || (ui.sidebarOpen && compactWorkspace);
 
   const platform = window.desktop ? (window.desktop.platform ?? detectPlatform()) : "browser";
   const isDesktop = platform !== "browser";
@@ -99,7 +102,7 @@ export default function App() {
     selectBot(getState().activeBotId);
   }, []);
 
-  // first render after a cold start: the boot mascot hops, the splash fades and
+  // first render after a cold start: the boot mascot wakes, the splash fades and
   // the panes stagger in (src/lib/boot.ts); the classes come off once that has played
   const [booting, setBooting] = useState(isBooting);
   useEffect(() => {
@@ -243,8 +246,11 @@ export default function App() {
         e.preventDefault();
         setUi({ navOpen: true });
         window.setTimeout(() => document.querySelector<HTMLButtonElement>('[aria-label="Search agents"][aria-pressed="false"]')?.click(), 30);
-      } else if (e.key === "Escape") {
-        setUi({ pickerOpen: false, navOpen: false, profileOpen: false });
+      } else if (e.key === "Escape" && !e.defaultPrevented) {
+        // The active popup restores focus before dismissing itself.
+        const { pickerOpen, profileOpen } = getState().ui;
+        if (pickerOpen || profileOpen) return;
+        setUi({ navOpen: false });
         setMenu(null);
       }
     };
@@ -333,7 +339,7 @@ export default function App() {
       )}
       <MeetingCaptureBanner />
 
-      <div className="flex min-h-0 flex-1 overflow-hidden">
+      <div className="relative flex min-h-0 flex-1 overflow-hidden">
         <div
           className={`hidden h-full overflow-hidden transition-[width] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] lg:flex ${ui.sidebarOpen ? "w-[300px]" : "w-0"} ${booting ? "boot-in" : ""}`}
         >
@@ -367,8 +373,12 @@ export default function App() {
               </div>
             </main>
 
-            {ui.right === "computer" && <RightPanel bot={bot} sheet={narrow} />}
-            {ui.right === "inbox" && <InboxPanel sheet={narrow} />}
+            {overlayPanel && ui.right && (
+              <button type="button" aria-label="Dismiss side panel" onClick={() => setUi({ right: null })}
+                className="absolute inset-0 z-40 animate-fade-in bg-black/55 backdrop-blur-[2px]" />
+            )}
+            {ui.right === "computer" && <RightPanel bot={bot} sheet={overlayPanel} />}
+            {ui.right === "inbox" && <InboxPanel sheet={overlayPanel} />}
           </>
         )}
       </div>

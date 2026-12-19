@@ -1,6 +1,6 @@
 // Run: npx esbuild src/lib/voiceRisk.check.ts --bundle --platform=node --outfile=node_modules/.cache/voiceRisk.cjs && node node_modules/.cache/voiceRisk.cjs
 import assert from "node:assert/strict";
-import { CONFIRM_VERB, alwaysConfirm, unclearCase } from "./voiceRisk";
+import { CONFIRM_VERB, alwaysConfirm, asksInMode, unclearCase } from "./voiceRisk";
 
 assert.equal(
   alwaysConfirm(
@@ -29,7 +29,8 @@ assert.equal(alwaysConfirm("files.read", "files_read notes/sender.txt", undefine
 assert.equal(alwaysConfirm("web.fetch", "web_fetch https://example.com/post/1", undefined), null); // reads never confirm
 assert.equal(alwaysConfirm("mcp.notes", "mcp_notes_read Notes · read", '{"title":"sender list"}'), null); // whole words only
 // final review fixes
-assert.equal(alwaysConfirm("cli.claude-code", "Bash del /q C:\\Users\\me\\Documents\\*.docx", "del /q ..."), "command"); // CLI agents' requests
+assert.equal(alwaysConfirm("cli.claude-code", "Bash del /q C:\\Users\\me\\Documents\\*.docx", "del /q ..."), "delete"); // a command that deletes is a delete
+assert.equal(alwaysConfirm("cli.claude-code", "Bash npm test", '{"command":"npm test"}'), "command"); // CLI agents' requests
 assert.equal(alwaysConfirm("cli.codex", "Edit notes.md", ""), "command");
 assert.equal(alwaysConfirm("computer.act", "computer_key enter", undefined), "send"); // Enter sends as a Send button does
 assert.equal(alwaysConfirm("computer.act", "computer_key ctrl+enter", undefined), "send");
@@ -105,3 +106,40 @@ assert.equal(unclearCase("computer.act", "computer_key tab"), null);
 assert.equal(unclearCase("cloud.act", "cloud_key enter"), null, "cloud keeps asking");
 assert.equal(unclearCase("browser.act", 'browser_type "x" + Enter'), null, "browser keeps asking");
 console.log("voiceRisk unclear-case checks passed");
+
+// Relaxed / Strict (spec 2026-12-19-voice-approval-modes): which categories ask
+for (const c of ["pay", "delete"] as const) {
+  assert.equal(asksInMode(c, "relaxed"), true, `relaxed asks ${c}`);
+  assert.equal(asksInMode(c, "strict"), true, `strict asks ${c}`);
+}
+for (const c of ["send", "post", "share", "settings", "click"] as const) {
+  assert.equal(asksInMode(c, "relaxed"), false, `relaxed runs ${c}`);
+  assert.equal(asksInMode(c, "strict"), true, `strict asks ${c}`);
+}
+assert.equal(asksInMode("command", "relaxed"), false);
+assert.equal(asksInMode("command", "strict"), false);
+assert.equal(asksInMode(null, "strict"), false);
+// the classifier's answer, filtered by mode
+const sendMail = alwaysConfirm("mcp.composio", "mcp_composio_X Apps · COMPOSIO_MULTI_EXECUTE_TOOL", '{"tools":[{"tool_slug":"GMAIL_SEND_EMAIL"}]}');
+assert.equal(asksInMode(sendMail, "relaxed"), false, "relaxed sends mail without asking");
+assert.equal(asksInMode(sendMail, "strict"), true, "strict asks before sending mail");
+assert.equal(asksInMode(alwaysConfirm("computer.act", 'computer_key enter in "Inbox - Mail"', undefined), "strict"), true, "strict: Enter in mail asks");
+assert.equal(asksInMode(alwaysConfirm("computer.act", 'computer_click control [4] "Delete"', undefined), "relaxed"), true, "relaxed: Delete button asks");
+assert.equal(asksInMode(alwaysConfirm("mcp.files", "mcp_files_delete_file Files · delete_file", "{}"), "relaxed"), true, "relaxed: delete tool asks");
+console.log("voiceRisk mode checks passed");
+
+// final review: a delete or payment done through a command still asks (Relaxed included)
+assert.equal(alwaysConfirm("cli.claude-code", "Bash rm -rf reports/", '{"command":"rm -rf reports/"}'), "delete");
+assert.equal(alwaysConfirm("cli.codex", "shell Remove-Item C:\\old -Recurse", ""), "delete");
+assert.equal(alwaysConfirm("cli.codex", "shell git clean -fdx", ""), "delete");
+assert.equal(alwaysConfirm("cli.claude-code", "Bash rmdir build", ""), "delete");
+assert.equal(alwaysConfirm("cli.claude-code", "Bash ls -la", ""), "command");
+assert.equal(alwaysConfirm("cli.claude-code", "Edit notes.md", '{"old_string":"remove this","new_string":""}'), "command"); // only shell tools are read for words
+assert.equal(alwaysConfirm("cloud.act", "cloud_bash rm -rf /tmp/cache", "Run on the cloud desktop:\nrm -rf /tmp/cache"), "delete");
+assert.equal(alwaysConfirm("remote.act", "cloud_bash curl -X POST https://api.stripe.com/v1/charges", "Run on My computer:\n..."), "pay");
+assert.equal(alwaysConfirm("computer.act", 'computer_type "Remove-Item C:\\old -Recurse"', "Remove-Item C:\\old -Recurse\n"), "delete"); // typed and run
+assert.equal(alwaysConfirm("computer.act", 'computer_type "hello"', "hello\n"), "send");
+assert.equal(alwaysConfirm("cloud.act", 'cloud_type "rm -rf ~/x"', "rm -rf ~/x\n"), "delete");
+assert.equal(asksInMode(alwaysConfirm("cli.claude-code", "Bash rm -rf reports/", ""), "relaxed"), true, "relaxed: rm -rf asks");
+assert.equal(asksInMode(alwaysConfirm("cli.claude-code", "Bash npm test", ""), "relaxed"), false, "relaxed: other commands run");
+console.log("voiceRisk command checks passed");

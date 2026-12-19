@@ -21,15 +21,16 @@ export function InboxPanel({ sheet }: { sheet: boolean }) {
   return (
     <aside
       aria-label="Inbox"
+      data-drawer=""
       className={
         sheet
-          ? "fixed inset-0 z-40 flex animate-sheet-in flex-col bg-rail"
+          ? "absolute inset-y-0 right-0 z-40 flex w-full max-w-[460px] animate-panel-in flex-col border-l border-white/[0.08] bg-rail shadow-2xl"
           : `flex h-full shrink-0 animate-panel-in flex-col border-l border-white/[0.055] bg-rail transition-[width] duration-300 ${wide ? "w-[520px]" : "w-[340px]"}`
       }
     >
-      <header className="flex h-[56px] shrink-0 items-center gap-2 px-4">
+      <header className="flex min-h-[60px] shrink-0 items-center gap-2 border-b border-white/[0.07] px-4">
         <Inbox size={15} className="text-ink-secondary" />
-        <h2 className="flex flex-1 items-center gap-2 text-[14px] font-medium text-ink">
+        <h2 className="flex flex-1 items-center gap-2 text-[16px] font-semibold tracking-tight text-ink">
           Inbox
           {total > 0 && <span className="rounded-full bg-white/[0.08] px-1.5 text-[11px] font-medium leading-[18px] tabular-nums text-ink-secondary">{total}</span>}
         </h2>
@@ -45,10 +46,10 @@ export function InboxPanel({ sheet }: { sheet: boolean }) {
 
       <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-4">
         {empty && (
-          <div className="flex animate-rise-in flex-col items-center px-6 py-8 text-center">
-            <Inbox size={20} className="text-ink-tertiary" />
-            <p className="mt-2 text-[13.5px] font-medium text-ink">Nothing for you yet.</p>
-            <p className="mt-1 text-[12px] leading-5 text-ink-secondary">When an agent needs your OK, has a question, hears back from a teammate or finishes something, it shows up here. So do agents people share with you.</p>
+          <div className="panel-feature mx-2 mt-4 flex animate-rise-in flex-col items-center rounded-2xl bg-card px-5 py-10 text-center ring-1 ring-white/[0.07]">
+            <span className="panel-icon"><CheckCircle2 size={20} /></span>
+            <p className="mt-2 text-[13.5px] font-medium text-ink">You're all caught up</p>
+            <p className="mt-1 text-[12px] leading-5 text-ink-secondary">Approvals, questions, completed work and team invitations will appear here.</p>
           </div>
         )}
 

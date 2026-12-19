@@ -1,3 +1,4 @@
+import { Cpu as CpuIcon } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import {
   ArrowLeft,
@@ -55,13 +56,14 @@ export function ProvidersWindow({ onClose }: { onClose: () => void }) {
   return (
     <Sheet
       title="AI providers"
+      icon={CpuIcon}
       subtitle="Sign in with your ChatGPT plan, or connect Claude or any other provider with your own API key. Every agent can then use its models."
       onClose={onClose}
       width="max-w-[980px]"
     >
       <div className="flex min-h-[520px] flex-col md:flex-row">
         {/* rail */}
-        <nav className="flex shrink-0 flex-col border-b border-white/[0.06] p-2 md:w-[250px] md:border-b-0 md:border-r">
+        <nav className="flex shrink-0 flex-col bg-rail border-b border-white/[0.06] p-2 md:w-[250px] md:border-b-0 md:border-r">
           <p className="px-2.5 pb-1.5 pt-1 text-[10.5px] font-semibold uppercase tracking-[0.12em] text-ink-tertiary">Connected</p>
           <div className="flex gap-1 overflow-x-auto md:flex-col md:overflow-visible">
             {connections.length === 0 && (
@@ -73,9 +75,9 @@ export function ProvidersWindow({ onClose }: { onClose: () => void }) {
                 type="button"
                 onClick={() => setView({ kind: "detail", id: c.id })}
                 aria-pressed={selectedId === c.id}
-                style={{ animationDelay: `${i * 30}ms` }}
+                style={{ animationDelay: `${Math.min(i, 6) * 40}ms` }}
                 className={`flex shrink-0 animate-rise-in items-center gap-2.5 rounded-[10px] px-2.5 py-2 text-left transition ${
-                  selectedId === c.id ? "bg-white/[0.08]" : "hover:bg-white/[0.045]"
+                  selectedId === c.id ? "bg-accent/10 ring-1 ring-inset ring-accent/20" : "hover:bg-white/[0.045]"
                 }`}
               >
                 <span className="grid size-8 place-items-center rounded-[9px] bg-white/[0.05]">
@@ -166,8 +168,8 @@ function Catalog({ credits, onPick }: { credits: boolean; onPick: (preset: Provi
   return (
     <div className="p-4">
       {!query && (
-        <div className="mb-5 rounded-[14px] bg-white/[0.025] p-3.5 ring-1 ring-white/[0.06]">
-          <p className="text-[13px] font-medium text-ink">Not sure? Start here</p>
+        <div className="panel-feature mb-5 rounded-[14px] bg-card p-3.5 ring-1 ring-white/[0.06]">
+          <p className="text-[13px] font-medium text-ink">Recommended providers</p>
           <p className="mt-0.5 text-[11.5px] text-ink-tertiary">Any of these works with every agent. You can add another later.</p>
           <div className="mt-3 grid gap-2 sm:grid-cols-3">
             {START_HERE.map((pick) => {
@@ -203,7 +205,7 @@ function Catalog({ credits, onPick }: { credits: boolean; onPick: (preset: Provi
             key={preset.kind}
             type="button"
             onClick={() => onPick(preset)}
-            style={{ animationDelay: `${i * 25}ms` }}
+            style={{ animationDelay: `${Math.min(i, 6) * 40}ms` }}
             className="lift group flex animate-tile-in items-start gap-3 rounded-[12px] bg-card p-3 text-left ring-1 ring-white/[0.05] hover:bg-raised hover:ring-white/[0.1]"
           >
             <span className="grid size-9 shrink-0 place-items-center rounded-[10px] bg-white/[0.05] text-[17px] font-semibold" style={{ color: preset.color }}>

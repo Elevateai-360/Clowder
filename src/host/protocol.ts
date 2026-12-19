@@ -100,7 +100,7 @@ export const ACP_PRESETS: Record<string, { name: string; command: string; note: 
 export interface RunRequest {
   /** the request id: retrying it returns the same run, never a second one */
   runId: string;
-  /** came from a "Hey Chief" request: always-confirm actions always ask. "chief" = the voice thread
+  /** came from a "Hey Chief" request: paying and deleting always ask, and in Strict sending and the rest too. "chief" = the voice thread
    *  itself (full access unless set); "teammate" = a thread it asked (keeps its own level). */
   voice?: "chief" | "teammate";
   /** voice runs: the fast model that judges unclear steps, and the user's spoken request (src/lib/riskJudge.ts) */
@@ -196,7 +196,7 @@ export function accessDecision(level: ThreadAccess | undefined, key: string): "a
 }
 
 /**
- * The access decision for a "Hey Chief" run. An always-confirm action asks whatever the level allows;
+ * The access decision for a "Hey Chief" run. An action Relaxed / Strict asks about asks whatever the level allows;
  * "No access" still denies. The Chief's own voice thread has full access when it has no level (an
  * access card can't be answered by voice); a teammate the Chief asked keeps its level, and with none
  * gets its usual access card ("ask-thread").

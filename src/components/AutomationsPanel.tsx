@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { externalSignature, parseExternalWatch } from "../lib/externalEvents";
 import { useExternalStatus } from "../state/externalEvents";
-import { AlertTriangle, ArrowLeft, ArrowUpRight, CalendarDays, List, Loader2, Play, Plus, Timer, Zap } from "lucide-react";
+import { AlertTriangle, ArrowLeft, ArrowUpRight, CalendarDays, List, Loader2, Play, Plus, Search, Timer, Zap } from "lucide-react";
 import { dateInput, formatAgo, formatWhen, joinDateTime, parseAutomation } from "../lib/schedule";
 import { describeTrigger, isScheduled, isTaskStatus, nextAutomationRun } from "../lib/taskTriggers";
 import { closeSheet, runRoutine, selectThread, syncKeepAwake, toast } from "../state/actions";
@@ -39,17 +39,20 @@ export function AutomationsPanel() {
   const setPrefs = (patch: Partial<typeof prefs>) => setState((s) => ({ prefs: { ...s.prefs, ...patch } }));
   const canKeepAwake = !!window.desktop?.power;
 
+  const [query, setQuery] = useState("");
+  const matching = automations.filter((a) =>
+    [a.name, a.prompt, describeTrigger(a)].join(" ").toLowerCase().includes(query.trim().toLowerCase()));
   const limited = automations.filter((a) => a.lastOutcome?.limited);
   const providers = [...new Set(limited.map((a) => a.lastOutcome!.limited!))];
 
   return (
-    <main className="flex min-w-0 flex-1 animate-fade-in flex-col bg-canvas">
+    <main className="workspace-page flex min-w-0 flex-1 flex-col bg-canvas">
       <header className="flex shrink-0 items-center gap-2 px-4 pb-3 pt-4 sm:px-6">
         <button type="button" aria-label="Back to chat" onClick={closeSheet} className="grid size-8 place-items-center rounded-[9px] text-ink-secondary transition hover:bg-white/[0.08] hover:text-ink">
           <ArrowLeft size={16} />
         </button>
-        <h1 className="min-w-0 flex-1 truncate text-[17px] font-semibold tracking-[-0.01em] text-ink">Automations</h1>
-        <div className="inline-flex rounded-[10px] bg-white/[0.05] p-0.5" role="group" aria-label="View">
+        <h1 className="min-w-0 flex-1 truncate text-[21px] font-semibold tracking-[-0.035em] text-ink">Automations</h1>
+        <div className="view-control inline-flex rounded-[11px] bg-card p-1 ring-1 ring-white/[0.07]" role="group" aria-label="View">
           {(
             [
               ["list", <List key="l" size={13} />, "List"],
@@ -59,6 +62,7 @@ export function AutomationsPanel() {
             <button
               key={id}
               type="button"
+              aria-label={label}
               aria-pressed={view === id}
               onClick={() => setPrefs({ automationView: id })}
               className={`flex h-7 items-center gap-1.5 rounded-[8px] px-2.5 text-[12.5px] transition ${view === id ? "bg-white/[0.12] text-ink" : "text-ink-secondary hover:text-ink"}`}
@@ -94,13 +98,23 @@ export function AutomationsPanel() {
         {view === "calendar" ? (
           <AutomationCalendar onOpen={setEditor} />
         ) : (
-          <div className="mx-auto min-h-0 w-full max-w-[760px] flex-1 space-y-2 overflow-y-auto">
+          <div className="mx-auto min-h-0 w-full max-w-[840px] flex-1 space-y-3 overflow-y-auto p-1">
             <p className="px-1 pb-1 text-[12px] leading-5 text-ink-tertiary">
               Automations run while Clowder is open. Scheduled runs catch up within 12 hours; task triggers respond to new status changes while the app is open.
               {window.desktop?.device ? " To run them while this computer is off, set up a cloud desktop in Settings → Devices." : ""}
             </p>
             {automations.length === 0 && <Empty onNew={() => setEditor({})} />}
-            {automations.map((a, i) => (
+            {automations.length > 0 && (
+              <div className="flex flex-wrap items-center justify-between gap-3 py-1">
+                <p className="text-[13px] font-medium tabular-nums">{automations.filter((a) => a.enabled).length} active <span className="text-ink-tertiary">&middot; {automations.length} total</span></p>
+                <label className="flex h-9 items-center gap-2 rounded-xl bg-field px-3 text-ink-secondary ring-1 ring-line focus-within:ring-accent">
+                  <Search size={14} />
+                  <input type="search" aria-label="Search automations" placeholder="Search automations" className="min-w-0 text-[13px] text-ink outline-none" value={query} onChange={(e) => setQuery(e.target.value)} />
+                </label>
+              </div>
+            )}
+            {automations.length > 0 && !matching.length && <p role="status" className="py-6 text-center text-sm text-ink-secondary">No matching automations</p>}
+            {matching.map((a, i) => (
               <Row key={a.id} automation={a} index={i} onEdit={() => setEditor({ draft: a, existing: true })} />
             ))}
 
@@ -166,7 +180,7 @@ function Row({ automation: a, index, onEdit }: { automation: Automation; index: 
   return (
     <div
       className="group flex animate-rise-in items-center gap-3 rounded-[14px] bg-card px-4 py-3.5 ring-1 ring-white/[0.05] transition hover:ring-white/[0.1]"
-      style={{ animationDelay: `${index * 35}ms` }}
+      style={{ animationDelay: `${Math.min(index, 6) * 40}ms` }}
     >
       <span className={`size-2 shrink-0 rounded-full ${dot}`} aria-hidden />
       <button type="button" onClick={onEdit} className="flex min-w-0 flex-1 items-center gap-3 text-left">
@@ -247,13 +261,13 @@ function Row({ automation: a, index, onEdit }: { automation: Automation; index: 
 
 function Empty({ onNew }: { onNew: () => void }) {
   return (
-    <div className="flex animate-rise-in flex-col items-center rounded-[16px] px-6 py-14 text-center ring-1 ring-white/[0.06]">
-      <span className="grid size-11 place-items-center rounded-[13px] bg-accent/15 text-accent">
+    <div className="flex panel-feature animate-rise-in flex-col items-center rounded-[20px] bg-card px-4 py-14 text-center ring-1 ring-inset ring-white/[0.08]">
+      <span className="panel-icon">
         <Zap size={20} />
       </span>
-      <p className="mt-3 text-[15px] font-medium text-ink">No automations yet</p>
+      <p className="mt-3 text-[20px] font-semibold tracking-tight text-ink">No automations yet</p>
       <p className="mt-1 max-w-[360px] text-[12.5px] leading-5 text-ink-secondary">
-        Tell a bot what to do and when — a morning brief, a check every 15 minutes, a weekly recap.
+        Schedule a morning briefing, a regular check or a weekly recap with an agent.
       </p>
       <button type="button" onClick={onNew} className="mt-4 flex h-9 items-center gap-1.5 rounded-[10px] bg-accent px-4 text-[13px] font-medium text-accent-ink transition hover:brightness-110">
         <Plus size={14} /> New automation

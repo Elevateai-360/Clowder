@@ -1,73 +1,68 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" width="512" height="512" role="img" aria-label="Dark cat icon, complete state" style="display:block;overflow:visible">
-<title>Complete — animated dark cat icon</title>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" width="512" height="512" role="img" aria-label="Cat, Complete" style="display:block">
+<title>Complete</title>
 <style>
-.ci-complete-aura{transform-origin:64px 65px}
-.ci-complete-head{transform-origin:64px 65px}
-.ci-complete-eyes{transform-origin:64px 65px}
+.ci-complete-head{transform-origin:60px 82px;animation:ci-complete-settle 500ms cubic-bezier(.22,1,.36,1)}
+.ci-complete-eyes{transform-origin:60px 66px;}
+.ci-complete-ring{transform-origin:60px 60px;animation:ci-complete-turn 2s linear infinite}
+.ci-complete-meter rect{animation:ci-complete-pulse 1.2s ease-in-out infinite}
+.ci-complete-badge{animation:ci-complete-settle 500ms cubic-bezier(.22,1,.36,1)}
+@keyframes ci-complete-blink{0%,94%,98%,100%{transform:scaleY(1)}96%{transform:scaleY(.1)}}
+@keyframes ci-complete-turn{to{transform:rotate(360deg)}}
+@keyframes ci-complete-pulse{50%{transform:translateY(-2px);opacity:.4}}
+@keyframes ci-complete-rest{50%{transform:translateY(2px) scale(.98)}}
+@keyframes ci-complete-settle{from{transform:scale(.84)}65%{transform:scale(1.035)}}
 
-.ci-complete-aura{animation:ci-complete-aura 3s ease-in-out infinite}
-@keyframes ci-complete-aura{0%,100%{opacity:.46;transform:scale(1)}50%{opacity:.8;transform:scale(1.08)}}
-.ci-complete-head{animation:ci-complete-hop 2.4s cubic-bezier(.3,.7,.3,1) infinite}
-@keyframes ci-complete-hop{0%,62%,100%{transform:translateY(0) scale(1)}70%{transform:translateY(-7px) scale(1.03,.97)}78%{transform:translateY(-3px) scale(1)}84%{transform:translateY(0) scale(.98,1.02)}88%{transform:translateY(0) scale(1)}}
-.ci-complete-spark{animation:ci-complete-twinkle 1.8s ease-in-out infinite}
-@keyframes ci-complete-twinkle{0%,100%{opacity:.15;transform:scale(.55) rotate(0deg)}45%{opacity:1;transform:scale(1.05) rotate(28deg)}}
-@media (prefers-reduced-motion: reduce){
-  .ci-complete-aura,.ci-complete-head,.ci-complete-eyes,.ci-complete-ring,.ci-complete-ping,.ci-complete-badge,.ci-complete-spark,
-  .ci-complete-orb,.ci-complete-eq rect,.ci-complete-zz,.ci-complete-arc1,.ci-complete-arc2,.ci-complete-dash,.ci-complete-rim,.ci-complete-hue{
-    animation:none !important}
-}</style>
+@media(prefers-reduced-motion:reduce){.ci-complete-head *,.ci-complete-head,.ci-complete-eyes,.ci-complete-ring,.ci-complete-meter rect,.ci-complete-badge{animation:none}}
+</style>
 <defs>
-  <radialGradient id="ci-complete-body" cx="34%" cy="26%" r="82%">
-    <stop offset="0" stop-color="#222530"/><stop offset=".52" stop-color="#0d0e14"/><stop offset="1" stop-color="#050508"/>
+  <radialGradient id="ci-complete-shell" cx=".34" cy=".14" r=".94">
+    <stop stop-color="#ffddaa"/><stop offset=".56" stop-color="#ffc46b"/><stop offset="1" stop-color="#ee8420"/>
   </radialGradient>
-  <linearGradient id="ci-complete-glow" x1="0" y1="0" x2="1" y2="1">
-    <stop offset="0" stop-color="#6ee7b7"/><stop offset=".5" stop-color="#10b981"/><stop offset="1" stop-color="#06b6d4"/>
+  <linearGradient id="ci-complete-edge" x2=".1" y2="1">
+    <stop stop-color="white" stop-opacity=".9"/><stop offset=".22" stop-color="white" stop-opacity=".1"/>
+    <stop offset=".75" stop-color="#141229" stop-opacity=".04"/><stop offset="1" stop-color="#1b1325" stop-opacity=".45"/>
   </linearGradient>
-  <linearGradient id="ci-complete-sheen" x1=".18" y1="0" x2=".62" y2="1">
-    <stop offset="0" stop-color="#ffffff" stop-opacity=".13"/>
-    <stop offset=".42" stop-color="#ffffff" stop-opacity=".03"/>
-    <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+  <linearGradient id="ci-complete-glass" x2=".36" y2="1">
+    <stop stop-color="#525162"/><stop offset=".3" stop-color="#25232c"/><stop offset=".84" stop-color="#14141d"/><stop offset="1" stop-color="#262334"/>
   </linearGradient>
-  <filter id="ci-complete-auraBlur" x="-60%" y="-60%" width="220%" height="220%">
-    <feGaussianBlur stdDeviation="6.5"/>
-  </filter>
-  <filter id="ci-complete-neon" x="-70%" y="-70%" width="240%" height="240%">
-    <feGaussianBlur stdDeviation="2" result="b"/>
-    <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
-  </filter>
-  <filter id="ci-complete-shadow" x="-40%" y="-40%" width="180%" height="190%">
-    <feDropShadow dx="0" dy="3.6" stdDeviation="3.2" flood-color="#000000" flood-opacity=".62"/>
-  </filter>
+  <linearGradient id="ci-complete-gold" x2="1" y2=".12">
+    <stop stop-color="#a3541c"/><stop offset=".24" stop-color="#fff4a3"/><stop offset=".56" stop-color="#f3a12b"/><stop offset=".8" stop-color="#ffe784"/><stop offset="1" stop-color="#ae641b"/>
+  </linearGradient>
+  <linearGradient id="ci-complete-steel" x2="1" y2="0">
+    <stop stop-color="#797987"/><stop offset=".32" stop-color="#fffdf6"/><stop offset=".6" stop-color="#dddce3"/><stop offset="1" stop-color="#787786"/>
+  </linearGradient>
+  <radialGradient id="ci-complete-blush" cx=".35" cy=".25" r=".8">
+    <stop stop-color="#ffd0b3"/><stop offset="1" stop-color="#f27b79"/>
+  </radialGradient>
 </defs>
+<g transform="translate(0 0)">
+  <g class="ci-complete-head" opacity="1">
+    <g transform="rotate(-5 60 68)"><g class="ci-complete-pose">
 
-<g class="ci-complete-aura" filter="url(#ci-complete-auraBlur)" opacity=".46">
-  <path d="M54 46 C62 40,69 30,74 27 C77 25,80 27,81 31 C84 40,92 45,94 52 C96 63,81 84,69 90 C59 95,45 83,38 73 C31 63,25 57,24 53 C23 49,26 47,32 47 C40 47,48 48,54 46 Z" fill="url(#ci-complete-glow)" transform="translate(64 65) scale(1.13) translate(-64 -65)"/>
+    <path d="M14 39Q11 37 16 29L29 10Q34 4 38 13L47 34Z" fill="url(#ci-complete-shell)" stroke="url(#ci-complete-edge)" stroke-width="2"/>
+      <path d="M21 35L32 16Q34 13 35 18L39 32Z" fill="url(#ci-complete-blush)"/><g transform="translate(120 0) scale(-1 1)"><path d="M14 39Q11 37 16 29L29 10Q34 4 38 13L47 34Z" fill="url(#ci-complete-shell)" stroke="url(#ci-complete-edge)" stroke-width="2"/>
+      <path d="M21 35L32 16Q34 13 35 18L39 32Z" fill="url(#ci-complete-blush)"/></g>
+    <path d="M11 57 Q12 31 35 30 Q60 28 85 30 Q108 31 109 57 L109 80 Q108 103 87 104 Q60 106 33 104 Q12 103 11 80Z" fill="url(#ci-complete-shell)" stroke="url(#ci-complete-edge)" stroke-width="2"/>
+    <path d="M11 57 Q12 31 35 30 Q60 28 85 30 Q108 31 109 57 L109 80 Q108 103 87 104 Q60 106 33 104 Q12 103 11 80Z" fill="url(#ci-complete-edge)" opacity=".55"/>
+    <path d="M21 45Q28 31 55 34" stroke="white" opacity=".42" stroke-width="2" stroke-linecap="round" fill="none"/>
+
+    <rect x="18" y="43" width="84" height="49" rx="12" fill="url(#ci-complete-glass)" stroke="#191724" stroke-opacity=".6" stroke-width="3"/>
+    <rect x="18" y="43" width="84" height="49" rx="12" fill="none" stroke="url(#ci-complete-edge)" stroke-width="2"/>
+    <path d="M21 63V55Q21 46 31 46H87Q46 49 21 63" fill="white" opacity=".11"/>
+    <g class="ci-complete-eyes"><g transform="translate(40 66)"><path d="M-9 2Q0 -11 9 2" stroke="#fff0a6" stroke-width="4.8" stroke-linejoin="round" stroke-linecap="round" fill="none"/></g><g transform="translate(80 66)"><path d="M-9 2Q0 -11 9 2" stroke="#fff0a6" stroke-width="4.8" stroke-linejoin="round" stroke-linecap="round" fill="none"/></g></g>
+    <g stroke="#fff0a6" fill="#fff0a6" stroke-linecap="round"><path d="M52 76q4 6 8 0q4 6 8 0" fill="none" stroke-width="2.7"/></g>
+    <circle cx="20" cy="84" r="6.3" fill="url(#ci-complete-blush)"/><g transform="translate(120 0) scale(-1 1)"><circle cx="20" cy="84" r="6.3" fill="url(#ci-complete-blush)"/></g>
+    <g transform="rotate(-9 57 25)">
+        <path d="M55 18q-4 -9 5 -11" stroke="#793826" stroke-width="5" fill="none" stroke-linecap="round"/>
+        <path d="M31 32Q18 21 46 15Q74 9 86 26Q90 35 31 32" fill="url(#ci-complete-shell)" stroke="#b76927" stroke-width="2"/>
+        <rect x="33" y="28" width="49" height="6" rx="3" fill="#854422"/>
+        <path d="M38 23Q49 16 63 18" stroke="#fff0ae" stroke-width="3" fill="none" stroke-linecap="round"/>
+      </g><circle cx="91" cy="85" r="4" fill="#60d9ba"/>
+      </g></g>
+  </g>
 </g>
-
-
-<g class="ci-complete-head">
-  <g filter="url(#ci-complete-shadow)"><path d="M54 46 C62 40,69 30,74 27 C77 25,80 27,81 31 C84 40,92 45,94 52 C96 63,81 84,69 90 C59 95,45 83,38 73 C31 63,25 57,24 53 C23 49,26 47,32 47 C40 47,48 48,54 46 Z" fill="url(#ci-complete-body)"/></g>
-  <path d="M54 46 C62 40,69 30,74 27 C77 25,80 27,81 31 C84 40,92 45,94 52 C96 63,81 84,69 90 C59 95,45 83,38 73 C31 63,25 57,24 53 C23 49,26 47,32 47 C40 47,48 48,54 46 Z" fill="url(#ci-complete-sheen)"/>
-  <path d="M54 46 C62 40,69 30,74 27 C77 25,80 27,81 31 C84 40,92 45,94 52 C96 63,81 84,69 90 C59 95,45 83,38 73 C31 63,25 57,24 53 C23 49,26 47,32 47 C40 47,48 48,54 46 Z" fill="none" stroke="url(#ci-complete-glow)" stroke-width="3.4" stroke-linejoin="round" opacity=".3" filter="url(#ci-complete-neon)"/>
-  <path d="M54 46 C62 40,69 30,74 27 C77 25,80 27,81 31 C84 40,92 45,94 52 C96 63,81 84,69 90 C59 95,45 83,38 73 C31 63,25 57,24 53 C23 49,26 47,32 47 C40 47,48 48,54 46 Z" fill="none" stroke="url(#ci-complete-glow)" stroke-width="1.7" stroke-linejoin="round" opacity=".95" filter="url(#ci-complete-neon)"/>
-  <g transform="rotate(-20 64 65)"><g class="ci-complete-eyes">
-        <path d="M48.4 66.6 q4.6 -4.8 9.2 0" fill="none" stroke="#eafff6" stroke-width="2.7" stroke-linecap="round" filter="url(#ci-complete-neon)"/>
-        <path d="M70.4 66.6 q4.6 -4.8 9.2 0" fill="none" stroke="#eafff6" stroke-width="2.7" stroke-linecap="round" filter="url(#ci-complete-neon)"/></g></g>
-</g>
-
-      <g class="ci-complete-spark" style="animation-delay:0s">
-        <g transform="translate(23 31) scale(1.2)">
-          <path d="M0 -6 L1.35 -1.35 L6 0 L1.35 1.35 L0 6 L-1.35 1.35 L-6 0 L-1.35 -1.35 Z" fill="#ccfff1" filter="url(#ci-complete-neon)"/>
-        </g>
-      </g>
-      <g class="ci-complete-spark" style="animation-delay:0.45s">
-        <g transform="translate(100 41) scale(0.92)">
-          <path d="M0 -6 L1.35 -1.35 L6 0 L1.35 1.35 L0 6 L-1.35 1.35 L-6 0 L-1.35 -1.35 Z" fill="#ccfff1" filter="url(#ci-complete-neon)"/>
-        </g>
-      </g>
-      <g class="ci-complete-spark" style="animation-delay:0.9s">
-        <g transform="translate(93 88) scale(0.74)">
-          <path d="M0 -6 L1.35 -1.35 L6 0 L1.35 1.35 L0 6 L-1.35 1.35 L-6 0 L-1.35 -1.35 Z" fill="#ccfff1" filter="url(#ci-complete-neon)"/>
-        </g>
-      </g>
+<g transform="translate(96 88)"><g class="ci-complete-badge">
+    <circle r="16" fill="#71e4be" stroke="#111621" stroke-width="4"/>
+    <path d="M-7 0l5 5 9-10" fill="none" stroke="#111621" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+  </g></g>
 </svg>

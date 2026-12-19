@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState } from "react";
 import { PinnedSidebar } from "./PinnedPages";
-import { ChevronDown, Crown, Hamburger, Inbox, Library, ListChecks, Network, Plus, Rocket, Search, Sparkles, SquarePen, Video, X, Zap } from "lucide-react";
+import { ChevronDown, Crown, Layers3, Inbox, Library, ListChecks, Network, Plus, Rocket, Search, Sparkles, SquarePen, Video, X, Zap } from "lucide-react";
 import { useAnnouncementsUnread } from "../lib/announcements";
 import { useCrewPlan } from "../state/crew";
 import { updatesAvailable } from "../lib/library";
@@ -29,6 +29,7 @@ export function Sidebar({ onContextMenu, showTrafficLights = true, macInset = fa
   const onCrew = crew?.plan === "crew";
   const apps = useApp((s) => s.apps);
   const right = useApp((s) => s.ui.right);
+  const profileOpen = useApp((s) => s.ui.profileOpen);
   const query = useApp((s) => s.ui.query);
   const activeThread = useActiveThread();
   const inbox = useInbox();
@@ -49,7 +50,7 @@ export function Sidebar({ onContextMenu, showTrafficLights = true, macInset = fa
   const tint = prefs.sidebarColor;
 
   return (
-    <aside className={`relative flex h-full w-[300px] shrink-0 flex-col overflow-hidden bg-rail ${className}`} aria-label="Agents">
+    <aside className={`relative flex h-full w-[300px] border-r border-white/[0.055] shrink-0 flex-col overflow-hidden bg-rail ${className}`} aria-label="Agents">
       {(tint || prefs.sidebarImage) && (
         <div className="pointer-events-none absolute inset-x-0 top-0 h-[220px]" aria-hidden>
           {prefs.sidebarImage && (
@@ -143,7 +144,7 @@ export function Sidebar({ onContextMenu, showTrafficLights = true, macInset = fa
               const state = avatar[bot.id] ?? "idle";
               const busy = state === "working" || state === "thinking";
               return (
-                <li key={bot.id} className="animate-tile-in" style={{ animationDelay: `${i * 28}ms` }}>
+                <li key={bot.id} className="animate-tile-in" style={{ animationDelay: `${Math.min(i, 6) * 40}ms` }}>
                   <button
                     type="button"
                     onClick={() => selectBot(bot.id)}
@@ -151,17 +152,17 @@ export function Sidebar({ onContextMenu, showTrafficLights = true, macInset = fa
                     aria-current={active ? "true" : undefined}
                     title={`${bot.name} — ${bot.role}`}
                     className={`lift group relative flex w-full flex-col items-center gap-1.5 rounded-[13px] px-1 pb-2 pt-2.5 ${
-                      active ? "bg-raised shadow-[inset_0_0_0_1px_rgba(255,255,255,0.06)]" : "hover:bg-white/[0.045]"
+                      active ? "bg-accent/10 ring-1 ring-inset ring-accent/30" : "hover:bg-white/[0.045]"
                     }`}
                   >
                     <span
                       className={`relative rounded-[14px] ${busy ? "animate-halo" : ""}`}
                       style={{ ["--halo" as string]: bot.from }}
                     >
-                      <CatAvatar bot={bot} state={state} size={44} />
-                      {bot.chief && (
-                        <span className="absolute -bottom-0.5 -right-0.5 grid size-[17px] place-items-center rounded-full bg-[#f5a524] text-[#2a1a00] ring-2 ring-rail" title="Chief of Staff">
-                          <Crown size={9.5} strokeWidth={2.6} />
+                      <CatAvatar bot={bot} state={state} size={48} />
+                      {bot.chief && bot.id !== "tombot" && (
+                        <span className="absolute bottom-0 right-0 grid size-4 place-items-center rounded-full bg-[#f5a524] text-[#2a1a00] ring-2 ring-rail" title="Chief of Staff">
+                          <Crown size={10} />
                         </span>
                       )}
                       {bot.unread && !active && (
@@ -230,7 +231,10 @@ export function Sidebar({ onContextMenu, showTrafficLights = true, macInset = fa
       <div className="relative flex shrink-0 items-center gap-1.5 px-2.5 pb-3 pt-1.5">
         <button
           type="button"
-          onClick={() => setUi({ profileOpen: true, navOpen: false })}
+          aria-expanded={profileOpen}
+          aria-haspopup="menu"
+          aria-controls={profileOpen ? "profile-menu" : undefined}
+          onClick={() => setUi({ profileOpen: !profileOpen, navOpen: false })}
           aria-label="Your profile and menu"
           className="relative grid size-9 shrink-0 place-items-center rounded-full bg-white/[0.06] text-[11px] font-semibold text-ink-secondary transition hover:bg-white/[0.1] hover:text-ink"
         >
@@ -243,7 +247,7 @@ export function Sidebar({ onContextMenu, showTrafficLights = true, macInset = fa
           className="lift flex h-9 min-w-0 flex-1 items-center gap-2 rounded-full bg-white/[0.06] px-3.5 text-[13px] font-medium text-ink hover:bg-white/[0.1]"
         >
           <span className="truncate">{userApps.length ? `${userApps.length} app${userApps.length === 1 ? "" : "s"} connected` : "Connect apps"}</span>
-          <span className="ml-auto flex -space-x-1">
+          <span aria-hidden="true" className="ml-auto flex -space-x-1">
             {(connectedApps.length ? connectedApps : apps.slice(0, 3)).map((a) => (
               <span
                 key={a.id}
@@ -307,7 +311,7 @@ function Tools() {
     { id: "meetings", label: "Meetings", icon: Video, count: 0 },
     { id: "team", label: "Team map", icon: Network, count: 0 },
     { id: "published", label: "Published apps", icon: Rocket, count: 0 },
-    { id: "skills", label: "Skill Burgers", icon: Hamburger, count: 0 },
+    { id: "skills", label: "Skills", icon: Layers3, count: 0 },
     // paid crews only; the count is copies with a newer version on the shelf
     ...(paid ? [{ id: "library", label: "Crew library", icon: Library, count: updates } as const] : []),
   ] as const;

@@ -26,7 +26,7 @@ import type { ToolActivity } from "../types";
 import { runAcp } from "./acp";
 import { record } from "./audit";
 import { check, setThreadAccess, threadAccess } from "./permissions";
-import { alwaysConfirm, type ConfirmCategory } from "../lib/voiceRisk";
+import { alwaysConfirm, asksInMode, type ConfirmCategory } from "../lib/voiceRisk";
 import {
   accessDecision,
   THREAD_ACCESS,
@@ -306,8 +306,10 @@ async function permit(run: LiveRun, key: string, what: string, preview?: string,
   const verdict = check(run.snap.botId, key);
   // a "deny" in Permissions always wins, whatever the thread allows
   if (verdict.decision === "deny") return { ok: false, decidedBy: verdict.source };
-  // "Hey Chief": sending, deleting, paying, posting, sharing and settings always ask (spec §6)
-  const forced = run.voice ? alwaysConfirm(key, what, preview) : null;
+  // "Hey Chief": paying and deleting always ask; Strict also asks before sending, posting, sharing, settings
+  // and buttons that commit (spec 2026-12-19-voice-approval-modes)
+  const category = run.voice ? alwaysConfirm(key, what, preview) : null;
+  const forced = asksInMode(category, voiceListenSettings().repeatBack) ? category : null;
   if (verdict.decision === "allow" && !forced) return { ok: true, decidedBy: verdict.source };
   if (run.voice) {
     const level = threadAccess(run.snap.threadId);

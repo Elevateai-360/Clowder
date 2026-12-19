@@ -29,6 +29,7 @@ export function ThreadAccessButton({ threadId }: { threadId: string }) {
       <button
         type="button"
         aria-label={label}
+        aria-expanded={open}
         title={label}
         onClick={() => setOpen((v) => !v)}
         className={`mb-0.5 grid size-9 shrink-0 place-items-center rounded-full transition ${
@@ -38,7 +39,7 @@ export function ThreadAccessButton({ threadId }: { threadId: string }) {
         <Icon size={17} strokeWidth={1.9} />
       </button>
       {open && (
-        <div className="absolute bottom-[calc(100%+10px)] right-0 z-30 w-[280px] animate-pop-in rounded-[12px] border border-white/[0.08] bg-surface p-1 shadow-[0_18px_50px_-12px_rgba(0,0,0,0.9)]">
+        <div className="absolute menu-up bottom-[calc(100%+10px)] right-0 z-30 w-[280px] animate-pop-in rounded-[12px] border border-white/[0.08] bg-surface p-1 shadow-[0_18px_50px_-12px_rgba(0,0,0,0.9)]">
           <p className="px-2.5 pb-1 pt-1.5 text-[10.5px] font-semibold uppercase tracking-[0.12em] text-ink-tertiary">Access in this thread</p>
           {ORDER.map((l) => {
             const I = ICON[l];

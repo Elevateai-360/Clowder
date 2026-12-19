@@ -292,6 +292,11 @@ declare global {
         bounds: (rect: { x: number; y: number; width: number; height: number } | null, key?: string) => void;
         onState: (fn: (state: AgentBrowserState) => void) => () => void;
       };
+      /** Mac: which permissions This PC has (needInput: whether Input Monitoring is needed at all) */
+      computerTrust?: {
+        get(): Promise<{ accessibility: boolean; inputMonitoring: boolean; needInput: boolean }>;
+        open(which: "accessibility" | "input"): Promise<void>;
+      };
       /**
        * This PC: seconds of stillness before a waiting agent carries on (0 = only on Resume), and the key watch
        * (keysAvailable is false when this PC couldn't set it up)
@@ -304,6 +309,8 @@ declare global {
       };
       /** "Hey Chief": always-listening voice on this computer */
       voiceListen?: {
+        action: (action: import("./lib/voiceControls").VoiceAction) => Promise<void>;
+        onOpenSettings: (cb: () => void) => () => void;
         get: () => Promise<{ settings: VoiceListenSettings; status: VoiceListenStatus }>;
         set: (patch: { enabled?: boolean; deviceId?: string; deviceLabel?: string; strictness?: VoiceListenSettings["strictness"]; repeatBack?: VoiceListenSettings["repeatBack"]; showPill?: boolean; sounds?: boolean; recognition?: VoiceListenSettings["recognition"]; wakeWord?: boolean; pushToTalk?: boolean; pushToTalkKeys?: string; sayProgress?: boolean }) => Promise<VoiceListenStatus>;
         mute: (v: number | "forever" | "unmute") => Promise<void>;

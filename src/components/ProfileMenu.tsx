@@ -3,7 +3,7 @@ import {
   Bell,
   ChevronRight,
   CreditCard,
-  Hamburger,
+  Layers3,
   HelpCircle,
   Library,
   LogOut,
@@ -79,6 +79,7 @@ export function ProfileMenu() {
   return (
     <div
       ref={ref}
+      id="profile-menu"
       role="menu"
       aria-label="Your menu"
       tabIndex={-1}
@@ -112,7 +113,7 @@ export function ProfileMenu() {
       {item(<Zap size={14} />, "Automations", () => openSheet("automations"))}
       {item(<Video size={14} />, "Meetings", () => openSheet("meetings"))}
       {item(<Network size={14} />, "Team map", () => openSheet("team"))}
-      {item(<Hamburger size={14} />, "Skill Burgers", () => openSheet("skills"))}
+      {item(<Layers3 size={14} />, "Skills", () => openSheet("skills"))}
       {item(<Rocket size={14} />, "Published apps", () => openSheet("published"))}
       {libraryOpen &&
         item(

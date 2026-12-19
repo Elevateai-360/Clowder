@@ -92,7 +92,7 @@ flowchart TB
 | `voice.ts` | Text-to-speech and dictation in the page |
 | `voiceListen.ts` | "Hey Chief" types shared by the host and the page (settings, status, heard requests) |
 | `voiceConversation.ts` | Pure "Hey Chief" conversation rules: repeat-back, yes/no answers, stop, follow-ups, spoken approvals, the voice prompt section |
-| `voiceRisk.ts` | "Hey Chief" always-confirm list: which actions (send, delete, pay, post, share, settings, commands) always ask in a voice request |
+| `voiceRisk.ts` | "Hey Chief" action sorting (send, delete, pay, post, share, settings, command, click) and which ask in Relaxed / Strict (`asksInMode`) |
 | `agentSnapshot.ts` | Builds a shareable agent; secret scrubbing |
 | `agentImport.ts` | Turns a received package into a new agent (untrusted input) |
 | `crew.ts` | Crew plan types, `FREE_SHARES`, prices (`crewPrice`), crew rules (`CrewRules`, `effectiveRules`, `can*` checks, `CREW_RULE_LABELS`), `CrewEvent` |

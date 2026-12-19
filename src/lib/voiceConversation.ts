@@ -93,9 +93,7 @@ export function spokenText(reply: string): string {
 export function voicePromptSection(stage: VoiceStage, busyWith: string[], mode: RepeatBack): string {
   const lines = [
     "## Voice conversation",
-    mode === "relaxed"
-      ? "The user is talking to you out loud and your replies are spoken aloud. Keep each reply to one or two sentences and never read out long lists unless asked. When the user asks for a list, put the most important items first: only the first three are read aloud."
-      : "The user is talking to you out loud and your replies are spoken aloud. Keep each reply to one or two sentences, never read out long lists unless asked, and always confirm before sending, deleting, paying, posting or sharing anything. When the user asks for a list, put the most important items first: only the first three are read aloud.",
+    "The user is talking to you out loud and your replies are spoken aloud. Keep each reply to one or two sentences and never read out long lists unless asked. When the user asks for a list, put the most important items first: only the first three are read aloud.",
   ];
   if (stage === "restate") {
     lines.push(
@@ -109,10 +107,12 @@ export function voicePromptSection(stage: VoiceStage, busyWith: string[], mode: 
     );
   } else if (mode === "relaxed") {
     lines.push(
-      "Start at once, then reply in one or two sentences. Don't ask permission in words: the app itself asks the user before anything is sent, deleted, paid for, posted or shared. Ask one short question only when something essential is missing, such as which Sam.",
+      "Start at once, then reply in one or two sentences. Don't ask permission in words: the app itself asks the user only before paying for or deleting anything; everything else, just do. Ask one short question only when you really can't tell what the user meant, such as which Sam.",
     );
   } else {
-    lines.push("The user said yes or asked a follow-up. Do it now, then reply in one or two sentences.");
+    lines.push(
+      "Start at once, then reply in one or two sentences. Don't ask permission in words: the app itself asks the user before paying, deleting, sending, posting, sharing or changing settings. Ask one short question first when anything important is unclear, such as who it goes to, which one, or how much; don't ask about small things.",
+    );
   }
   return lines.join("\n");
 }
@@ -179,13 +179,14 @@ export function opensFollowUp(messages: { id: string }[], queued: number, replyI
 
 type Step = { state: ConvState; actions: ConvAction[] };
 
-/** A request: Relaxed starts it, unless it may not have been meant for the Chief; Strict repeats it back. */
+/**
+ * A request starts at once in Relaxed and Strict alike (they differ in what asks first, spec
+ * 2026-12-19-voice-approval-modes). One that may not have been meant for the Chief is repeated back, and only a
+ * clear yes goes on.
+ */
 function begin(ev: Extract<ConvEvent, { kind: "heard" }>, wakeConfirmed: boolean): Step {
-  if (ev.mode === "relaxed" && wakeConfirmed) return { state: { awaiting: "none" }, actions: [{ kind: "send", text: ev.text, stage: "act", fresh: true }] };
-  return {
-    state: { awaiting: "confirm", ...(ev.mode === "relaxed" ? { doubt: true as const } : {}) },
-    actions: [{ kind: "send", text: ev.text, stage: "restate" }],
-  };
+  if (wakeConfirmed) return { state: { awaiting: "none" }, actions: [{ kind: "send", text: ev.text, stage: "act", fresh: true }] };
+  return { state: { awaiting: "confirm", doubt: true }, actions: [{ kind: "send", text: ev.text, stage: "restate" }] };
 }
 
 export function nextStep(state: ConvState, ev: ConvEvent): Step {

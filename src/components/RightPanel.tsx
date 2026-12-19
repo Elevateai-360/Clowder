@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useDismiss } from "../hooks";
 import { browserKeyFor } from "../lib/browserProfiles";
 import {
   ArrowLeft,
@@ -38,6 +39,7 @@ import type { AgentBrowserState, TakeoverSettings } from "../desktop";
 import { CloudComputerPicker, CloudScreen, useOrgo } from "./OrgoComputers";
 import { PrivateDesktopHint, PrivateScreen } from "./PrivateDesktop";
 import { RemoteComputerPicker, RemotePreview } from "./RemoteComputers";
+import { MacPermissionCard } from "./MacPermissionCard";
 import { Markdown } from "./Markdown";
 import { MermaidBlock } from "./Mermaid";
 import { isCanvasFile, openCanvas } from "../state/canvas";
@@ -55,26 +57,27 @@ export function RightPanel({ bot, sheet }: { bot: Bot; sheet: boolean }) {
   return (
     <aside
       aria-label="Computer"
+      data-drawer=""
       className={
         sheet
-          ? "fixed inset-0 z-40 flex animate-sheet-in flex-col bg-rail"
+          ? "absolute inset-y-0 right-0 z-40 flex w-full max-w-[460px] animate-panel-in flex-col border-l border-white/[0.08] bg-rail shadow-2xl"
           : `flex h-full shrink-0 animate-panel-in flex-col border-l border-white/[0.055] bg-rail transition-[width] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${wide ? "w-[640px]" : "w-[420px]"}`
       }
     >
-      <header className="flex h-[56px] shrink-0 items-center gap-2 px-3">
-        <div className="mx-auto flex items-center gap-0.5 rounded-full bg-white/[0.045] p-1 ring-1 ring-white/[0.05]">
+      <header className="flex min-h-[60px] shrink-0 items-center gap-2 border-b border-white/[0.07] px-3">
+        <div className="view-control flex min-w-0 flex-1 items-center gap-1 rounded-[11px] bg-card p-1 ring-1 ring-white/[0.07]">
           {TABS.map(({ id, label, icon: Icon }) => (
             <button
               key={id}
               type="button"
               onClick={() => setUi({ rightTab: id })}
-              aria-pressed={tab === id}
-              className={`flex h-7 items-center gap-1.5 rounded-full px-2.5 text-[12.5px] transition-colors ${
+              aria-label={label} title={label} aria-pressed={tab === id}
+              className={`flex h-8 flex-1 items-center justify-center gap-1 rounded-lg px-1 text-xs transition-colors ${
                 tab === id ? "bg-white/[0.1] text-ink" : "text-ink-tertiary hover:text-ink"
               }`}
             >
               <Icon size={13} strokeWidth={1.9} />
-              {label}
+              <span className="drawer-label">{label}</span>
             </button>
           ))}
         </div>
@@ -155,7 +158,7 @@ function ScreenTab({ bot }: { bot: Bot }) {
               <button
                 key={p.id}
                 type="button"
-                disabled={p.soon || ((p.id === "pc" || p.id === "private") && window.desktop?.platform !== "win32")}
+                disabled={p.soon || (p.id === "pc" ? !["win32", "darwin"].includes(window.desktop?.platform ?? "") : p.id === "private" && window.desktop?.platform !== "win32")}
                 onClick={() => updateBot(bot.id, { workplace: p.id })}
                 aria-pressed={active}
                 className={`lift flex items-center justify-center gap-1 rounded-[10px] px-1 py-2 text-center ring-1 transition ${p.id === "off" ? "col-span-3 min-h-[36px] flex-row gap-1.5" : "min-h-[62px] flex-col"} ${
@@ -186,6 +189,7 @@ function ScreenTab({ bot }: { bot: Bot }) {
           </div>
         )}
         {place.id === "pc" && !window.desktop?.browser && <p className="mt-1.5 text-[11.5px] text-ink-tertiary">Needs the Clowder desktop app on Windows.</p>}
+        {place.id === "pc" && window.desktop?.platform === "darwin" && <MacPermission />}
         {place.id === "pc" && window.desktop?.takeover && <TakeoverSetting />}
       </section>
 
@@ -204,6 +208,25 @@ function ScreenTab({ bot }: { bot: Bot }) {
       </section>
     </div>
   );
+}
+
+/** Mac: polls the permissions every 2 s while a card is showing; stops once granted or when the panel goes away. */
+function MacPermission() {
+  const [trust, setTrust] = useState<{ accessibility: boolean; inputMonitoring: boolean; needInput: boolean } | null>(null);
+  const missing = trust ? !trust.accessibility || (trust.needInput && !trust.inputMonitoring) : true;
+  useEffect(() => {
+    const api = window.desktop?.computerTrust;
+    if (!api || !missing) return;
+    let live = true;
+    const read = () => void api.get().then((t) => live && setTrust(t)).catch(() => undefined);
+    read();
+    const id = setInterval(read, 2000);
+    return () => {
+      live = false;
+      clearInterval(id);
+    };
+  }, [missing]);
+  return <MacPermissionCard trust={trust} needInput={trust?.needInput ?? false} onOpen={(w) => void window.desktop?.computerTrust?.open(w).catch(() => undefined)} />;
 }
 
 const RESUME_OPTIONS: { value: 0 | 3 | 5 | 10; label: string }[] = [
@@ -500,6 +523,8 @@ function DataTab() {
   const [result, setResult] = useState<Result | null>(null);
   const [history, setHistory] = useState<string[]>([]);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const historyPopup = useRef<HTMLDivElement>(null);
+  useDismiss(historyPopup, () => setHistoryOpen(false), historyOpen);
   const [extra, setExtra] = useState<Record<string, Row[]>>({});
   const [busy, setBusy] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -606,11 +631,11 @@ function DataTab() {
           <button type="button" onClick={() => fileRef.current?.click()} className="flex h-6 items-center gap-1 rounded-md px-2 text-[11px] text-ink-tertiary hover:bg-white/[0.06] hover:text-ink">
             <Upload size={11} /> Load CSV / JSON
           </button>
-          <button type="button" onClick={() => setHistoryOpen((v) => !v)} disabled={!history.length} className="flex h-6 items-center gap-1 rounded-md px-2 text-[11px] text-ink-tertiary hover:bg-white/[0.06] hover:text-ink disabled:opacity-40">
+          <button type="button" aria-controls={historyOpen ? "query-history" : undefined} aria-expanded={historyOpen} onClick={() => setHistoryOpen((v) => !v)} disabled={!history.length} className="flex h-6 items-center gap-1 rounded-md px-2 text-[11px] text-ink-tertiary hover:bg-white/[0.06] hover:text-ink disabled:opacity-40">
             <History size={11} /> History
           </button>
           {historyOpen && history.length > 0 && (
-            <div className="absolute bottom-7 right-0 z-20 w-[300px] animate-pop-in rounded-[10px] border border-white/[0.08] bg-surface p-1 shadow-xl">
+            <div id="query-history" ref={historyPopup} className="absolute menu-up bottom-7 right-0 z-20 max-h-[min(50vh,320px)] w-[300px] overflow-y-auto animate-pop-in rounded-[10px] border border-white/[0.08] bg-surface p-1 shadow-xl">
               {history.map((h) => (
                 <button key={h} type="button" onClick={() => { setSql(h); setHistoryOpen(false); }} className="block w-full truncate rounded-[6px] px-2 py-1.5 text-left font-mono text-[11px] text-ink-secondary hover:bg-white/[0.06] hover:text-ink">
                   {h}

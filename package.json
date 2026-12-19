@@ -2,7 +2,7 @@
   "name": "tombot",
   "productName": "Clowder",
   "private": true,
-  "version": "0.32.0",
+  "version": "0.33.0",
   "description": "Clowder — a desktop team of AI agents",
   "author": "Clowder",
   "license": "MIT",
@@ -21,6 +21,7 @@
     "release": "node scripts/release.mjs",
     "release:dry": "node scripts/release.mjs --dry",
     "typecheck": "tsc -p tsconfig.json --noEmit",
+    "mac-helper": "node scripts/mac-helper.mjs",
     "release:mac": "node scripts/release-mac.mjs",
     "release:linux": "node scripts/release-linux.mjs",
     "publish:public": "node scripts/publish-public.mjs"
@@ -116,6 +117,15 @@
       "category": "public.app-category.productivity",
       "icon": "build/icon.png",
       "hardenedRuntime": false,
+      "extraResources": [
+        {
+          "from": "build/mac-bin",
+          "to": "bin"
+        }
+      ],
+      "binaries": [
+        "Contents/Resources/bin/clowder-computer"
+      ],
       "gatekeeperAssess": false,
       "artifactName": "Clowder-${version}-${arch}.${ext}",
       "entitlements": "build/entitlements.mac.plist",

@@ -108,6 +108,7 @@ const alwaysOnFile = () => path.join(app.getPath("userData"), "always-on.json");
 let alwaysOn = false;
 let quitting = false;
 let tray = null;
+let voiceTray = { label: "Voice is off", actions: [] };
 let plugBlocker = null;
 let reloads = [];
 
@@ -155,28 +156,39 @@ function applyAlwaysOn(on) {
     }
   }
   syncPlugBlocker();
-  if (alwaysOn && !tray) {
+  syncTray();
+}
+
+// Voice controls are also available while the window is open with Always On disabled.
+// Creating this tray does not change the login item, sleep policy or close behaviour.
+function syncTray() {
+  const windows = process.platform === "win32";
+  if (WORKER || quitting || (!alwaysOn && !(windows && voiceTray.actions.length))) {
+    tray?.destroy();
+    tray = null;
+    return;
+  }
+  if (!tray) {
     tray = new Tray(trayIcon());
-    tray.setToolTip("Clowder is running");
-    tray.setContextMenu(
-      Menu.buildFromTemplate([
-        { label: "Open Clowder", click: showWindow },
-        { type: "separator" },
-        {
-          label: "Quit Clowder",
-          click: () => {
-            quitting = true;
-            app.quit();
-          },
-        },
-      ]),
-    );
     tray.on("click", showWindow);
   }
-  if (!alwaysOn && tray) {
-    tray.destroy();
-    tray = null;
+  tray.setToolTip(windows ? "Clowder - " + voiceTray.label : "Clowder is running");
+  const items = [{ label: "Open Clowder", click: showWindow }, { type: "separator" }];
+  if (windows) {
+    items.push({ label: voiceTray.label, enabled: false });
+    for (const { action, label } of voiceTray.actions) {
+      items.push({ label, click: () => hostApi?.voiceAction(action).catch((error) => log("Voice tray: " + error)) });
+    }
+    items.push({
+      label: "Voice settings",
+      click: () => {
+        showWindow();
+        if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("voice-listen:settings");
+      },
+    }, { type: "separator" });
   }
+  items.push({ label: "Quit Clowder", click: () => { quitting = true; app.quit(); } });
+  tray.setContextMenu(Menu.buildFromTemplate(items));
 }
 
 const alwaysOnState = () => ({ on: alwaysOn, loginItem: app.isPackaged, onBattery: powerMonitor.isOnBatteryPower(), awake: plugBlocker !== null });
@@ -773,8 +785,10 @@ try {
   hostApi = require("./host.cjs").registerHost({
     ipcMain,
     app,
-    setTrayListening: (on) => {
-      if (tray) tray.setToolTip(on ? 'Clowder is listening for "Hey Chief"' : "Clowder is running");
+    setVoiceTray: (controls) => {
+      if (process.platform !== "win32" || JSON.stringify(controls) === JSON.stringify(voiceTray)) return;
+      voiceTray = controls;
+      syncTray();
     },
     BrowserWindow,
     secretFor,

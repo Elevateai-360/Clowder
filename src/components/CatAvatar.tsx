@@ -7,6 +7,7 @@ interface CatAvatarProps {
   /** the cat's expression: idle by default, working while it answers */
   state?: AvatarState;
   size?: number;
+  full?: boolean;
   className?: string;
 }
 
@@ -31,30 +32,28 @@ function lighten(hex: string, amount = 0.42): string {
 }
 
 /**
- * The bot's avatar: the animated dark cat icon from the cat-studio project, in
+ * The bot's avatar: the animated robot cat from the cat-studio project, in
  * this bot's own colours, wearing the state its work is in.
  */
-export function CatAvatar({ bot, state = "idle", size = 40, className }: CatAvatarProps) {
+export function CatAvatar({ bot, state = "idle", size = 40, full = false, className }: CatAvatarProps) {
   const uid = useId().replace(/[^a-zA-Z0-9]/g, "");
 
   const markup = useMemo(() => {
     const cat = stateById[state] ?? stateById.idle;
     const colors = [lighten(bot.from), bot.from, bot.to];
-    return buildCatSvg(cat, `av${bot.id}${uid}`, { size: null, colors, compact: true });
-  }, [bot.from, bot.to, bot.id, state, uid]);
+    return buildCatSvg(cat, `av${bot.id}${uid}`, { size: null, colors, compact: size < 48, agent: bot.id, full });
+  }, [bot.from, bot.to, bot.id, state, uid, size, full]);
 
   return (
     <span
       className={className}
       style={{
         width: size,
-        height: size,
+        height: full ? size * 1.5 : size,
         display: "inline-block",
         flex: "none",
         borderRadius: Math.round(size * 0.3),
-        // a whisper of the bot's own colour, so a near-black cat still separates
-        // from the near-black rail at 26–40 px
-        background: `radial-gradient(circle at 50% 52%, ${bot.from}2e 0%, ${bot.from}12 46%, transparent 74%)`,
+        filter: "drop-shadow(0 2px 2px #0002)",
       }}
       aria-hidden="true"
       dangerouslySetInnerHTML={{ __html: markup }}

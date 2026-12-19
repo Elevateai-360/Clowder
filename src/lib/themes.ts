@@ -34,8 +34,8 @@ const VAR: Record<PaletteKey, string> = {
 
 /** The stylesheet's own colours, used for previews and readability checks. */
 export const BASE: Record<"dark" | "light", Required<Palette>> = {
-  dark: { canvas: "#070707", rail: "#111111", panel: "#141414", card: "#181818", surface: "#262626", raised: "#2f2f2f", field: "#1f1f1f", sunken: "#0d0d0d", line: "#2a2a2a", ink: "#efefef", inkSecondary: "#a1a1a1", inkTertiary: "#6e6e6e", accent: "#1084fe" },
-  light: { canvas: "#f7f7f5", rail: "#efefec", panel: "#fbfbfa", card: "#f1f1ee", surface: "#ffffff", raised: "#e7e7e3", field: "#ffffff", sunken: "#e9e9e5", line: "#dcdcd7", ink: "#18181b", inkSecondary: "#52525b", inkTertiary: "#8b8b93", accent: "#1084fe" },
+  dark: { canvas: "#070707", rail: "#111111", panel: "#141414", card: "#181818", surface: "#262626", raised: "#2f2f2f", field: "#1f1f1f", sunken: "#0d0d0d", line: "#2a2a2a", ink: "#efefef", inkSecondary: "#a1a1a1", inkTertiary: "#929299", accent: "#1084fe" },
+  light: { canvas: "#f7f7f5", rail: "#efefec", panel: "#fbfbfa", card: "#f1f1ee", surface: "#ffffff", raised: "#e7e7e3", field: "#ffffff", sunken: "#e9e9e5", line: "#dcdcd7", ink: "#18181b", inkSecondary: "#52525b", inkTertiary: "#686872", accent: "#1084fe" },
 };
 
 export const PRESETS: AppTheme[] = [

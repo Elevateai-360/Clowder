@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { Pencil, Plus, Sparkles, Trash2, Upload } from "lucide-react";
+import { Layers3, Pencil, Plus, Sparkles, Trash2, Upload } from "lucide-react";
 import { closeSheet, deleteSkill, toast, uid, updateBot } from "../state/actions";
 import { noteSkillEdit } from "../state/crewAgents";
 import { getState, setState, useApp } from "../state/store";
@@ -12,7 +12,7 @@ import { startTeaching } from "../state/teaching";
 
 const EMOJI = ["🍔", "🧠", "📊", "✉️", "🧭", "🛠️", "🎨", "☕", "📚", "⚡"];
 
-/** "Skill Burgers": reusable instructions you can give any agent. */
+/** "Skills": reusable instructions you can give any agent. */
 export function SkillsPanel() {
   const canEditBot = useCrewEditCheck();
   const skills = useApp((s) => s.skills);
@@ -46,7 +46,7 @@ export function SkillsPanel() {
   };
 
   return (
-    <Sheet title="Skill Burgers" subtitle="Reusable know-how. Give a skill to any agent and it becomes part of how that agent works." onClose={closeSheet} width="max-w-[860px]">
+    <Sheet title="Skills" icon={Layers3} subtitle="Teach a workflow once, then assign it to any agent." onClose={closeSheet} width="max-w-[860px]">
       <div className="p-4">
         {!teachingOpen && <div className="mb-3 flex flex-wrap items-center gap-2">
           <button type="button" onClick={() => {
@@ -71,7 +71,7 @@ export function SkillsPanel() {
 
         {!skills.length && !editing && (
           <div className="grid place-items-center rounded-[12px] px-6 py-12 text-center ring-1 ring-white/[0.05]">
-            <span className="text-[28px] leading-none">🍔</span>
+            <span className="panel-icon"><Layers3 size={20} /></span>
             <p className="mt-3 text-[14px] font-medium text-ink">No skills yet</p>
             <p className="mt-1 max-w-[340px] text-[12.5px] leading-5 text-ink-secondary">Write one, import a .md file, or teach a workflow by doing it once. Then give it to any agent.</p>
           </div>
@@ -83,9 +83,9 @@ export function SkillsPanel() {
             // a skill used by a crew agent this person may not change is the crew's: editing it here would be refused and undone
             const locked = holders.some((b) => !canEditBot(b));
             return (
-              <div key={skill.id} className="group flex animate-tile-in flex-col rounded-[12px] bg-card p-3.5 ring-1 ring-white/[0.05]" style={{ animationDelay: `${i * 30}ms` }}>
+              <div key={skill.id} className="group flex animate-rise-in flex-col rounded-[15px] bg-card p-4 ring-1 ring-white/[0.08] transition-shadow hover:ring-accent/30" style={{ animationDelay: `${Math.min(i, 6) * 40}ms` }}>
                 <div className="flex items-start gap-2.5">
-                  <span className="text-[22px] leading-none">{skill.emoji}</span>
+                  <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-white/[0.06] text-[19px]">{skill.emoji}</span>
                   <div className="min-w-0 flex-1">
                     <p className="text-[13.5px] font-medium text-ink">{skill.name}</p>
                     <p className="mt-0.5 line-clamp-2 text-[12px] leading-[18px] text-ink-secondary">{skill.description || "No description"}</p>

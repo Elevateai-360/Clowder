@@ -22,7 +22,7 @@
   --color-bubble-user: #5a5a5a;
   --color-ink: #efefef;
   --color-ink-secondary: #a1a1a1;
-  --color-ink-tertiary: #6e6e6e;
+  --color-ink-tertiary: #929299;
   --color-line: #2a2a2a;
   --color-hairline: #1c1c1c;
   --color-accent: #1084fe;
@@ -41,8 +41,8 @@
 
   --ease-quint: cubic-bezier(0.22, 1, 0.36, 1);
 
-  --animate-panel-in: panel-in 0.24s cubic-bezier(0.22, 1, 0.36, 1);
-  --animate-pop-in: pop-in 0.16s cubic-bezier(0.22, 1, 0.36, 1);
+  --animate-panel-in: panel-in 400ms var(--ease-quint);
+  --animate-pop-in: pop-in 250ms var(--ease-quint);
   --animate-msg-in: msg-in 0.18s cubic-bezier(0.22, 1, 0.36, 1);
   --animate-sheet-in: sheet-in 0.26s cubic-bezier(0.22, 1, 0.36, 1);
   --animate-fade-in: fade-in 0.2s ease-out both;
@@ -210,7 +210,7 @@ html.light {
   --color-bubble-user: #e2e2dd;
   --color-ink: #18181b;
   --color-ink-secondary: #52525b;
-  --color-ink-tertiary: #8b8b93;
+  --color-ink-tertiary: #686872;
   --color-line: #dcdcd7;
   --color-hairline: #e6e6e1;
   --color-panel: #fbfbfa;
@@ -635,6 +635,7 @@ html.light ::selection {
   *::before,
   *::after {
     animation-duration: 0.001ms !important;
+    animation-delay: 0s !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.001ms !important;
   }
@@ -645,6 +646,7 @@ html.reduce-motion *,
 html.reduce-motion *::before,
 html.reduce-motion *::after {
   animation-duration: 0.001ms !important;
+  animation-delay: 0s !important;
   animation-iteration-count: 1 !important;
   transition-duration: 0.001ms !important;
 }
@@ -684,8 +686,54 @@ html.reduce-motion *::after {
   }
 }
 
+/* The Mac permission card (MacPermissionCard) comes and goes with the panel-reveal recipe (transitions.dev), shortened for a card */
+:root {
+  --perm-card-dur: 180ms;
+  --perm-card-ease: cubic-bezier(0.22, 1, 0.36, 1);
+}
+.perm-card {
+  animation: perm-card-in var(--perm-card-dur) var(--perm-card-ease) both;
+}
+.perm-card[data-open="false"] {
+  animation: perm-card-out var(--perm-card-dur) var(--perm-card-ease) both;
+  pointer-events: none;
+}
+@keyframes perm-card-in {
+  from {
+    transform: translateY(6px);
+    opacity: 0;
+    filter: blur(2px);
+  }
+  to {
+    transform: translateY(0);
+    opacity: 1;
+    filter: blur(0);
+  }
+}
+@keyframes perm-card-out {
+  from {
+    transform: translateY(0);
+    opacity: 1;
+    filter: blur(0);
+  }
+  to {
+    transform: translateY(6px);
+    opacity: 0;
+    filter: blur(2px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .perm-card,
+  .perm-card[data-open="false"] {
+    animation: none;
+  }
+  .perm-card[data-open="false"] {
+    opacity: 0;
+  }
+}
+
 /* Cold-start entrance (src/lib/boot.ts): when the boot splash starts fading
-   (html.boot-reveal, after the mascot's hop), the sidebar, the chat header and
+   (html.boot-reveal, after the completion mark), the sidebar, the chat header and
    the chat body rise in 80ms apart (transitions.dev tokens: micro 80ms for a
    large stagger, 300ms, smooth-out), starting once the splash is mostly gone.
    No blur: these are whole panes. App drops the classes 1s after the reveal, so later
@@ -729,17 +777,47 @@ html.reduce-motion *::after {
   animation: none;
 }
 
+/* Keep the panel painted through exit without timers or stale focus targets. */
+.voice-controls {
+  transform-origin: top right;
+  transition: opacity 200ms var(--ease-quint), transform 240ms var(--ease-quint), display 240ms allow-discrete;
+}
+.voice-controls[hidden] {
+  display: none;
+  opacity: 0;
+  transform: translateY(-4px) scale(.97);
+  transition-duration: 140ms;
+}
+@starting-style {
+  .voice-controls:not([hidden]) { opacity: 0; transform: translateY(-4px) scale(.97); }
+}
+
+/* Menus move from the edge nearest the control. */
+[role="menu"].origin-bottom-left.animate-pop-in,
+.menu-up.animate-pop-in {
+  transform-origin: bottom left;
+  animation-name: select-in-above;
+}
+.menu-up.right-0.animate-pop-in { transform-origin: bottom right; }
+#model-picker { transform-origin: top right; }
+button[aria-haspopup="listbox"][aria-expanded="true"] {
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--color-accent) 64%, transparent),
+              0 0 0 4px color-mix(in srgb, var(--color-accent) 10%, transparent);
+}
+.select-pop [role="option"]:not([aria-disabled="true"]):active { background: color-mix(in srgb, var(--color-accent) 18%, transparent); }
+.select-pop [aria-selected="true"] { color: var(--color-ink); font-weight: 550; }
+
 /* Custom dropdown list (components/Select.tsx): grows from its trigger, exits faster than it enters. */
 .select-pop {
   transform-origin: top center;
-  animation: select-in 160ms cubic-bezier(0.22, 1, 0.36, 1);
+  animation: select-in 250ms var(--ease-quint);
 }
 .select-pop[data-above] {
   transform-origin: bottom center;
   animation-name: select-in-above;
 }
 .select-pop[data-closing] {
-  animation: select-out 110ms cubic-bezier(0.4, 0, 1, 1) forwards;
+  animation: select-out 150ms var(--ease-quint) forwards;
   pointer-events: none;
 }
 @keyframes select-in {
@@ -994,4 +1072,228 @@ html.app-cursor.app-cursor :is(:disabled, [aria-disabled="true"], .cursor-not-al
 }
 @media (prefers-reduced-motion: reduce) {
   .t-tabs-pill, .t-tab { transition: none !important; }
+}
+
+
+/* Shared tool windows and docked panels */
+[role="dialog"][aria-modal="true"].bg-panel {
+  border-radius: 20px;
+  border-color: color-mix(in srgb, var(--color-ink) 12%, transparent);
+  box-shadow: 0 24px 80px -18px #0006, 0 6px 20px -8px #0003;
+}
+[role="dialog"].bg-panel > header, [data-drawer] > header {
+  background: linear-gradient(110deg, color-mix(in srgb, var(--color-accent) 5%, transparent), transparent 65%);
+}
+.panel-feature {
+  background-image: radial-gradient(ellipse 80% 100% at 50% 0%, color-mix(in srgb, var(--color-accent) 10%, transparent), transparent);
+}
+.panel-icon {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--color-accent) 13%, transparent);
+  color: color-mix(in srgb, var(--color-accent) 76%, var(--color-ink));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-accent) 15%, transparent);
+}
+.workspace-page {
+  background-image: radial-gradient(ellipse 75% 400px at 50% 0%, color-mix(in srgb, var(--color-accent) 6%, transparent), transparent);
+  animation: fade-in 250ms var(--ease-quint);
+}
+.workspace-page > header {
+  border-bottom: 1px solid color-mix(in srgb, var(--color-ink) 7%, transparent);
+  margin-bottom: clamp(12px, 2.5vh, 24px);
+}
+.view-control button[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--color-accent) 14%, var(--color-surface));
+  box-shadow: 0 1px 3px #0001, inset 0 0 0 1px color-mix(in srgb, var(--color-accent) 25%, transparent);
+  font-weight: 540;
+}
+.view-control button[aria-pressed="true"] svg {
+  color: color-mix(in srgb, var(--color-accent) 75%, var(--color-ink));
+}
+[data-drawer] { container-type: inline-size; }
+[data-drawer]:not(.absolute) { max-width: max(420px, calc(100vw - 760px)); }
+@container (width < 396px) {
+  .drawer-label { display: none; }
+}
+@media (max-width: 639px), (max-height: 700px) {
+  [role="dialog"].apps-dialog { overflow-y: auto; display: block; }
+}
+@media (max-width: 639px) {
+  .workspace-page > header { flex-wrap: wrap; }
+  .workspace-page > header .view-control { order: 1; }
+}
+
+/* Agent shortcuts scale with the chat column, including when a drawer is open. */
+.crew-keys {
+  container-type: inline-size;
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: .65%;
+  width: min(100%, 554px, 68vh);
+  margin: 0 auto 24px;
+  padding-inline: 1.3%;
+}
+.crew-keys::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 59% 0 -5%;
+  border-radius: 4cqw;
+  border: 1px solid #77736f;
+  background: linear-gradient(#393940, #161618);
+  box-shadow: inset 0 2px 4px #fff4, 0 4px 0 #08080a, 0 10px 20px #0003;
+}
+.crew-keys button {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex-direction: column;
+  border-radius: 2cqw;
+  transition: translate 250ms var(--ease-quint);
+}
+.crew-keys button::before {
+  position: absolute;
+  content: "";
+  z-index: -1;
+  inset: 4% -22% 28%;
+  background: radial-gradient(ellipse, var(--agent-color), transparent 69%);
+  opacity: .15;
+  transition: opacity 250ms;
+}
+.crew-keys button:is(:hover, :focus-visible)::before { opacity: .38; }
+.crew-keys button:is(:hover, :focus-visible) { translate: 0 -3px; }
+.crew-keys button:active { translate: 0 2px; transition-duration: 80ms; }
+.crew-keys .crew-character {
+  position: relative;
+  z-index: 1;
+  width: 100% !important;
+  height: auto !important;
+  aspect-ratio: 2/3;
+  transform-origin: bottom;
+  transition: scale 250ms var(--ease-quint);
+}
+.crew-keys button:nth-child(4) .crew-character { scale: 1.1; }
+.crew-keys button:is(:hover, :focus-visible) .crew-character { scale: 1.16; }
+.crew-keycap {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 100%;
+  aspect-ratio: 1.17;
+  margin-top: -10%;
+  border-radius: 1.8cqw;
+  padding-bottom: .8cqw;
+  color: #282626;
+  font-family: Georgia, Cambria, serif;
+  font-weight: bold;
+  font-size: 8cqw;
+  line-height: 1;
+  background: linear-gradient(150deg, #fffcf4, #e4e0d6);
+  box-shadow: inset 0 2px 1px #fff, inset 0 -2px 3px #c6bfb1, 0 .8cqw 0 #968f86;
+}
+.crew-keycap::after {
+  content: "";
+  position: absolute;
+  bottom: -.5cqw;
+  width: 19%;
+  height: max(1px,.48cqw);
+  background: var(--agent-color);
+  box-shadow: 0 0 1cqw var(--agent-color);
+  border-radius: 1cqw;
+}
+
+/* The agent's portrait sits over a soft, fading star field. */
+.agent-portrait {
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 150px;
+}
+.agent-portrait::before,
+.agent-portrait::after {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: -20px 0 -6px;
+  background: radial-gradient(ellipse 48% 50%, color-mix(in srgb, var(--color-accent) 16%, transparent), transparent);
+}
+.agent-portrait::after {
+  background: radial-gradient(circle, var(--color-ink-secondary) 0.8px, transparent 1px) center / 16px 16px;
+  mask-image: radial-gradient(ellipse 50% 50%, #0005 15%, transparent);
+}
+.welcome-actions {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 244px), 1fr));
+  max-width: 576px;
+  gap: 12px;
+  margin: 32px auto 0;
+}
+.welcome-action, .setup-choice {
+  --tint: var(--color-accent);
+  transition: background-color 150ms, box-shadow 150ms, translate 250ms var(--ease-quint);
+}
+:is(.welcome-action, .setup-choice):nth-child(2) { --tint: #aa83f5; }
+:is(.welcome-action, .setup-choice):nth-child(3) { --tint: #29bca3; }
+:is(.welcome-action, .setup-choice):nth-child(4) { --tint: #ef9b49; }
+.setup-choice:nth-child(5) { --tint: #f5759b; }
+.setup-choice:nth-child(6) { --tint: #58b4ee; }
+.welcome-action {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px;
+  text-align: left;
+  font-size: 13px;
+  font-weight: 510;
+  border-radius: 15px;
+  background: var(--color-card);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-ink) 9%, transparent);
+}
+.pack-icon, .welcome-action > span {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 36px;
+  height: 36px;
+  border-radius: 11px;
+  color: color-mix(in srgb, var(--tint) 76%, var(--color-ink));
+  background: color-mix(in srgb, var(--tint) 13%, transparent);
+}
+.welcome-action > span svg { width: 18px; height: 18px; }
+.welcome-action > svg {
+  color: var(--color-ink-tertiary);
+  transition: translate 250ms var(--ease-quint), color 150ms;
+}
+.welcome-action:is(:hover,:focus-visible) {
+  background: color-mix(in srgb, var(--tint) 7%, var(--color-card));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tint) 36%, transparent);
+}
+.welcome-action:is(:hover,:focus-visible) > svg { translate: 2px; color: var(--color-ink); }
+:is(.welcome-action, .setup-choice):hover { translate: 0 -2px; }
+:is(.welcome-action, .setup-choice):active { translate: 0; }
+.setup-dialog {
+  background-image: radial-gradient(ellipse 70% 42% at 0 0, color-mix(in srgb, var(--color-accent) 9%, transparent), transparent);
+}
+.setup-choice[aria-pressed=true] svg { animation: pop-in 250ms var(--ease-quint); }
+.chat-compose {
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--color-ink) 12%, transparent), 0 8px 26px #0001;
+  transition: box-shadow 250ms var(--ease-quint);
+}
+.chat-compose:focus-within {
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--color-accent) 56%, var(--color-line)),
+              0 0 0 4px color-mix(in srgb, var(--color-accent) 8%, transparent), 0 8px 26px #0001;
+}
+@media (max-width: 560px), (max-height: 660px) {
+  .agent-portrait { height: 114px; }
+  .agent-portrait > span { scale: .8; }
+  .welcome-actions { gap: 8px; margin-top: 20px; }
+  .welcome-action { padding: 9px 12px; }
 }

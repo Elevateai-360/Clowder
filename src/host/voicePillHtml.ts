@@ -20,7 +20,7 @@ export const PILL_HTML = `<!doctype html>
   body { display: flex; align-items: flex-end; justify-content: center; padding: 0 12px 12px; box-sizing: border-box;
     font: 13px/18px "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; color: var(--ink); }
   .pill { box-sizing: border-box; max-width: 100%; overflow: hidden; border-radius: 22px;
-    background: rgba(28, 28, 30, 0.96); box-shadow: 0 0 0 1px rgba(255,255,255,0.08), 0 12px 32px rgba(0,0,0,0.45); }
+    background: linear-gradient(160deg, rgba(42,43,48,.98), rgba(24,25,29,.98)); box-shadow: inset 0 1px rgba(255,255,255,.09), 0 0 0 1px rgba(255,255,255,0.12), 0 12px 32px rgba(0,0,0,0.45); }
   .row { display: flex; align-items: center; gap: 10px; box-sizing: border-box; width: max-content; max-width: 100%; min-height: 44px; padding: 7px 18px 7px 14px; }
   .pill[data-stop] .row { padding-right: 7px; }
   .text { min-width: 0; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -29,7 +29,9 @@ export const PILL_HTML = `<!doctype html>
   a { flex: none; display: inline-flex; align-items: center; height: 30px; padding: 0 13px; margin-left: 4px; border-radius: 15px; font-weight: 500; font-size: 12.5px;
     color: var(--ink); text-decoration: none; background: rgba(255,255,255,0.09); transition: background-color 150ms ease-out, transform 150ms ease-out; }
   @media (hover: hover) and (pointer: fine) { a:hover { background: rgba(255,255,255,0.16); } }
-  a:active { transform: scale(0.97); }
+  a::before { content: ""; width: 7px; height: 7px; margin-right: 6px; border-radius: 2px; background: currentColor; }
+  a:active { transform: scale(0.95); background: rgba(255,255,255,.22); }
+  a:focus-visible { outline: 2px solid var(--blue); outline-offset: 1px; }
 
   /* what it's doing, as a sign: the same 16 px slot in every state */
   .sign { flex: none; position: relative; width: 16px; height: 16px; display: grid; place-items: center; font-weight: 700; font-size: 14px; line-height: 16px; }
@@ -97,6 +99,7 @@ export const PILL_HTML = `<!doctype html>
 
   @media (prefers-reduced-motion: reduce) {
     .t-toast, .t-text-swap, .t-toast.is-open.t-resize, a { transition: none !important; }
+    a:active { transform: none; }
     .dot::after, .ring, .bar { animation: none !important; }
     .bar:nth-of-type(3) { transform: scaleY(0.5); } .bar:nth-of-type(5) { transform: scaleY(0.7); }
   }
@@ -163,6 +166,10 @@ export const PILL_HTML = `<!doctype html>
       row.classList.remove("is-enter-start");
     }, swapMs);
   };
-  window.hidePill = () => { pill.classList.remove("is-open"); };
+  window.hidePill = () => {
+    clearTimeout(timer); timer = 0;
+    pill.classList.remove("is-open");
+    row.classList.remove("is-exit");
+  };
 </script>
 </body></html>`;

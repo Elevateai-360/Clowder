@@ -177,7 +177,7 @@ const STRICTNESS_LABEL: Record<Strictness, string> = { relaxed: "Anyone", normal
 const REPEAT_BACK_LABEL: Record<RepeatBack, string> = { relaxed: "Relaxed", strict: "Strict" };
 const RECOGNITION_LABEL: Record<Recognition, string> = { local: "On this PC", cloud: "Cloud (Groq)" };
 const RECOGNITION_HINT: Record<Recognition, string> = {
-  local: "Nothing you say leaves this computer.",
+  local: "Speech is transcribed on this PC. Your agent receives the text.",
   cloud: 'Your request is sent to Groq after "Hey Chief". Listening for "Hey Chief" stays on this computer.',
 };
 
@@ -429,7 +429,9 @@ export function VoiceCard({
         <div className="min-w-0">
           <p className="text-[13px] text-ink">Listen for &quot;Hey Chief&quot;</p>
           <p className="mt-0.5 text-[11.5px] leading-4 text-ink-tertiary">
-            Your Chief listens for &quot;Hey Chief&quot; and does what you ask. Audio never leaves this PC.
+            {settings.recognition === "cloud" && cloudReady
+              ? 'This PC listens for "Hey Chief". Groq receives your request audio for transcription.'
+              : 'This PC listens for "Hey Chief" and transcribes your requests locally.'}
           </p>
         </div>
         <div className="shrink-0">
@@ -438,7 +440,7 @@ export function VoiceCard({
       </div>
 
       {confirming && (
-        <div className="px-3.5 py-3">
+        <div className="origin-top animate-pop-in px-3.5 py-3">
           <p className="text-[12.5px] leading-[18px] text-ink-secondary">
             {VOICE_CONSENT}
           </p>
@@ -520,10 +522,9 @@ export function VoiceCard({
           />
 
           <div className="px-3.5 py-3">
-            <p className="text-[13px] text-ink">Before starting a request</p>
-            <Choice label="Before starting a request" options={REPEAT_BACK_LABEL} value={settings.repeatBack} onChange={(repeatBack) => onChange({ repeatBack })} />
-            <p className="mt-1.5 text-[11.5px] leading-4 text-ink-tertiary">Relaxed starts straight away. Strict repeats your request and waits for &quot;yes&quot;.</p>
-            <p className="text-[11.5px] leading-4 text-ink-tertiary">Sending, deleting, paying, posting and sharing always ask.</p>
+            <p className="text-[13px] text-ink">When to ask first</p>
+            <Choice label="When to ask first" options={REPEAT_BACK_LABEL} value={settings.repeatBack} onChange={(repeatBack) => onChange({ repeatBack })} />
+            <p className="mt-1.5 text-[11.5px] leading-4 text-ink-tertiary">Relaxed asks only before paying or deleting. Strict also asks before sending, posting, sharing or changing settings.</p>
           </div>
 
           <div className="px-3.5 py-3">

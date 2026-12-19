@@ -1,3 +1,4 @@
+import { useDialogEscape } from "../hooks";
 import { useEffect, useMemo, useState } from "react";
 import { confirmDialog } from "./ConfirmDialog";
 import { AlertTriangle, Check, ChevronDown, ChevronRight, ExternalLink, KeyRound, Loader2, RefreshCw, Search, Server, X } from "lucide-react";
@@ -26,6 +27,8 @@ export function AppsPanel() {
     return broker.onStatus(setStatus);
   }, [broker]);
 
+  const dialog = useDialogEscape(closeSheet);
+
   // Composio is the broker itself, not an app to connect
   const listed = useMemo(() => apps.filter((a) => a.id !== "composio"), [apps]);
   const categories = useMemo(() => [...new Set(listed.map((a) => a.category))], [listed]);
@@ -38,7 +41,12 @@ export function AppsPanel() {
     if (!broker) return toast("Connecting apps needs the desktop app");
     if (!status?.configured) {
       setPending(app);
-      document.getElementById("apps-setup")?.scrollIntoView({ behavior: "smooth", block: "center" });
+      const setup = dialog.current?.querySelector<HTMLDetailsElement>("#apps-setup");
+      if (setup) {
+        setup.open = true;
+        setup.scrollIntoView({ block: "nearest" });
+        setup.querySelector("input")?.focus();
+      }
       return toast(`One-time setup first (about 2 minutes), then Clowder connects ${app.name}`);
     }
     if (busy(app.id)) return void broker.cancel(app.id);
@@ -75,14 +83,14 @@ export function AppsPanel() {
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
       <button type="button" aria-label="Close" onClick={closeSheet} className="absolute inset-0 animate-fade-in bg-black/60 backdrop-blur-[2px]" />
-      <div role="dialog" aria-modal="true" aria-label="Apps" className="relative flex max-h-[86vh] w-full max-w-[820px] animate-pop-in flex-col overflow-hidden rounded-[18px] border border-white/[0.08] bg-panel shadow-[0_30px_80px_-20px_rgba(0,0,0,0.9)]">
-        <header className="px-6 pb-3 pt-5">
-          <div className="flex items-start gap-3">
+      <div ref={dialog} role="dialog" aria-modal="true" aria-label="Apps" className="apps-dialog relative flex h-[min(780px,86vh)] w-full max-w-[820px] animate-pop-in flex-col overflow-hidden rounded-[18px] border border-white/[0.08] bg-panel shadow-[0_30px_80px_-20px_rgba(0,0,0,0.9)]">
+        <header className="px-4 pb-4 pt-5 sm:px-6">
+          <div className="flex items-start gap-2 sm:gap-3">
             <div className="flex-1">
               <h2 className="text-[20px] font-semibold text-ink">Apps</h2>
-              <p className="mt-0.5 text-[12.5px] text-ink-secondary">Connect an app or your own MCP server once. Then choose which agents may use it.</p>
+              <p className="mt-0.5 hidden text-[12.5px] text-ink-secondary sm:block">Connect an app or your own MCP server once. Then choose which agents may use it.</p>
             </div>
-            <button type="button" onClick={() => setView(view === "connected" ? "browse" : "connected")} className={`flex h-8 items-center gap-1 rounded-full px-3 text-[12.5px] transition ${view === "connected" ? "bg-white/[0.1] text-ink" : "text-ink-secondary hover:bg-white/[0.06] hover:text-ink"}`}>
+            <button type="button" aria-pressed={view === "connected"} onClick={() => { setChip("All"); setView(view === "connected" ? "browse" : "connected"); }} className={`flex h-8 items-center gap-1 rounded-full px-3 text-[12.5px] transition ${view === "connected" ? "bg-white/[0.1] text-ink" : "text-ink-secondary hover:bg-white/[0.06] hover:text-ink"}`}>
               Connected · {listed.filter((a) => a.connected).length} <ChevronRight size={13} />
             </button>
             <button type="button" aria-label="Refresh" onClick={() => { setSpin(true); void (broker ? broker.refresh().then(setStatus) : Promise.resolve()).finally(() => setSpin(false)); }} className="grid size-8 place-items-center rounded-full text-ink-secondary hover:bg-white/[0.06] hover:text-ink">
@@ -93,11 +101,11 @@ export function AppsPanel() {
             </button>
           </div>
           <AppConnectionSetup status={status} onStatus={setStatus} pending={pending?.name} />
-          <label className="mt-3 flex h-10 items-center gap-2.5 rounded-[12px] bg-black/30 px-3.5 text-ink-tertiary ring-1 ring-accent/50 transition focus-within:ring-accent">
+          <label className="mt-3 flex h-10 items-center gap-2.5 rounded-[12px] bg-field px-3.5 text-ink-tertiary ring-1 ring-white/10 transition focus-within:ring-accent">
             <Search size={15} />
             <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search apps" aria-label="Search apps" className="w-full bg-transparent text-[13.5px] text-ink outline-none placeholder:text-ink-tertiary" />
           </label>
-          <div className="mt-3 flex flex-wrap gap-1.5">
+          <div className="mt-3 flex gap-1.5 overflow-x-auto pb-1 [&>button]:shrink-0 sm:flex-wrap">
             {["All", ...categories].map((c) => (
               <button key={c} type="button" onClick={() => { setChip(c); setView("browse"); }} aria-pressed={chip === c && view === "browse"} className={`rounded-full px-3 py-1 text-[12px] transition ${chip === c && view === "browse" ? "bg-white text-black" : "bg-white/[0.06] text-ink-secondary hover:bg-white/[0.1] hover:text-ink"}`}>
                 {c}
@@ -109,7 +117,7 @@ export function AppsPanel() {
           </div>
         </header>
 
-        <div key={view + chip} className="min-h-0 flex-1 animate-fade-in overflow-y-auto px-6 pb-6">
+        <div key={view + chip} className="min-h-0 flex-1 animate-fade-in overflow-y-auto px-4 pb-6 sm:px-6">
           {view === "mcp" ? (
             <McpPlugins />
           ) : (
@@ -129,15 +137,15 @@ export function AppsPanel() {
                   {shown.length === 0 ? (
                     <p className="py-4 text-[12.5px] text-ink-tertiary">{view === "connected" ? "No apps connected yet." : `No apps match “${query}”.`}</p>
                   ) : (
-                    <div className="grid gap-x-6 gap-y-1 sm:grid-cols-2">
+                    <div className="grid gap-3 sm:grid-cols-2">
                       {shown.map((app, i) => (
-                        <div key={app.id} className="flex animate-rise-in items-center gap-3 rounded-[10px] px-1.5 py-2 transition hover:bg-white/[0.03]" style={{ animationDelay: `${i * 20}ms` }}>
-                          <span style={{ background: app.tint }} className="grid size-9 shrink-0 place-items-center rounded-[10px] text-[12px] font-bold text-black/80">
+                        <div key={app.id} className="flex min-w-0 animate-rise-in items-center gap-3 rounded-[14px] bg-card p-3 ring-1 ring-white/[0.08] transition hover:ring-accent/30" style={{ animationDelay: `${Math.min(i, 6) * 40}ms` }}>
+                          <span style={{ background: app.tint }} className="grid size-9 shrink-0 place-items-center rounded-[10px] text-[12px] font-bold text-[#14171c]">
                             {app.glyph}
                           </span>
                           <span className="min-w-0 flex-1">
                             <span className="block truncate text-[13.5px] font-medium text-ink">{app.name}</span>
-                            <span className="block truncate text-[12px] text-ink-secondary">{app.description}</span>
+                            <span title={app.description} className="line-clamp-2 text-[12px] leading-4 text-ink-secondary">{app.description}</span>
                           </span>
                           <button
                             type="button"
@@ -234,11 +242,12 @@ export function AppConnectionSetup({ status, onStatus, pending }: { status: Apps
     }
   };
   return (
-    <div id="apps-setup" className={`mt-3 rounded-[12px] bg-white/[0.04] p-3.5 ring-1 transition ${pending ? "ring-accent/70" : "ring-white/[0.06]"}`}>
-      <p className="flex items-center gap-1.5 text-[13px] font-medium text-ink">
-        <KeyRound size={13} /> One-time setup, about 2 minutes
-      </p>
-      <p className="mt-0.5 text-[11.5px] leading-4 text-ink-tertiary">
+    <details id="apps-setup" open={!!pending} className={`group/setup mt-3 rounded-[12px] bg-white/[0.04] p-3.5 ring-1 transition ${pending ? "ring-accent/70" : "ring-white/[0.06]"}`}>
+      <summary className="flex cursor-pointer list-none items-center gap-2 text-[13px] font-medium text-ink">
+        <KeyRound size={14} className="text-accent" /> Set up app connections
+        <ChevronDown size={14} className="ml-auto transition-transform group-open/setup:rotate-180" />
+      </summary>
+      <p className="mt-2 text-[11.5px] leading-4 text-ink-secondary">
         Clowder signs in to apps like Gmail and Google Calendar through Composio, a sign-in service, so your passwords never pass through Clowder. You only do this once; after that each app is one click.
       </p>
       {pending && <p className="mt-1.5 text-[12px] text-accent">Clowder will connect {pending} as soon as this is done.</p>}
@@ -278,6 +287,6 @@ export function AppConnectionSetup({ status, onStatus, pending }: { status: Apps
         </button>
       </div>
       {error && <p className="mt-1.5 text-[11.5px] text-[#ff8a80]">{error}</p>}
-    </div>
+    </details>
   );
 }

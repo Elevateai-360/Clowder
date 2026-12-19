@@ -27,11 +27,12 @@ export function ChatHeader({ bot, activeThread }: { bot: Bot; activeThread?: Thr
   const [glide, setGlide] = useState<{ left: number; width: number } | null>(null);
   useLayoutEffect(() => {
     const el = strip.current?.querySelector<HTMLElement>('[data-active="true"]');
+    el?.scrollIntoView({ block: "nearest", inline: "nearest" });
     setGlide(el ? { left: el.offsetLeft, width: el.offsetWidth } : null);
   }, [activeThread?.id, tabs.length, activeThread?.title]);
 
   return (
-    <header className="drag-region relative flex h-[56px] shrink-0 items-center gap-2 px-3 sm:px-4">
+    <header className="drag-region relative flex min-h-[56px] shrink-0 flex-wrap items-center gap-2 px-3 py-2 sm:flex-nowrap sm:px-4">
       <button
         type="button"
         onClick={() => setUi({ navOpen: true })}
@@ -41,18 +42,18 @@ export function ChatHeader({ bot, activeThread }: { bot: Bot; activeThread?: Thr
         <Menu size={19} strokeWidth={1.9} />
       </button>
 
-      <div className="flex min-w-0 flex-1 justify-center">
-        <div className="no-drag flex min-w-0 max-w-full items-center gap-1 rounded-full bg-white/[0.045] p-1 pl-1.5 ring-1 ring-white/[0.05]">
-          <span className="flex shrink-0 items-center gap-1.5 pr-1.5" title={bot.role}>
+      <div className="contents sm:flex sm:min-w-0 sm:flex-1 sm:justify-center">
+        <div className="no-drag contents min-w-0 max-w-full items-center gap-1 rounded-full sm:flex sm:bg-white/[0.045] sm:p-1 sm:pl-1.5 sm:ring-1 sm:ring-white/[0.05]">
+          <span className="flex min-w-0 flex-1 items-center gap-1.5 sm:max-w-[140px] sm:flex-auto sm:pr-1.5" title={bot.role}>
             <CatAvatar bot={bot} state={avatar} size={24} />
-            <span className="text-[13.5px] font-semibold text-ink">{bot.name}</span>
+            <span className="truncate text-[13.5px] font-semibold text-ink">{bot.name}</span>
           </span>
 
-          <div ref={strip} className="relative flex min-w-0 items-center gap-0.5 overflow-x-auto no-scrollbar">
+          <div ref={strip} className="relative order-last flex min-w-0 basis-full items-center gap-0.5 overflow-x-auto no-scrollbar empty:hidden sm:order-none sm:basis-auto">
             {glide && (
               <span
                 aria-hidden
-                className="absolute top-0 h-full rounded-full bg-white/[0.1] transition-[left,width] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]"
+                className="absolute top-0 h-full rounded-full bg-white/[0.1] transition-[left,width] duration-250 ease-quint"
                 style={{ left: glide.left, width: glide.width }}
               />
             )}
@@ -81,7 +82,7 @@ export function ChatHeader({ bot, activeThread }: { bot: Bot; activeThread?: Thr
                       type="button"
                       aria-label={`Close ${t.title}`}
                       onClick={() => closeTab(bot.id, t.id)}
-                      className="mr-1 grid size-4 place-items-center rounded-full opacity-0 transition group-hover:opacity-100 hover:bg-white/[0.12]"
+                      className="mr-1 grid size-4 place-items-center rounded-full transition sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100 hover:bg-white/[0.12]"
                     >
                       <X size={10} strokeWidth={2.4} />
                     </button>
@@ -119,9 +120,9 @@ export function ChatHeader({ bot, activeThread }: { bot: Bot; activeThread?: Thr
         <div className="relative">
           <button
             type="button"
-            // keep the picker's outside-click handler from closing it and this reopening it
-            onPointerDown={(e) => e.stopPropagation()}
+            aria-controls={pickerOpen ? "model-picker" : undefined}
             onClick={() => setUi({ pickerOpen: !pickerOpen })}
+            aria-label={`Choose model: ${model.label}`}
             aria-haspopup="dialog"
             aria-expanded={pickerOpen}
             className="flex h-8 items-center gap-1.5 rounded-full bg-white/[0.045] px-3 text-[12.5px] text-ink ring-1 ring-white/[0.05] transition hover:bg-white/[0.08]"
@@ -129,7 +130,7 @@ export function ChatHeader({ bot, activeThread }: { bot: Bot; activeThread?: Thr
             <BrandMark connection={connection} size={14} />
             <span className="hidden max-w-[170px] truncate md:inline">{model.label}</span>
             <UsageBars />
-            <ChevronDown size={13} strokeWidth={2.2} className="text-ink-secondary" />
+            <ChevronDown size={13} strokeWidth={2.2} className={`text-ink-secondary transition-transform duration-200 ${pickerOpen ? "rotate-180" : ""}`} />
           </button>
           {pickerOpen && <ModelPicker bot={bot} onClose={() => setUi({ pickerOpen: false })} />}
         </div>

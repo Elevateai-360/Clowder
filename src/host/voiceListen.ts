@@ -272,7 +272,7 @@ interface Deps {
   onMissed: (m: VoiceMissed) => void;
   /** the user stopped it: Esc twice, or Stop on the pill */
   onStop: () => void;
-  setTray: (listening: boolean) => void;
+  setTray: (status: VoiceListenStatus) => void;
   /** names the recogniser should lean towards: agent and connected app names */
   words?: () => { bots: string[]; apps: string[] };
   /** the Start menu's app names (cached here, read at most every 10 minutes) */
@@ -360,7 +360,7 @@ let audioSeen = false; // the worker has received real microphone frames
 let audioFormatError = false; // the worker said frames arrive in the wrong shape
 let audioWatchdog: NodeJS.Timeout | undefined;
 let micFallback = false; // the chosen mic wasn't found; the default one is in use
-let lastTray: boolean | null = null;
+let lastWarm: boolean | null = null;
 let downloadAbort: AbortController | null = null;
 let progress = 0;
 let muteTimer: NodeJS.Timeout | undefined;
@@ -549,15 +549,15 @@ function emit(force = false): void {
   if (!force && key === lastStatus) return;
   lastStatus = key;
   deps.onStatus(s);
-  const listening = s.phase === "listening";
-  if (listening === lastTray) return;
-  lastTray = listening;
-  warmVoicePill(listening);
   try {
-    deps.setTray(listening);
+    deps.setTray(s);
   } catch {
     // the tray is optional
   }
+  const listening = s.phase === "listening";
+  if (listening === lastWarm) return;
+  lastWarm = listening;
+  warmVoicePill(listening);
 }
 
 function toWorker(msg: ToWorker): void {

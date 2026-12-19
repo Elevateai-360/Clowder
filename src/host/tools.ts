@@ -15,6 +15,7 @@ import type { RunRequest } from "./protocol";
 import { proxyFetch } from "./transport";
 import * as browser from "./browser";
 import * as computer from "./computer";
+import { pcWords } from "./pcWords";
 import * as orgo from "./orgo";
 import * as privateDesktop from "./privateDesktop";
 import * as remoteComputer from "./remoteComputer";
@@ -357,7 +358,9 @@ const dataTool: HostTool = {
 
 /* ---------------------------------------------------------- this PC */
 
-function computerTools(): HostTool[] {
+export function computerTools(platform: NodeJS.Platform = process.platform): HostTool[] {
+  const words = pcWords(platform);
+  const mac = platform === "darwin";
   const obj = (props: Record<string, unknown> = {}, required: string[] = []) => ({ type: "object" as const, properties: props, required, additionalProperties: false });
   return [
     {
@@ -378,15 +381,16 @@ function computerTools(): HostTool[] {
     {
       name: "computer_open",
       description:
-        "Open an app from the Start menu by its name, e.g. Notepad, in a new window. Returns the new window's handle and what's in it, ready for computer_type. Always use this to start an app; never start one by typing into a terminal or another window.",
+        "Open an app from the " + words.appSource + " by its name, e.g. " + (mac ? "TextEdit" : "Notepad") + ", in a new window. Returns the new window's handle and what's in it, ready for computer_type. Always use this to start an app; never start one by typing into a terminal or another window.",
       schema: obj({ app: { type: "string", description: "The app's name only: no path, command or web address" } }, ["app"]),
       describe: (input) => quoted(str(input.app)).trim(),
       run: async (input, ctx) => ({ text: await computer.openApp(str(input.app), ctx.signal) }),
     },
-    {
+    // macOS doesn't let other apps control what's playing: on a Mac the player's own button is clicked instead
+    ...(mac ? [] : [{
       name: "computer_media",
       description:
-        "Pause or play a video or music on this PC, e.g. a YouTube video in any browser tab, without touching its window; \"list\" shows what is playing. Always use this instead of pressing a key: it checks that it worked.",
+        "Pause or play a video or music on " + words.machine + ", e.g. a YouTube video in any browser tab, without touching its window; \"list\" shows what is playing. Always use this instead of pressing a key: it checks that it worked.",
       schema: obj({ action: { type: "string", enum: ["pause", "play", "list"] }, which: { type: "string", description: "Part of the title or the app's name, only when several are playing" } }, ["action"]),
       describe: (input) => str(input.action) + quoted(str(input.which)),
       run: async (input) => {
@@ -394,17 +398,17 @@ function computerTools(): HostTool[] {
         if (action !== "pause" && action !== "play" && action !== "list") return { text: 'action must be "pause", "play" or "list".', isError: true };
         return { text: await computer.controlMedia(action, str(input.which)) };
       },
-    },
+    } satisfies HostTool]),
     {
       name: "computer_focus",
-      description: "Bring a window to the front and make it the one computer_type and computer_key act on. Fails honestly if Windows won't allow it.",
+      description: "Bring a window to the front and make it the one computer_type and computer_key act on. Fails honestly if " + words.os + " won't allow it.",
       schema: obj({ window: { type: "number" } }, ["window"]),
       describe: (input) => "window " + num(input.window) + quoted(computer.windowTitle(num(input.window))),
       run: async (input) => ({ text: await computer.focusWindow(num(input.window)) }),
     },
     {
       name: "computer_click",
-      description: "Click a control by its number from the last computer_read. Numbers can shift after each click, so read again before the next click. When the task is entering text, numbers or a sum, prefer one computer_type instead of clicking button by button.",
+      description: "Click a control by its number from the last computer_read. Numbers can shift after each click, so read again before the next click. When the task is entering text, numbers or a sum, prefer one computer_type instead of clicking button by button." + (mac ? " To pause or play a video or music, read its window and click its own Pause or Play button." : ""),
       schema: obj({ control: { type: "number" } }, ["control"]),
       describe: (input) => "control [" + num(input.control) + "]" + quoted(computer.controlName(num(input.control))),
       run: async (input) => ({ text: await computer.clickControl(num(input.control)) }),
@@ -419,7 +423,9 @@ function computerTools(): HostTool[] {
     },
     {
       name: "computer_key",
-      description: "Press a key or shortcut in the window you last focused or read, e.g. enter, tab, esc, ctrl+s, f5.",
+      description: mac
+        ? "Press a key or shortcut in the window you last focused or read, e.g. enter, tab, esc, cmd+s, f5. Use cmd for Mac shortcuts (cmd+s, cmd+a); ctrl is the Control key, not Command. The Mac \"delete\" key (erase left) is backspace; delete is forward delete."
+        : "Press a key or shortcut in the window you last focused or read, e.g. enter, tab, esc, ctrl+s, f5.",
       schema: obj({ keys: { type: "string" } }, ["keys"]),
       describe: (input) => str(input.keys) + inWindow(),
       run: async (input) => ({ text: await computer.pressKey(str(input.keys)) }),
