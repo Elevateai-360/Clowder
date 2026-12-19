@@ -1,7 +1,7 @@
 // Run: npx esbuild src/lib/speakEarly.check.ts --bundle --platform=node --outfile=node_modules/.cache/speakEarly.cjs && node node_modules/.cache/speakEarly.cjs
 // 18 Dec, 7:27: "Let me open a fresh one." was written 9 s in and only spoken at 22 s, when the whole reply was done.
 import assert from "node:assert/strict";
-import { endsSentence, nextToSay, readySentences } from "./speakEarly";
+import { endsSentence, nextToSay, readySentences, REST_LINE } from "./speakEarly";
 
 const ready = (text: string, final = false) => readySentences(text, final);
 
@@ -51,4 +51,36 @@ assert.deepEqual(nextToSay("One. Two", false, ["One."]), []);
 assert.deepEqual(nextToSay("Let me open it.\n\nDone, typed hello.", true, ["Let me open it."]), ["Done, typed hello."]);
 assert.deepEqual(nextToSay("Opening it now. Done.", true, ["Let me open it."]), ["Opening it now.", "Done."], "a retry rewrote it: say what's new");
 assert.deepEqual(nextToSay("one.  TWO.", true, ["One.", "two."]), [], "same words, other spacing or case");
+
+// voice thread: a list is spoken as its first three items, then the rest line, and nothing after it
+const S = { short: true };
+const list = (n: number) => Array.from({ length: n }, (_, i) => `${i + 1}. Item ${i + 1} here.`).join("\n");
+assert.deepEqual(readySentences(`Top news:\n${list(10)}\nWant more?`, true, S), ["Top news:", "1. Item 1 here.", "2. Item 2 here.", "3. Item 3 here.", REST_LINE], "ten items: three, then the rest line, nothing after");
+assert.deepEqual(readySentences(`Top:\n${list(3)}\nAnything else?`, true, S), ["Top:", "1. Item 1 here.", "2. Item 2 here.", "3. Item 3 here.", "Anything else?"], "exactly three: all, no rest line, reply goes on");
+assert.deepEqual(readySentences(`Top:\n${list(3)}\n4. `, false, S), ["Top:", "1. Item 1 here.", "2. Item 2 here.", "3. Item 3 here.", REST_LINE], "fourth marker seen while streaming: rest line once");
+assert.equal(readySentences(`Top:\n${list(3)}`, false, S).includes(REST_LINE), false, "three so far while streaming: no rest line yet");
+assert.deepEqual(readySentences("- a.\n  - nested.\n- b.\n- c.\n- d.", true, S), ["- a.", "- b.", "- c.", REST_LINE], "nested items aren't items or spoken");
+assert.deepEqual(readySentences("Two:\n- a.\n- b.\nThen:\n1. x.\n2. y.\n3. z.\n4. w.", true, S), ["Two:", "- a.", "- b.", "Then:", "1. x.", "2. y.", "3. z.", REST_LINE], "second list cut the same way");
+assert.deepEqual(readySentences("Done.\n> [!TIP]\n> Windows blocks it.\n| a | b |\n|---|---|\n| 1 | 2 |\n![img](x.png)\nhttps://x.com", true, S), ["Done."], "callouts, tables, images, bare links skipped");
+assert.deepEqual(readySentences(`Top:\n${list(10)}`, true), readySentences(`Top:\n${list(10)}`, true, {}), "default unchanged");
+assert.equal(readySentences(`Top:\n${list(10)}`, true).length, 11, "without short every item is read");
+{
+  // streaming then final: no repeats, the same pieces
+  const spoken: string[] = [];
+  for (const cut of [20, 45, 70, 999]) spoken.push(...nextToSay(`Top:\n${list(6)}`.slice(0, cut), cut === 999, spoken, S));
+  assert.deepEqual(spoken, ["Top:", "1. Item 1 here.", "2. Item 2 here.", "3. Item 3 here.", REST_LINE]);
+}
+// 19 Dec: each item took 6-7 s to read. An item with a heading ("**Name** — details" or "Name: details") is read
+// as its heading only; the details stay in the chat
+{
+  const animals = "Here are ten animals:\n1. **African elephant** — the largest land animal; known for its trunk.\n2. **Bengal tiger** – the biggest cat.\n3. Blue whale: the largest animal ever, about 30 m long.\n4. **Owl** — hunts at night.";
+  assert.deepEqual(readySentences(animals, true, S), ["Here are ten animals:", "1. African elephant.", "2. Bengal tiger.", "3. Blue whale.", REST_LINE]);
+  assert.deepEqual(readySentences("Top:\n1. **African elephant** — the lar", false, S), ["Top:", "1. African elephant."], "the heading is said once its dash is written");
+  assert.deepEqual(readySentences("Top:\n1. **African elephant** the lar", false, S), ["Top:"], "no heading yet: the item waits for its line to end");
+  assert.deepEqual(readySentences("- Pack light: one bag.\n- Book early.", true, S), ["- Pack light.", "- Book early."], "an item without a heading is read whole");
+  assert.deepEqual(readySentences("1. **Coal mine blast in India kills 42** — few hopes for trapped workers.", true, S), ["1. Coal mine blast in India kills 42."], "a headline");
+  const long = "1. The cheapest way to get there in the morning is the train — about 40 minutes.";
+  assert.deepEqual(readySentences(long, true, S), [long], "a long first part isn't a heading");
+  assert.ok(readySentences(animals, true).some((x) => x.includes("known for its trunk")), "the long form keeps the details");
+}
 console.log("speakEarly ok");

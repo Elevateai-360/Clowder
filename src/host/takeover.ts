@@ -19,6 +19,7 @@
  * the agent's own action is taken for the agent's.
  */
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { noteSpoiled } from "./judgeView";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -103,6 +104,7 @@ export class Takeover {
     if (!real && (this.busyPointer > 0 || t < this.pointerUntil)) return;
     if (!real && kind === "other" && (this.busyKeys > 0 || t < this.keysUntil)) return;
     this.lastInput = t;
+    noteSpoiled(); // the user may have changed what's on screen: the risk judge won't trust an older read
     this.update();
   }
 

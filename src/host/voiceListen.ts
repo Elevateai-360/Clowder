@@ -24,6 +24,9 @@ import { requestText } from "./voice/cloudRequest";
 import { transcribeRequest } from "./voice";
 import { wavBytes } from "./voice/wav";
 import type { ProviderConnection } from "../types";
+import { DEFAULT_PUSH_KEYS, acceleratorKeys, engineWanted, keysLabel, micWanted, pushKeysProblem } from "../lib/pushToTalk";
+import { PushController } from "./voice/pushController";
+import { PushKeys } from "./pushKeys";
 import { LISTENING_MESSAGE, type VoiceHeard, type VoiceListenPhase, type VoiceListenSettings, type VoiceListenStatus, type VoiceMissed } from "../lib/voiceListen";
 
 export type { VoiceHeard, VoiceListenPhase, VoiceListenSettings, VoiceListenStatus, VoiceMissed } from "../lib/voiceListen";
@@ -44,6 +47,11 @@ export function validVoiceSettings(raw: unknown): VoiceListenSettings {
     showPill: o.showPill !== false,
     sounds: o.sounds !== false,
     recognition: o.recognition === "cloud" ? "cloud" : "local",
+    wakeWord: o.wakeWord !== false,
+    pushToTalk: o.pushToTalk === true,
+    pushToTalkKeys: typeof o.pushToTalkKeys === "string" && o.pushToTalkKeys.length <= 60 && !pushKeysProblem(o.pushToTalkKeys) ? o.pushToTalkKeys : DEFAULT_PUSH_KEYS,
+    sayProgress: o.sayProgress !== false,
+    riskJudge: o.riskJudge !== false,
   };
 }
 
@@ -164,6 +172,10 @@ export function listenPhase(s: VoiceListenSettings, env: ListenEnv): VoiceListen
   if (env.downloading) return "downloading";
   if (!env.modelsReady) return "needs-models";
   if (env.screenLocked || env.asleep) return "locked";
+  if (!s.wakeWord) {
+    if (!s.pushToTalk) return "idle";
+    return env.running ? "push-only" : "starting";
+  }
   if (s.muteUntil === -1 || s.muteUntil > env.now) return "muted";
   return env.running ? "listening" : "starting";
 }
@@ -214,6 +226,22 @@ export function noAudioMessage(workerFormatError: boolean): string {
   return workerFormatError ? AUDIO_FORMAT_ERROR : NO_SOUND;
 }
 
+/** What the card says about push-to-talk: the shortcut taken by another app, or no way to see a release. */
+export function pushStatus(registered: boolean, accel: string, helperAlive: boolean): Pick<VoiceListenStatus, "pushError" | "holdUnavailable"> {
+  if (!registered) return { pushError: `Another app is using ${keysLabel(accel)}. Pick a different shortcut.` };
+  return helperAlive ? {} : { holdUnavailable: true };
+}
+
+/** Whether a push-to-talk press is taken now: not while suspended or training the voiceprint. */
+export function canPushNow(o: { ready: boolean; suspended: boolean; running: boolean; enabled: boolean; pushToTalk: boolean; engineWanted: boolean; enrolling: boolean }): boolean {
+  return o.ready && !o.suspended && o.running && o.enabled && o.pushToTalk && o.engineWanted && !o.enrolling;
+}
+
+/** The release helper runs only while the shortcut is set and really ours (another app may hold it). */
+export function pushHelperWanted(accel: string, registered: boolean): boolean {
+  return !!accel && registered;
+}
+
 /** At most `max` restarts within `windowMs`. */
 export class RestartBudget {
   private times: number[] = [];
@@ -251,6 +279,8 @@ interface Deps {
   startApps?: () => Promise<string[]>;
   /** the Groq account cloud recognition uses, when one is connected and on */
   groq?: () => ProviderConnection | undefined;
+  /** the push-to-talk shortcut started a request (before any audio is collected) */
+  onPush?: () => void;
 }
 
 const SHORTCUT = "CommandOrControl+Alt+M";
@@ -344,6 +374,17 @@ let speaking = false;
 let suspended = false; // the app window is closed (or we are quitting): nothing may restart until resume
 let userCancelled = false;
 let lastWorkerMessage = "";
+let micOpen: boolean | null = null; // what the microphone window was last told (null: not loaded yet)
+let micLive = false; // the microphone window says the mic is open
+let pushAccel = ""; // the push-to-talk shortcut registered now ("" = none)
+let pushRegistered = true; // false: another app holds the shortcut
+let pushKeys: PushKeys | null = null; // the release helper, while push-to-talk is on
+let helperDead = false; // the release helper couldn't start or died: every press is a tap
+let helperRestarts = new RestartBudget(3, 60_000, () => Date.now()); // a crashed helper is started again, a few times
+let helperRestart: NodeJS.Timeout | undefined;
+let pushGuard: NodeJS.Timeout | undefined;
+/** A press whose request hasn't ended after this long (the 20 s limit, plus slack) is given up: no audio is coming. */
+const PUSH_GUARD_MS = 25_000;
 
 const isMac = process.platform === "darwin";
 const isWindows = process.platform === "win32";
@@ -363,7 +404,7 @@ const modelDir = () => parakeetDir(deps!.dir);
 const ready = () => !!deps && modelsReady(modelDir(), PARAKEET_FILES);
 const running = () => workerReady && captureStarted;
 
-function phase(): VoiceListenPhase {
+function phaseIf(run: boolean): VoiceListenPhase {
   return listenPhase(settings, {
     windows: isWindows,
     modelsReady: ready(),
@@ -371,9 +412,71 @@ function phase(): VoiceListenPhase {
     screenLocked: power.screenLocked,
     asleep: power.asleep,
     failed,
-    running: running(),
+    running: run,
     now: Date.now(),
   });
+}
+
+function phase(): VoiceListenPhase {
+  return phaseIf(running());
+}
+
+/** Whether the mic should be open: listening for "Hey Chief" (once running), or during a press. */
+function micTarget(): boolean {
+  return micWanted(phaseIf(true), push.pushing);
+}
+
+/** Tell the microphone window to open or close the mic when that changed. */
+function syncMic(): void {
+  const want = micTarget();
+  if (want === micOpen || !captureWin || captureWin.isDestroyed()) return;
+  micOpen = want;
+  if (!want) {
+    micLive = false;
+    // closed before any sound came (a press cancelled at once): that isn't a silent microphone
+    if (!audioSeen && audioWatchdog) {
+      clearTimeout(audioWatchdog);
+      audioWatchdog = undefined;
+    }
+  }
+  captureWin.webContents.send("voice:mic", want);
+}
+
+const push = new PushController({
+  now: () => Date.now(),
+  canPress: () =>
+    canPushNow({ ready: !!deps, suspended, running: running(), enabled: settings.enabled, pushToTalk: settings.pushToTalk, engineWanted: engineWanted(phase(), settings), enrolling: !!enrolling }),
+  toWorker: (m) => toWorker(m),
+  setMic: () => syncMic(),
+  keys: {
+    get alive() {
+      return !!pushKeys?.alive;
+    },
+    watch: (vks, onUp) => (pushKeys ? pushKeys.watch(vks, onUp) : onUp()),
+    cancel: () => pushKeys?.cancel(),
+  },
+  vks: () => acceleratorKeys(settings.pushToTalkKeys) ?? [],
+  onPush: () => {
+    if (pushGuard) clearTimeout(pushGuard);
+    pushGuard = setTimeout(() => cancelPush(true), PUSH_GUARD_MS);
+    pushGuard.unref?.();
+    devLog("push", "");
+    deps?.onPush?.();
+  },
+});
+
+function clearPushGuard(): void {
+  if (pushGuard) clearTimeout(pushGuard);
+  pushGuard = undefined;
+}
+
+/** End a press early. `tellPage`: no heard or missed will come for it, so the page is told it was missed. */
+function cancelPush(tellPage: boolean): void {
+  clearPushGuard();
+  if (!push.pushing) return;
+  push.cancel();
+  pillEnded();
+  if (tellPage) deps?.onMissed({ followUp: false, at: Date.now(), pushed: true });
 }
 
 function messageFor(p: VoiceListenPhase): string {
@@ -390,6 +493,10 @@ function messageFor(p: VoiceListenPhase): string {
       return micFallback ? MIC_FALLBACK : LISTENING_MESSAGE;
     case "muted":
       return settings.muteUntil === -1 ? "Muted until you turn it back on." : "Muted for a while.";
+    case "push-only":
+      return "Push-to-talk only";
+    case "idle":
+      return "Voice is on, but nothing starts it";
     case "locked":
       return "Paused while the screen is locked.";
     case "error":
@@ -405,6 +512,7 @@ export function voiceListenStatus(): VoiceListenStatus {
   if (p === "downloading") s.progress = progress;
   if (p === "muted" && settings.muteUntil > 0) s.mutedUntil = settings.muteUntil;
   if (p === "error" && isWindows && failedDownload) s.retry = "download";
+  if (pushAccel) Object.assign(s, pushStatus(pushRegistered, pushAccel, !helperDead));
   return s;
 }
 
@@ -435,6 +543,7 @@ function playChime(kind: "wake" | "turn"): void {
 
 function emit(force = false): void {
   if (!deps) return;
+  syncMic();
   const s = voiceListenStatus();
   const key = JSON.stringify(s);
   if (!force && key === lastStatus) return;
@@ -460,6 +569,7 @@ function toWorker(msg: ToWorker): void {
 }
 
 function stopEngine(): void {
+  cancelPush(true);
   gen++;
   discardEnroll = 0;
   pillEnded(); // whatever was being heard is lost
@@ -470,6 +580,8 @@ function stopEngine(): void {
   captureWin = null;
   workerReady = false;
   captureStarted = false;
+  micOpen = null;
+  micLive = false;
   audioSeen = false;
   audioFormatError = false;
   micFallback = false;
@@ -563,7 +675,8 @@ function launch(d: Deps): void {
   const w = utilityProcess.fork(path.join(__dirname, "voice-worker.cjs"), [], { serviceName: "Clowder voice" });
   worker = w;
   const armWatchdog = () => {
-    if (myGen !== gen || !shouldArmAudioWatchdog({ workerReady, captureStarted, audioSeen, armed: !!audioWatchdog })) return;
+    // only once the mic is really open: with push-to-talk only, it opens at the first press
+    if (myGen !== gen || !shouldArmAudioWatchdog({ workerReady, captureStarted: captureStarted && micLive, audioSeen, armed: !!audioWatchdog })) return;
     audioWatchdog = setTimeout(() => {
       audioWatchdog = undefined;
       if (myGen === gen && !audioSeen) fail(noAudioMessage(audioFormatError));
@@ -578,6 +691,7 @@ function launch(d: Deps): void {
       sentWords = ""; // a new worker has no list yet
       sendWords();
       sendAudioSetting();
+      toWorker({ type: "wake-word", on: settings.wakeWord });
       refreshStartApps();
       if (speaking) toWorker({ type: "speaking", on: true });
       armWatchdog();
@@ -592,7 +706,16 @@ function launch(d: Deps): void {
       refreshStartApps();
       playChime("wake");
       deps?.onWake();
+    } else if (m.type === "push-listening") {
+      // the press is being heard: the same chime and pill as a wake (the page was told at the press)
+      pillWake();
+      sendWords();
+      playChime("wake");
     } else if (m.type === "heard") {
+      if (m.pushed) {
+        clearPushGuard();
+        push.heardOrNothing();
+      }
       const myStops = stops;
       const wanted = () => myGen === gen && myStops === stops;
       type Got = Awaited<ReturnType<typeof cloudHeard>>;
@@ -604,7 +727,7 @@ function launch(d: Deps): void {
           devLog("recognition", r.cloud.fellBack ? `this PC (${r.cloud.why ?? "?"})` : `cloud ${r.cloud.ms} ms`);
         }
         pillEnded();
-        deps?.onHeard({ text: r.text, seconds: m.seconds, followUp: m.followUp, at, voice: m.voice, score: m.score, endedMs: m.endedMs, wakeConfirmed: m.wakeConfirmed });
+        deps?.onHeard({ text: r.text, seconds: m.seconds, followUp: m.followUp, at, voice: m.voice, score: m.score, endedMs: m.endedMs, wakeConfirmed: m.wakeConfirmed, ...(m.pushed ? { pushed: true as const } : {}) });
       };
       if (!m.audio) {
         heardOrder.add<Got>({ text: m.text }, deliver);
@@ -629,8 +752,12 @@ function launch(d: Deps): void {
       else if (m.type === "enroll-failed") settleEnroll({ ok: false, message: m.message });
       else enrolled(m.vector, m.seconds);
     } else if (m.type === "nothing") {
+      if (m.pushed) {
+        clearPushGuard();
+        push.heardOrNothing();
+      }
       pillEnded();
-      deps?.onMissed({ followUp: m.followUp, at: Date.now(), heard: m.heard });
+      deps?.onMissed({ followUp: m.followUp, at: Date.now(), heard: m.heard, ...(m.pushed ? { pushed: true as const } : {}) });
     } else if (m.type === "error") {
       lastWorkerMessage = m.message;
       if (m.message === AUDIO_FORMAT_ERROR) audioFormatError = true;
@@ -670,8 +797,10 @@ function launch(d: Deps): void {
   wc.setWindowOpenHandler(() => ({ action: "deny" }));
   const onStarted = (e: Electron.IpcMainEvent, info: unknown) => {
     if (myGen !== gen || e.sender !== wc) return;
-    captureStarted = true;
-    micFallback = !!info && typeof info === "object" && (info as { fallback?: unknown }).fallback === true;
+    captureStarted = true; // ready; with the mic open unless it said paused (reported again each time it opens)
+    const o = info && typeof info === "object" ? (info as { fallback?: unknown; paused?: unknown }) : {};
+    micLive = o.paused !== true && micOpen !== false;
+    if (micLive) micFallback = o.fallback === true;
     armWatchdog();
     emit();
   };
@@ -698,7 +827,8 @@ function launch(d: Deps): void {
     if (myGen === gen) fail("The microphone window couldn't start.");
   });
   const url = new URL("file:///" + path.join(root, "electron", "voice-capture.html").replace(/\\/g, "/").replace(/^\/+/, ""));
-  url.search = `?device=${encodeURIComponent(settings.deviceId)}&label=${encodeURIComponent(settings.deviceLabel)}`;
+  micOpen = micTarget();
+  url.search = `?device=${encodeURIComponent(settings.deviceId)}&label=${encodeURIComponent(settings.deviceLabel)}&mic=${micOpen ? 1 : 0}`;
   void win.loadURL(url.toString()).catch(() => undefined);
 }
 
@@ -794,12 +924,70 @@ function evaluate(): void {
     return;
   }
   const p = phase();
-  const want = p === "starting" || p === "listening";
+  const want = engineWanted(p, settings);
+  if (push.pushing && !push.canPressNow()) cancelPush(true); // locked, asleep or turned off mid-press
   if (want && !worker) startEngine();
   if (!want && worker) stopEngine();
   armMuteTimer();
   syncShortcut();
+  syncPush();
   emit();
+}
+
+/** The push-to-talk shortcut and its release helper: on while a press could start a request. */
+function syncPush(): void {
+  const want = !suspended && settings.enabled && settings.pushToTalk && engineWanted(phase(), settings) ? settings.pushToTalkKeys : "";
+  if (want !== pushAccel) {
+    const { globalShortcut } = electron();
+    if (pushAccel && pushRegistered) {
+      try {
+        globalShortcut.unregister(pushAccel);
+      } catch {
+        // already gone
+      }
+    }
+    pushAccel = want;
+    pushRegistered = true;
+    if (want) {
+      try {
+        pushRegistered = globalShortcut.register(want, () => push.press());
+      } catch {
+        pushRegistered = false;
+      }
+    }
+  }
+  const helperWanted = pushHelperWanted(want, pushRegistered);
+  if (helperWanted && !pushKeys && !helperRestart) {
+    const k = new PushKeys();
+    pushKeys = k;
+    k.onExit = () => {
+      if (pushKeys !== k) return; // our own stop
+      helperDead = true;
+      push.helperExited();
+      // started again after a moment, a few times a minute; meanwhile every press is a tap
+      if (helperRestarts.allow()) {
+        helperRestart = setTimeout(() => {
+          helperRestart = undefined;
+          if (pushKeys !== k) return; // turned off meanwhile
+          pushKeys = null;
+          k.dispose();
+          syncPush();
+          emit();
+        }, 1000);
+        helperRestart.unref?.();
+      }
+      emit();
+    };
+    helperDead = !k.start();
+  } else if (!helperWanted && pushKeys) {
+    const k = pushKeys;
+    pushKeys = null;
+    helperDead = false;
+    if (helperRestart) clearTimeout(helperRestart);
+    helperRestart = undefined;
+    helperRestarts = new RestartBudget(3, 60_000, () => Date.now());
+    k.dispose();
+  }
 }
 
 function armMuteTimer(): void {
@@ -933,6 +1121,9 @@ export async function setVoiceListenSettings(patch: Partial<VoiceListenSettings>
   }
   save();
   if (settings.recognition !== before.recognition) sendAudioSetting();
+  if (settings.wakeWord !== before.wakeWord && workerReady) toWorker({ type: "wake-word", on: settings.wakeWord });
+  // turned off mid-press: the request is dropped and the mic closes
+  if (!settings.enabled || !settings.pushToTalk || (before.wakeWord && !settings.wakeWord) || settings.pushToTalkKeys !== before.pushToTalkKeys) cancelPush(true);
   if (deviceChanged && worker) stopEngine();
   if (settings.showPill !== before.showPill) warmVoicePill(phase() === "listening");
   if (settings.enabled && !ready() && !downloadAbort && failed === null) {
@@ -951,6 +1142,7 @@ export function muteVoiceListen(minutes: number | "forever" | "unmute"): void {
   else if (typeof minutes === "number" && Number.isFinite(minutes) && minutes > 0) until = Date.now() + Math.min(minutes, 24 * 60) * 60000;
   settings = { ...settings, muteUntil: until };
   save();
+  if (until !== 0) cancelPush(true);
   evaluate();
 }
 
@@ -988,8 +1180,8 @@ export function setVoiceSpeaking(on: boolean): void {
 
 export function openVoiceFollowUp(): void {
   devLog("follow-up window", workerReady ? "opened" : "dropped (worker not ready)");
-  if (!workerReady) {
-    // muted, locked or restarting: the page must not wait for an answer that can't come
+  if (!workerReady || !micTarget()) {
+    // muted, locked, restarting or push-to-talk only (the mic is closed): the page must not wait for an answer that can't come
     deps?.onMissed({ followUp: true, at: Date.now() });
     return;
   }
@@ -1002,6 +1194,7 @@ export function stopVoice(): void {
   if (!deps) return;
   stops++;
   devLog("stop", "");
+  cancelPush(false); // onStop tells the page
   if (workerReady) toWorker({ type: "cancel" });
   deps.onStop();
   pillEnded();
@@ -1029,6 +1222,7 @@ export function stopVoiceListen(): void {
   muteTimer = undefined;
   downloadAbort?.abort();
   stopEngine();
+  syncPush(); // suspended: the push shortcut and its helper go too
   if (shortcutOn) {
     try {
       electron().globalShortcut.unregister(SHORTCUT);

@@ -18,7 +18,7 @@ import {
   type ConvState,
 } from "../lib/voiceConversation";
 import { prepareSpeech, speak, stopSpeaking } from "../lib/voice";
-import { endsSentence, nextToSay } from "../lib/speakEarly";
+import { endsSentence, nextToSay, readySentences } from "../lib/speakEarly";
 import type { Bot, Thread } from "../types";
 import {
   cancelVoiceWork,
@@ -35,7 +35,8 @@ import { answerNoteFor, judgedVoice, missAudited, missLine, refusalLine, voiceGa
 import type { RepeatBack, VoiceHeard } from "../lib/voiceListen";
 import { isVoiceCard, voiceWork } from "../lib/voiceWork";
 import { pillView } from "../lib/voicePill";
-import { currentStep } from "../lib/stepLabels";
+import { currentStepOf } from "../lib/stepLabels";
+import { TAP_LINE, nextProgress, progressWords } from "../lib/voiceProgress";
 import { TimingRun } from "../lib/voiceTiming";
 import { resolveModel } from "../lib/providers";
 import { haltVoiceTasks } from "./tasks";
@@ -117,6 +118,18 @@ export function answerVoice(): () => void {
 
   /** requests sent: one sent after a reply started being spoken drops the rest of that reply */
   let sends = 0;
+  /** the engine's latest phase: with push-to-talk only, no reply window can hear anything */
+  let phaseNow = "listening";
+  /** a card whose question a push-to-talk press cut short: asked again once the press is dealt with */
+  let cutByPush: string | null = null;
+  /** spoken progress for the latest request (src/lib/voiceProgress.ts); reset when a request is sent */
+  let progress = { said: 0, lastAt: null as number | null, last: null as string | null, tapSaid: false };
+  /** "Say what it's doing", as read with the other settings for the latest thing heard */
+  let sayProgress = true;
+  let progressTimer: ReturnType<typeof setInterval> | undefined;
+  let progressPending = false;
+  /** a push-to-talk press is being heard or decided: every line waits for it (the spec's "holds every sentence") */
+  let pressHeld = false;
   /**
    * Replies spoken while they're still being written (src/lib/speakEarly.ts): what was said or queued, and the
    * chain of sentences (false once one was cut short or dropped).
@@ -163,16 +176,69 @@ export function answerVoice(): () => void {
   let pillTimer: ReturnType<typeof setTimeout> | undefined;
 
   /** `again`: answer the engine even if the view is the same, so the pill knows this page is alive. */
-  function showPill(again = false): void {
-    clearTimeout(pillTimer);
-    pillTimer = undefined;
-    if (stopped) return;
+  /** The work behind the voice thread now, and whether it waits for a card to be clicked. */
+  function workNow() {
     const s = getState();
     const chief = chiefOf(s);
     const voice = chief && voiceThreadOf(s, chief.id);
     const work = voice ? voiceWork(s.threads, (id) => isRunning(s, id), voice.id) : [];
-    const quietMs = Date.now() - pill.quietSince;
     const waitsForTap = !asking && !cards.length && work.some((id) => s.threads[id]!.messages.some((m) => m.body.kind === "approval" && m.body.status === "pending" && isApprovalLive(m.id)));
+    return { s, voice, work, waitsForTap };
+  }
+
+  /** The step the pill shows, as a spoken line (named when a teammate's thread is doing it). */
+  function progressLine(): string | null {
+    const { s, voice, work, waitsForTap } = workNow();
+    if (!voice || !work.length) return null;
+    if (waitsForTap) return TAP_LINE;
+    const step = currentStepOf(work.map((id) => s.threads[id]!));
+    if (!step) return null;
+    const botId = step.threadId === voice.id ? undefined : s.threads[step.threadId]?.botId;
+    return progressWords(step.label, botId ? s.bots.find((b) => b.id === botId)?.name : undefined);
+  }
+
+  /** Say the current step when nothing has been said for a while (and nobody is talking or being asked). */
+  function checkProgress(): void {
+    if (stopped || progressPending || !sayProgress || current || asking || cards.length || running) return;
+    if (pill.collecting || pill.replyWindow || pill.deciding || !quiet()) return;
+    const line = nextProgress({ now: Date.now(), quietSince: pill.quietSince, lastAt: progress.lastAt, said: progress.said, last: progress.last, line: progressLine(), tapSaid: progress.tapSaid });
+    if (!line) return;
+    progressPending = true;
+    const chief = chiefOf(getState());
+    prepareSpeech(line, chief?.voice || undefined); // a natural voice makes it meanwhile
+    const t = setTimeout(() => {
+      timers.delete(t);
+      // "Say what it's doing" may have been turned off since the request was heard: read it fresh (rare: three a request)
+      void voiceApi
+        .get()
+        .then(
+          (s) => s.settings.sayProgress !== false,
+          () => sayProgress,
+        )
+        .then((on) => {
+          sayProgress = on;
+          progressPending = false;
+          // the step may have moved on, or something else started, while it was being made
+          if (!on || stopped || current || asking || pill.collecting || pill.deciding || progressLine() !== line) return;
+          progress = { said: progress.said + 1, lastAt: Date.now(), last: line, tapSaid: progress.tapSaid || line === TAP_LINE };
+          void say(line).then(() => nextCard());
+        });
+    }, PILL_EVERY_MS);
+    timers.add(t);
+  }
+
+  function showPill(again = false): void {
+    clearTimeout(pillTimer);
+    pillTimer = undefined;
+    if (stopped) return;
+    const { s, work, waitsForTap } = workNow();
+    const quietMs = Date.now() - pill.quietSince;
+    // looked at at least once a second while there is work
+    if (work.length && !progressTimer) progressTimer = setInterval(checkProgress, 250);
+    else if (!work.length && progressTimer) {
+      clearInterval(progressTimer);
+      progressTimer = undefined;
+    }
     const view = pillView({
       flash: pill.flash,
       asking: asking ? (questions.get(asking) ?? null) : null,
@@ -180,7 +246,7 @@ export function answerVoice(): () => void {
       collecting: pill.collecting,
       replyWindow: pill.replyWindow,
       heard: pill.heard,
-      step: waitsForTap ? "Waiting for your OK in Clowder…" : currentStep(work.map((id) => s.threads[id]!)),
+      step: waitsForTap ? "Waiting for your OK in Clowder…" : (currentStepOf(work.map((id) => s.threads[id]!))?.label ?? null),
       working: work.length > 0 || pill.deciding || pill.sending > 0 || running > 0,
       quietMs,
     });
@@ -221,6 +287,20 @@ export function answerVoice(): () => void {
 
   /** Speak one line with the wake word ignored meanwhile. Resolves true if it played to the end. */
   async function say(text: string): Promise<boolean> {
+    if (pressHeld) {
+      // a press is being heard: wait for it; a new request it made, or a stop, drops this line
+      const before = { sends, stops };
+      for (let waited = 0; pressHeld && waited < EARLY_WAIT_MS; waited += PILL_EVERY_MS) {
+        await new Promise<void>((resolve) => {
+          const t = setTimeout(() => {
+            timers.delete(t);
+            resolve();
+          }, PILL_EVERY_MS);
+          timers.add(t);
+        });
+      }
+      if (stopped || sends !== before.sends || stops !== before.stops) return false;
+    }
     const token = ++seq;
     current = token;
     const t0 = Date.now();
@@ -301,6 +381,7 @@ export function answerVoice(): () => void {
         }
         const threadId = voiceThreadId(chief);
         sends++;
+        progress = { said: 0, lastAt: null, last: null, tapSaid: false };
         interrupt("send");
         stopSpeaking(); // also between sentences: what was made ahead for the last reply isn't wanted
         startTiming(chief, a.stage === "restate" ? "restate" : "act");
@@ -347,12 +428,30 @@ export function answerVoice(): () => void {
         return;
       }
       case "followUp":
+        if (phaseNow === "push-only") {
+          awaitPress();
+          return;
+        }
         voiceApi.followUp();
         pill.replyWindow = true;
         pillBusy();
         showPill();
         return;
     }
+  }
+
+  /**
+   * Push-to-talk only: the mic is closed, so no reply window; a press answers what was asked. Unused, it passes
+   * like a reply window would.
+   */
+  function awaitPress(): void {
+    const asked = conv;
+    const t = setTimeout(() => {
+      timers.delete(t);
+      if (stopped || conv !== asked || pill.collecting || pill.deciding) return;
+      feed({ kind: "missed", followUp: true });
+    }, CONV_STALE_MS);
+    timers.add(t);
   }
 
   /** End the speech, the questions and everything the requests started. Nothing is said about it. */
@@ -390,7 +489,7 @@ export function answerVoice(): () => void {
       questions.set(id, question);
     }
     if (asking !== id || stopped) return; // answered on screen while the question was being written
-    if (!again && (current || running || !quiet())) {
+    if (!again && (current || running || !quiet() || pressHeld || pill.collecting || pill.deciding)) {
       // something started talking or a new request came in while the question was being written: wait
       trace("ask card: wait", id, { current, running, conv: conv.awaiting });
       asking = null;
@@ -405,7 +504,14 @@ export function answerVoice(): () => void {
       feed({ kind: "approvalClosed", messageId: id });
       nextCard();
     } else if (ended) feed({ kind: "approvalAsked", messageId: id });
-    else asking = null; // cut short (Esc, or something newer was said): the card stays on screen
+    else {
+      asking = null; // cut short (Esc, or something newer was said): the card stays on screen
+      if (cutByPush === id) {
+        // cut by a press: never dropped; asked again once the press is dealt with
+        cutByPush = null;
+        cards.unshift(id);
+      }
+    }
   }
 
   /** No repeat-back, follow-up window or other question is waiting on the user. */
@@ -416,7 +522,8 @@ export function answerVoice(): () => void {
   let retry: ReturnType<typeof setTimeout> | undefined;
   /** Ask the oldest waiting card, once nothing else is being asked or said and no answer is awaited. */
   function nextCard(): void {
-    if (asking || current || running || stopped || !cards.length) return;
+    // not over the user talking (heard or missed calls this again)
+    if (asking || current || running || stopped || !cards.length || pill.collecting || pill.deciding) return;
     if (!quiet()) {
       // look again once the state would count as stale, in case no event arrives before then
       if (!retry) {
@@ -531,7 +638,7 @@ export function answerVoice(): () => void {
       const text = m.body.text ?? "";
       // after a tool, what the model wrote before it is finished: so is a sentence that ends the text so far
       const settled = !!m.tools?.length && endsSentence(text);
-      for (const s of nextToSay(text, settled, e.spoken)) {
+      for (const s of nextToSay(text, settled, e.spoken, { short: true })) {
         e.spoken.push(s);
         trace("say early", m.id, s.slice(0, 70));
         void queueSay(m.id, e, s);
@@ -571,10 +678,14 @@ export function answerVoice(): () => void {
       const e = early.get(m.id);
       early.delete(m.id);
       let spoken: Promise<boolean>;
-      if (!e?.spoken.length) spoken = say(text);
+      if (!e?.spoken.length) {
+        // read in its spoken form: a list stops after three items, asides aren't read
+        const short = readySentences(text, true, { short: true }).join(" ");
+        spoken = short ? say(short) : Promise.resolve(true);
+      }
       else {
         e.final = true;
-        const rest = nextToSay(m.body.kind === "text" ? (m.body.text ?? "") : "", true, e.spoken);
+        const rest = nextToSay(m.body.kind === "text" ? (m.body.text ?? "") : "", true, e.spoken, { short: true });
         spoken = rest.length ? queueSay(m.id, e, rest.join(" ")) : e.chain;
       }
       void spoken.then((ended) => {
@@ -599,21 +710,24 @@ export function answerVoice(): () => void {
     if (stopped) return;
     mode = check.repeatBack;
     const said = isStopCommand(h.text) ? "stop" : classifyAnswer(h.text);
-    const voice = judgedVoice({ said, voice: h.voice, score: h.score, seconds: h.seconds });
-    const answering = conv.awaiting === "approval" && h.followUp;
+    // a press while an answer is awaited is that answer, like a reply said in the window
+    const followUp = h.followUp || (h.pushed === true && !quiet());
+    // a short yes/no in a reply window with no card follows the request's voice
+    const voice = judgedVoice({ said, voice: h.voice, score: h.score, seconds: h.seconds, replyWindow: followUp && conv.awaiting !== "approval" });
+    const answering = conv.awaiting === "approval" && followUp;
     const g = voiceGate({
       said,
       answering,
       // a yes/no to the repeat-back is an answer, not a new request
-      newRequest: conv.awaiting === "none" || conv.awaiting === "again" || !h.followUp || said === "other",
+      newRequest: conv.awaiting === "none" || conv.awaiting === "again" || !followUp || said === "other",
       voice,
       score: h.score,
       requestVoice,
       hasPrint: check.hasPrint,
       strictness: check.strictness,
       category: conv.awaiting === "approval" ? cardInfo.get(conv.messageId)?.confirm : undefined,
-      woken: !h.followUp,
-      again: h.followUp && conv.awaiting === "again",
+      woken: !followUp,
+      again: followUp && conv.awaiting === "again",
     });
     trace("voice check", { voice, score: h.score, said, answering, requestVoice, gate: g.kind });
     requestVoice = g.requestVoice;
@@ -632,7 +746,7 @@ export function answerVoice(): () => void {
       void window.desktop?.audit?.voice({ threadId, summary: "Voice request: " + h.text + " " + g.note, outcome: "denied" }).catch(() => undefined);
       return feed({ kind: "notOwner", line: refusalLine(s.prefs.displayName) });
     }
-    feed({ kind: "heard", text: h.text, followUp: h.followUp, mode, wakeConfirmed: h.wakeConfirmed });
+    feed({ kind: "heard", text: h.text, followUp, mode, wakeConfirmed: h.wakeConfirmed });
   }
 
   const offWake = api.onWake(() => {
@@ -643,16 +757,49 @@ export function answerVoice(): () => void {
     pillBusy();
     showPill(true);
   });
+  // push-to-talk: like a wake, but told before any audio is collected. A reply being spoken stops and the rest
+  // of it is dropped; anything else waits until the press is heard (or nothing was said). Work carries on.
+  const offPush = api.onPush(() => {
+    clearTimeout(flashTimer);
+    pill.flash = null;
+    if (current) {
+      sends++;
+      if (asking) cutByPush = asking;
+      interrupt("push-to-talk");
+    }
+    pressHeld = true;
+    pill.collecting = true;
+    pill.replyWindow = false;
+    pillBusy();
+    showPill(true);
+  });
   // muted, locked or restarting: nothing is being heard any more, and no heard or missed will come
+  let statusSeen = false;
   const offStatus = api.onStatus((s) => {
+    statusSeen = true;
+    const was = phaseNow;
+    phaseNow = s.phase;
     if (s.phase === "listening") return;
-    const waiting = pill.replyWindow;
-    if (pill.collecting || waiting) pillHeard();
-    if (waiting) feed({ kind: "missed", followUp: true });
+    // on a change of phase only: with push-to-talk only (or muted) a press is heard without "listening"
+    if (s.phase !== was) {
+      pressHeld = false;
+      const waiting = pill.replyWindow;
+      if (pill.collecting || waiting) pillHeard();
+      if (waiting) feed({ kind: "missed", followUp: true });
+    }
     // always answered: the host takes the pill (and Esc twice) away when the engine stops, unless this page
     // says there is still work behind it
     showPill(true);
   });
+  // a page loaded after the phase last changed hears no status (push-only would open reply windows that hear
+  // nothing): read it once
+  void voiceApi.get().then(
+    (s) => {
+      if (!statusSeen && s.status?.phase) phaseNow = s.status.phase;
+      sayProgress = s.settings?.sayProgress !== false;
+    },
+    () => undefined,
+  );
   const offHeard = api.onHeard((h) => {
     pillHeard();
     pill.heard = h.text;
@@ -669,7 +816,10 @@ export function answerVoice(): () => void {
     void voiceApi
       .get()
       .then(
-        (s) => ({ hasPrint: s.status.voiceprint === true, strictness: s.settings.strictness ?? "normal", repeatBack: s.settings.repeatBack ?? "strict" }),
+        (s) => {
+          sayProgress = s.settings.sayProgress !== false;
+          return { hasPrint: s.status.voiceprint === true, strictness: s.settings.strictness ?? "normal", repeatBack: s.settings.repeatBack ?? "strict" };
+        },
         () => ({ hasPrint: false, strictness: "normal" as Strictness, repeatBack: "strict" as RepeatBack }),
       )
       .then((check) => {
@@ -677,13 +827,16 @@ export function answerVoice(): () => void {
       })
       .finally(() => {
         pill.deciding = false;
+        if (h.pushed) pressHeld = false; // decided: a new request has been sent by now (lines before it are dropped)
+        nextCard(); // a card held while this was being heard
         showPillSoon();
       });
   });
   const offMissed = api.onMissed((m) => {
+    if (m.pushed) pressHeld = false;
     pillHeard();
     if (!m.followUp) flash("missed"); // a reply window that passes unused is not a miss
-    if (missAudited(m.followUp)) {
+    if (!m.pushed && missAudited(m.followUp)) {
       // counted by scripts/voice-report.mjs as a possible false wake
       const s = getState();
       const chief = chiefOf(s);
@@ -694,6 +847,7 @@ export function answerVoice(): () => void {
     showPill(true);
   });
   const offStop = api.onStop(() => {
+    pressHeld = false;
     pillHeard();
     pill.deciding = false;
     conv = INITIAL;
@@ -715,6 +869,7 @@ export function answerVoice(): () => void {
     clearTimeout(soon);
     voiceApi.pill(null);
     offWake();
+    offPush();
     offStatus();
     offStop();
     window.removeEventListener("keydown", onKey);
@@ -722,6 +877,7 @@ export function answerVoice(): () => void {
     offMissed();
     offStore();
     for (const t of timers) clearTimeout(t);
+    clearInterval(progressTimer);
     if (current) {
       current = 0;
       stopSpeaking();

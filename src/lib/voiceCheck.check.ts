@@ -19,6 +19,18 @@ assert.equal(judgedVoice({ ...heardYes, seconds: 3 }), "no-match", "long enough 
 assert.equal(judgedVoice({ ...heardYes, said: "other" }), "no-match", "a request isn't a yes, however short");
 assert.equal(judgedVoice({ ...heardYes, voice: "match", score: 0.7 }), "match");
 assert.equal(judgedVoice({ ...heardYes, voice: "unknown", score: null }), "unknown");
+// 19 Dec: a one-word "yes" in the reply window scored 0.18 and got "Sorry, I only take requests from …". In a reply
+// window with no card, a short yes or no can't be judged whatever its score: it follows the request it answers
+assert.equal(judgedVoice({ ...heardYes, score: 0.18, replyWindow: true }), "unknown");
+assert.equal(judgedVoice({ ...heardYes, said: "no", score: 0.1, replyWindow: true }), "unknown");
+assert.equal(judgedVoice({ ...heardYes, score: 0.18, seconds: 3, replyWindow: true }), "no-match", "long enough to judge");
+assert.equal(judgedVoice({ ...heardYes, said: "other", score: 0.18, replyWindow: true }), "no-match", "a request is judged");
+assert.equal(judgedVoice({ ...heardYes, score: 0.18 }), "no-match", "a card's yes keeps the stricter rule");
+{
+  const g = voiceGate({ said: "yes", answering: false, newRequest: false, voice: judgedVoice({ ...heardYes, score: 0.18, replyWindow: true }), score: 0.18, requestVoice: "match", hasPrint: true, strictness: "strict", woken: false, again: false });
+  assert.equal(g.kind, "pass", "Only me: the reply-window yes goes through");
+  assert.equal(g.requestVoice, "match");
+}
 // it then follows whoever made the request
 for (const [requestVoice, verdict] of [["match", "approve"], ["no-match", "ask-again"], ["unknown", "ask-again"]] as const)
   assert.equal(answerVerdict({ answer: "yes", voice: judgedVoice(heardYes), requestVoice, hasPrint: true, strictness: "normal" }), verdict);

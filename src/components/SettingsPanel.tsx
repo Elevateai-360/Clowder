@@ -44,6 +44,7 @@ import { createCrew, deleteCrew, inviteCrewmate, leaveCrew, refreshCrewPlan, rem
 import { beginPayment, isNoCredits, PaymentWaitingRow, useCredits } from "./PaymentWaiting";
 import { exportSnapshot, importSnapshot, resetAll, setUi, useApp } from "../state/store";
 import { groqReady } from "../lib/voiceListen";
+import { judgeModelLabel, pickJudge } from "../lib/riskJudge";
 import type { Features, Theme } from "../types";
 import { BotApiSettings } from "./VoiceAndApi";
 import { TailscaleSettings } from "./TailscaleSettings";
@@ -1702,5 +1703,6 @@ function StorageSection() {
 /** Voice settings, with whether cloud recognition can be chosen (a Groq account connected and on). */
 function VoiceSettings() {
   const cloudReady = useApp((s) => !!groqReady(s.connections));
-  return <VoiceSection cloudReady={cloudReady} />;
+  const judgeLabel = useApp((s) => judgeModelLabel(pickJudge(s.connections)));
+  return <VoiceSection cloudReady={cloudReady} judgeLabel={judgeLabel} />;
 }

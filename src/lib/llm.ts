@@ -20,6 +20,8 @@ export interface StreamArgs {
   system: string;
   turns: ChatTurn[];
   thinking: ThinkingLevel;
+  /** OpenAI-style servers: send `reasoning_effort` (dropped and retried once if the server refuses it). Chats leave it unset. */
+  reasoningEffort?: "low" | "medium" | "high";
   signal: AbortSignal;
   onText: (delta: string) => void;
   /** tools this run may use */
@@ -348,6 +350,7 @@ async function streamOpenAI(args: StreamArgs): Promise<StreamResult> {
     ? clientTools.map((t) => ({ type: "function", function: { name: t.name, description: t.description, parameters: t.schema } }))
     : undefined;
   let includeUsage = true;
+  let effort = args.reasoningEffort;
   const history = (calls: boolean): OpenAIMessage[] => [
     { role: "system", content: args.system },
     ...withCalls(args.turns, clientTools, calls).flatMap((t): OpenAIMessage[] => [
@@ -380,6 +383,7 @@ async function streamOpenAI(args: StreamArgs): Promise<StreamResult> {
           model: args.modelId,
           stream: true,
           ...(includeUsage ? { stream_options: { include_usage: true } } : {}),
+          ...(effort ? { reasoning_effort: effort } : {}),
           ...(toolSpecs ? { tools: toolSpecs } : {}),
           messages,
         }),
@@ -393,6 +397,11 @@ async function streamOpenAI(args: StreamArgs): Promise<StreamResult> {
     if (!res.ok) {
       const detail = await readError(res);
       // compatible servers vary: retry once without the optional parts they reject
+      if (res.status === 400 && effort && /reasoning/i.test(detail)) {
+        effort = undefined;
+        step--;
+        continue;
+      }
       if (res.status === 400 && includeUsage && /stream_options|include_usage/i.test(detail)) {
         includeUsage = false;
         step--;

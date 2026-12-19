@@ -39,6 +39,14 @@ function make(after: ResumeAfter = 3) {
 }
 
 async function main() {
+  {
+    // the user's own input means the window may have changed: the risk judge's view of it is dropped (final review)
+    const jv = await import("./judgeView");
+    const { t } = make();
+    jv.noteRead(5, "Mail", ["[1] Button"]);
+    t.input("other", true);
+    assert.equal(jv.judgeView(5), null, "user input spoils the risk judge's view");
+  }
   // settings: anything unknown falls back to 3 s
   assert.equal(validResumeAfter(5), 5);
   assert.equal(validResumeAfter(0), 0);

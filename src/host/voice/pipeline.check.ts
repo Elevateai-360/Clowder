@@ -533,3 +533,104 @@ console.log("pipeline pause-after-wake checks passed");
   assert.equal(heardIn(t.events)[0]?.text, "20");
 }
 console.log("pipeline cancel checks passed");
+
+/* ---- push-to-talk: a key press starts a request without the wake word ---- */
+type Heard = Extract<PipelineEvent, { kind: "heard" }>;
+const pushHeard = (evs: PipelineEvent[]) => evs.filter((e): e is Heard => e.kind === "heard");
+// "Hey Chief" off: the spotter is never asked
+{
+  const t = make();
+  t.p.setWakeWord(false);
+  t.step({ wake: true });
+  t.step({ seg: 10 });
+  t.quiet(30);
+  assert.deepEqual(t.events, [], "no wake with the wake word off");
+  t.p.setWakeWord(true);
+  t.step({ wake: true });
+  assert.deepEqual(t.events, [{ kind: "wake" }]);
+}
+// a hold: silence doesn't end it; the release does, after the tail
+{
+  const t = make(() => "open notepad");
+  t.p.startPush();
+  t.step();
+  assert.deepEqual(t.events, [{ kind: "push-listening" }], "the first frame says audio is really arriving");
+  t.step({ seg: 10 });
+  t.quiet(20); // 2 s of silence while still held
+  assert.equal(pushHeard(t.events).length, 0, "silence doesn't end a hold");
+  t.p.endPush(true);
+  t.step(); // 100 ms: the tail isn't over
+  assert.equal(pushHeard(t.events).length, 0);
+  t.step(); // 200 ms ≥ 150 ms
+  const h = pushHeard(t.events)[0]!;
+  assert.equal(h.text, "open notepad");
+  assert.equal(h.pushed, true);
+  assert.equal(h.followUp, false);
+  assert.equal(h.wakeConfirmed, true, "a press needs no wake phrase");
+  assert.equal(t.events.filter((e) => e.kind === "push-listening").length, 1, "said once");
+}
+// a tap: released at once, the request ends by the normal quiet rule
+{
+  const t = make(() => "what time is it");
+  t.p.startPush();
+  t.p.endPush(false);
+  t.step({ seg: 10 });
+  t.quiet(9);
+  const h = pushHeard(t.events)[0]!;
+  assert.equal(h.text, "what time is it");
+  assert.equal(h.pushed, true);
+}
+// released with nothing said: nothing, marked as a press
+{
+  const t = make(() => "");
+  t.p.startPush();
+  t.quiet(3);
+  t.p.endPush(true);
+  t.quiet(2);
+  const n = t.events.find((e) => e.kind === "nothing");
+  assert.deepEqual(n, { kind: "nothing", followUp: false, pushed: true });
+}
+// a hold past the time limit ends there, cut
+{
+  const t = make(() => "keep talking");
+  t.p.startPush();
+  for (let i = 0; i < 210; i++) t.step({ seg: 1, speaking: true });
+  const h = pushHeard(t.events)[0]!;
+  assert.equal(h.pushed, true);
+  assert.equal(h.wakeConfirmed, false, "cut at the limit");
+}
+// speech starting during a press (a line that was already on its way) doesn't drop it: the press is still heard
+{
+  const t = make(() => "make it eight");
+  t.p.startPush();
+  t.step({ seg: 5 });
+  t.p.setSpeaking(true);
+  t.step({ seg: 5 });
+  t.p.endPush(true);
+  t.quiet(5);
+  const h = pushHeard(t.events);
+  assert.equal(h.length, 1, "still heard");
+  assert.equal(h[0]!.text, "make it eight");
+  assert.equal(h[0]!.pushed, true);
+}
+// a wake request is still dropped when speech starts (unchanged)
+{
+  const t = make();
+  t.step({ wake: true });
+  t.step({ seg: 10 });
+  t.p.setSpeaking(true);
+  t.quiet(12);
+  assert.equal(pushHeard(t.events).length, 0);
+}
+// endPush without a press is ignored, and a "Hey Chief" request isn't ended by it
+{
+  const t = make();
+  t.p.endPush(true);
+  t.step({ wake: true });
+  t.step({ seg: 10 });
+  t.p.endPush(true);
+  t.quiet(9);
+  assert.equal(pushHeard(t.events)[0]?.pushed, undefined, "a wake request isn't a press");
+  assert.equal(pushHeard(t.events).length, 1);
+}
+console.log("pipeline push checks passed");

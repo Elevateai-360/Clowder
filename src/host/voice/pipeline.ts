@@ -5,6 +5,7 @@
  */
 
 import { justAnOpening, looksFinished } from "../../lib/endOfSpeech";
+import { RELEASE_TAIL_MS } from "../../lib/pushToTalk";
 import { cosine, ENROLL_MIN_SECONDS, ENROLL_SECONDS, MIN_CHECK_SECONDS, voiceResult, type VoiceResult } from "../../lib/voiceCheck";
 
 export const SAMPLE_RATE = 16000;
@@ -42,9 +43,11 @@ export interface Engines {
 
 export type PipelineEvent =
   | { kind: "wake" }
-  | { kind: "heard"; text: string; seconds: number; followUp: boolean; voice: VoiceResult; score: number | null; endedMs: number; wakeConfirmed: boolean; /** the request audio, only while cloud recognition is on */ audio?: Float32Array }
+  /** the first audio frame after a push-to-talk press: it is really listening now */
+  | { kind: "push-listening" }
+  | { kind: "heard"; text: string; seconds: number; followUp: boolean; voice: VoiceResult; score: number | null; endedMs: number; wakeConfirmed: boolean; /** the request audio, only while cloud recognition is on */ audio?: Float32Array; /** started by push-to-talk */ pushed?: true }
   /** heard: the words after a wake, when there were any. Only ever the wake phrase itself: more would be a request */
-  | { kind: "nothing"; followUp: boolean; heard?: string }
+  | { kind: "nothing"; followUp: boolean; heard?: string; pushed?: true }
   | { kind: "enrolled"; vector: number[]; seconds: number }
   | { kind: "enroll-failed"; message: string };
 
@@ -86,7 +89,17 @@ export function hasWake(text: string): boolean {
 
 type State =
   | { mode: "listening" }
-  | { mode: "collecting"; since: number; parts: Float32Array[]; lastSpeech: number; endedAt: number; followUp: boolean; early: { parts: number; text: string } | null };
+  | {
+      mode: "collecting";
+      since: number;
+      parts: Float32Array[];
+      lastSpeech: number;
+      endedAt: number;
+      followUp: boolean;
+      early: { parts: number; text: string } | null;
+      /** push-to-talk: started by a press; held while the keys are down; ends at releaseAt (audio ms) after a hold */
+      push?: { held: boolean; releaseAt: number | null; announced: boolean };
+    };
 
 export class Pipeline {
   private state: State = { mode: "listening" };
@@ -97,6 +110,7 @@ export class Pipeline {
   private voiceprint: Float32Array | null = null;
   private enrolling: { since: number; parts: Float32Array[] } | null = null;
   private sendAudio = false;
+  private wakeWord = true;
 
   constructor(
     private readonly engines: Engines,
@@ -108,10 +122,33 @@ export class Pipeline {
   /** Chief is talking (or has stopped): the wake word is not heard meanwhile. */
   setSpeaking(on: boolean): void {
     this.speaking = on;
-    // a request or follow-up being collected now would pick up Clowder's own voice: drop it
-    if (on && this.state.mode === "collecting") this.back();
+    // a request or follow-up being collected now would pick up Clowder's own voice: drop it. Not a press: the
+    // user is holding the shortcut to be heard (a line already on its way is cut by the page; echo cancellation is on)
+    if (on && this.state.mode === "collecting" && !this.state.push) this.back();
     if (!on) this.echoUntil = this.audioMs + this.times.echoTailMs;
     this.engines.spotter.reset();
+  }
+
+  /** "Hey Chief" off: the spotter isn't asked while listening (only push-to-talk starts a request). */
+  setWakeWord(on: boolean): void {
+    this.wakeWord = on;
+    this.engines.spotter.reset();
+  }
+
+  /** Push-to-talk pressed: collect a request now, without a wake word, until the release (a hold) or silence (a tap). */
+  startPush(): void {
+    if (this.enrolling) return;
+    this.engines.vad.reset();
+    this.start(false);
+    if (this.state.mode === "collecting") this.state.push = { held: true, releaseAt: null, announced: false };
+  }
+
+  /** Push-to-talk released. A hold ends the request a moment later; a tap leaves it to end on silence. */
+  endPush(hold: boolean): void {
+    const s = this.state;
+    if (s.mode !== "collecting" || !s.push) return;
+    s.push.held = false;
+    if (hold) s.push.releaseAt = this.audioMs + RELEASE_TAIL_MS;
   }
 
   /** Listen for a reply without a wake word. */
@@ -176,7 +213,7 @@ export class Pipeline {
 
     if (s.mode === "listening") {
       // segments here ended before the wake: not part of the request
-      if (this.speaking || t <= this.echoUntil) return [];
+      if (this.speaking || t <= this.echoUntil || !this.wakeWord) return [];
       if (!this.engines.spotter.accept(frame)) return [];
       this.start(false);
       return [{ kind: "wake" }];
@@ -193,7 +230,22 @@ export class Pipeline {
     }
 
     const heard = s.parts.length > 0;
-    if (t - s.since >= this.times.maxMs) return [heard ? this.finish(s, true) : this.giveUp(s)];
+    const out: PipelineEvent[] = [];
+    if (s.push && !s.push.announced) {
+      s.push.announced = true;
+      out.push({ kind: "push-listening" });
+    }
+    if (t - s.since >= this.times.maxMs) return [...out, heard ? this.finish(s, true) : this.giveUp(s)];
+    if (s.push) {
+      if (s.push.releaseAt !== null && t >= s.push.releaseAt) return [...out, heard ? this.finish(s) : this.giveUp(s)];
+      // held: only the release (or the time limit) ends it
+      if (s.push.held || s.push.releaseAt !== null) return out;
+    }
+    return [...out, ...this.quietRules(s, t, heard)];
+  }
+
+  /** A request being collected ends when the user has stopped speaking long enough. */
+  private quietRules(s: Extract<State, { mode: "collecting" }>, t: number, heard: boolean): PipelineEvent[] {
     if (heard) {
       if (this.engines.vad.speaking()) return [];
       const quiet = t - s.lastSpeech;
@@ -236,7 +288,18 @@ export class Pipeline {
       this.voiceprint && this.engines.speaker && exact >= MIN_CHECK_SECONDS
         ? Math.round(cosine(this.engines.speaker.embed(audio), this.voiceprint) * 100) / 100
         : null;
-    return { kind: "heard", text, seconds: Math.round(exact * 10) / 10, followUp: s.followUp, voice: voiceResult(score, exact), score, endedMs: Math.max(0, Math.round(this.now() - s.endedAt)), wakeConfirmed: !cut && (s.followUp || hasWake(said)), ...(this.sendAudio ? { audio } : {}) };
+    return {
+      kind: "heard",
+      text,
+      seconds: Math.round(exact * 10) / 10,
+      followUp: s.followUp,
+      voice: voiceResult(score, exact),
+      score,
+      endedMs: Math.max(0, Math.round(this.now() - s.endedAt)),
+      wakeConfirmed: !cut && (s.followUp || !!s.push || hasWake(said)),
+      ...(this.sendAudio ? { audio } : {}),
+      ...(s.push ? { pushed: true as const } : {}),
+    };
   }
 
   private giveUp(s: Extract<State, { mode: "collecting" }>): PipelineEvent {
@@ -245,7 +308,7 @@ export class Pipeline {
   }
 
   private nothing(s: Extract<State, { mode: "collecting" }>, said?: string): PipelineEvent {
-    return { kind: "nothing", followUp: s.followUp, ...(said && !s.followUp ? { heard: said } : {}) };
+    return { kind: "nothing", followUp: s.followUp, ...(said && !s.followUp && !s.push ? { heard: said } : {}), ...(s.push ? { pushed: true as const } : {}) };
   }
 }
 

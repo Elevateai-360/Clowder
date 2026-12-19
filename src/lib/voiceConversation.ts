@@ -94,8 +94,8 @@ export function voicePromptSection(stage: VoiceStage, busyWith: string[], mode: 
   const lines = [
     "## Voice conversation",
     mode === "relaxed"
-      ? "The user is talking to you out loud and your replies are spoken aloud. Keep each reply to one or two sentences and never read out long lists unless asked."
-      : "The user is talking to you out loud and your replies are spoken aloud. Keep each reply to one or two sentences, never read out long lists unless asked, and always confirm before sending, deleting, paying, posting or sharing anything.",
+      ? "The user is talking to you out loud and your replies are spoken aloud. Keep each reply to one or two sentences and never read out long lists unless asked. When the user asks for a list, put the most important items first: only the first three are read aloud."
+      : "The user is talking to you out loud and your replies are spoken aloud. Keep each reply to one or two sentences, never read out long lists unless asked, and always confirm before sending, deleting, paying, posting or sharing anything. When the user asks for a list, put the most important items first: only the first three are read aloud.",
   ];
   if (stage === "restate") {
     lines.push(

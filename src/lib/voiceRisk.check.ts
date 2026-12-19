@@ -1,6 +1,6 @@
 // Run: npx esbuild src/lib/voiceRisk.check.ts --bundle --platform=node --outfile=node_modules/.cache/voiceRisk.cjs && node node_modules/.cache/voiceRisk.cjs
 import assert from "node:assert/strict";
-import { CONFIRM_VERB, alwaysConfirm } from "./voiceRisk";
+import { CONFIRM_VERB, alwaysConfirm, unclearCase } from "./voiceRisk";
 
 assert.equal(
   alwaysConfirm(
@@ -88,3 +88,20 @@ for (const d of ["File menu", "blue Inbox tab", "Search box at the top"]) assert
 // too long to be shown in full: the end could say anything
 assert.equal(cloud(`click "${"a b ".repeat(80).slice(0, 300)}" at 1, 2`), "click");
 console.log("voiceRisk click checks passed");
+
+// risk judge (2026-12-19): only steps words can't settle go to the fast model; the name floor stays
+assert.equal(unclearCase("computer.act", 'computer_key enter in "Flights - Chrome"'), "enter");
+assert.equal(unclearCase("computer.act", "computer_key ctrl+enter"), "enter");
+assert.equal(unclearCase("computer.act", 'computer_type "hi" in "Chat"', "hi\nthere"), "newline");
+assert.equal(unclearCase("computer.act", 'computer_type "hi"', "hi"), null, "no line break: not asked at all");
+assert.equal(unclearCase("computer.act", "computer_click control [4]"), "unnamed-click");
+assert.equal(unclearCase("computer.act", 'computer_click control [4] "blue arrow icon"'), "unnamed-click");
+assert.equal(unclearCase("computer.act", 'computer_click control [4] "' + "x".repeat(300) + '"'), "unnamed-click");
+assert.equal(unclearCase("computer.act", 'computer_click control [4] "Send"'), null, "the floor");
+assert.equal(unclearCase("computer.act", 'computer_click control [4] "Delete selected"'), null, "the floor");
+assert.equal(unclearCase("computer.act", 'computer_click control [4] "Confirm"'), null, "commit word");
+assert.equal(unclearCase("computer.act", 'computer_click control [4] "Search"'), null, "a named button that doesn't commit isn't asked at all");
+assert.equal(unclearCase("computer.act", "computer_key tab"), null);
+assert.equal(unclearCase("cloud.act", "cloud_key enter"), null, "cloud keeps asking");
+assert.equal(unclearCase("browser.act", 'browser_type "x" + Enter'), null, "browser keeps asking");
+console.log("voiceRisk unclear-case checks passed");

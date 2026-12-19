@@ -43,7 +43,11 @@ import {
 import { memoryPrompt } from "./memory";
 import { learningPrompt } from "./learning";
 import { buildHostTools, type FileApi, type HostTool } from "./tools";
-import { forgetControls, openedWindow, screenNow } from "./computer";
+import { controlWindow, forgetControls, keyTarget, openedWindow, screenNow } from "./computer";
+import { judgeView } from "./judgeView";
+import { riskAuditLine, riskCheck, riskOutcome, type RiskDeps } from "./riskJudge";
+import { validRiskJudge, type RiskJudgeReq } from "../lib/riskJudge";
+import { voiceListenSettings } from "./voiceListen";
 import { cantRun, EnterGuard, inOrder, readInstead } from "./screenSteps";
 import { blockedCommand, cliCommandText } from "./blockedCommands";
 import { actingOnScreen, screenActionApproved, touchTakeover, waitForHandsOff } from "./takeover";
@@ -57,6 +61,21 @@ interface LiveRun {
   voice?: "chief" | "teammate";
   /** the agent's name, shown to runs waiting for the screen */
   name?: string;
+  /** voice runs: the fast model that judges unclear steps (src/host/riskJudge.ts) */
+  riskJudge?: RiskJudgeReq;
+}
+
+/** The real model call, setting and window view for the voice risk judge. */
+function hostRiskDeps(): RiskDeps {
+  return {
+    enabled: () => voiceListenSettings().riskJudge !== false,
+    // typing into a numbered control goes to the window that was read; keys and plain typing to the key target
+    view: (c, control) => judgeView(c === "unnamed-click" || control ? controlWindow() : keyTarget()),
+    ask: async (m, system, prompt, signal) => {
+      const r = await streamChat({ connection: m.connection, modelId: m.modelId, system, turns: [{ role: "user", content: prompt }], thinking: "low", reasoningEffort: "low", signal, onText: () => undefined });
+      return { text: r.text, input: r.input, output: r.output };
+    },
+  };
 }
 
 const live = new Map<string, LiveRun>();
@@ -283,7 +302,7 @@ export function setUnattended(on: boolean): void {
  * Ask the permission engine about one action; `ask` shows an approval card.
  * Shared by model tools and CLI agents' permission requests.
  */
-async function permit(run: LiveRun, key: string, what: string, preview?: string): Promise<{ ok: boolean; decidedBy: Decider; unattended?: boolean; thread?: ThreadAccess; asked?: boolean }> {
+async function permit(run: LiveRun, key: string, what: string, preview?: string, control?: number): Promise<{ ok: boolean; decidedBy: Decider; unattended?: boolean; thread?: ThreadAccess; asked?: boolean }> {
   const verdict = check(run.snap.botId, key);
   // a "deny" in Permissions always wins, whatever the thread allows
   if (verdict.decision === "deny") return { ok: false, decidedBy: verdict.source };
@@ -297,6 +316,19 @@ async function permit(run: LiveRun, key: string, what: string, preview?: string)
     if (step === "ask-thread") return permitByThread(run, key, what, preview);
     if (step !== "ask-action") return { ok: step === "allow", decidedBy: "user", thread: level };
     if (unattended) return { ok: false, decidedBy: "system", unattended: true };
+    // an Enter, a typed line or an unnamed click: a fast model may settle it (anything unsure still asks)
+    if (forced) {
+      const judge = run.riskJudge;
+      const v = await riskCheck({ voice: run.voice, key, what, preview, judge, control }, hostRiskDeps());
+      if (v && judge) {
+        record({ kind: "voice", source: "voice", runId: run.snap.runId, threadId: run.snap.threadId, decidedBy: "system", outcome: "ok", summary: riskAuditLine(v) });
+        if (v.input || v.output) emit(run.snap, { type: "risk-check", runId: run.snap.runId, connectionId: judge.connection.id, model: judge.modelId, input: v.input, output: v.output });
+      }
+      // stopped while the judge was asked: no card after Stop (its wait would never end)
+      const next = riskOutcome(v, run.controller.signal.aborted);
+      if (next === "stop") return { ok: false, decidedBy: "system" };
+      if (next === "go") return { ok: true, decidedBy: "system" };
+    }
     const r = await waitForUser(run, key, what, preview, false, forced ?? undefined);
     return { ok: r.ok, decidedBy: run.controller.signal.aborted ? "system" : "user", asked: r.ok };
   }
@@ -415,7 +447,7 @@ function guardStep(tool: HostTool, run: LiveRun, key: string): HostTool {
       const leased = key.startsWith("computer.");
       if (leased) lease.begin(snap.runId);
       try {
-        const { ok, decidedBy, unattended: nobody, thread, asked } = await permit(run, key, what, tool.preview?.(input));
+        const { ok, decidedBy, unattended: nobody, thread, asked } = await permit(run, key, what, tool.preview?.(input), typeof input.control === "number" ? input.control : undefined);
         const how = thread ? ` (thread: ${thread === "full" ? "full access" : thread === "semi" ? "semi-governed" : "no access"})` : "";
         const base = { kind: "tool" as const, runId: snap.runId, agentId: snap.botId, threadId: snap.threadId, tool: key, summary: what + how };
         if (!ok) {
@@ -556,6 +588,10 @@ export async function startRun(incoming: RunRequest, files: FileApi): Promise<Ru
   };
   const controller = new AbortController();
   const run: LiveRun = { snap, controller, model: acp ? acp.preset : req.modelId, ...(req.voice === "chief" || req.voice === "teammate" ? { voice: req.voice } : {}), ...(typeof req.botName === "string" ? { name: req.botName.slice(0, 80) } : {}) };
+  if (run.voice) {
+    const judge = validRiskJudge(req.riskJudge);
+    if (judge) run.riskJudge = judge;
+  }
   snapshots.set(req.runId, snap);
   live.set(req.runId, run);
   save();

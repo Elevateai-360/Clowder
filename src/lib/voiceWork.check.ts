@@ -75,3 +75,13 @@ console.log("voiceWork checks passed");
   assert.deepEqual(moved, { stop: [], cancel: [], queues: {} });
 }
 console.log("voiceWork stop checks passed");
+
+{
+  // the request the voice risk judge sees: in Strict, the repeated-back request plus the "yes", never "yes" alone
+  const { spokenRequest } = await import("./voiceWork");
+  const u = (text: string, stage?: "restate" | "act") => ({ id: text, author: "user", at: 0, ...(stage ? { voiceTurn: { stage } } : {}), body: { kind: "text", text } }) as never;
+  const b = (text: string) => ({ id: text, author: "bot", at: 0, body: { kind: "text", text } }) as never;
+  assert.equal(spokenRequest([u("search for flights", "act")]), "search for flights", "Relaxed: the request itself");
+  assert.equal(spokenRequest([u("message Sam I'm late", "restate"), b("Shall I message Sam?"), u("yes", "act")]), 'message Sam I\'m late (then said: "yes")', "Strict: the request and the yes");
+  assert.equal(spokenRequest([b("hi")]), "", "nothing said");
+}

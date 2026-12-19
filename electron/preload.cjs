@@ -333,6 +333,7 @@ try {
       onHeard: (cb) => { const handler = (_event, h) => cb(h); ipcRenderer.on("voice-listen:heard", handler); return () => ipcRenderer.removeListener("voice-listen:heard", handler); },
       onMissed: (cb) => { const handler = (_event, m) => cb(m); ipcRenderer.on("voice-listen:missed", handler); return () => ipcRenderer.removeListener("voice-listen:missed", handler); },
       onStop: (cb) => { const handler = () => cb(); ipcRenderer.on("voice-listen:stop", handler); return () => ipcRenderer.removeListener("voice-listen:stop", handler); },
+      onPush: (cb) => { const handler = () => cb(); ipcRenderer.on("voice-listen:push", handler); return () => ipcRenderer.removeListener("voice-listen:push", handler); },
       speaking: (on) => ipcRenderer.send("voice-listen:speaking", on === true),
       followUp: () => ipcRenderer.send("voice-listen:follow-up"),
       timing: (t) => ipcRenderer.send("voice-listen:timing", t),

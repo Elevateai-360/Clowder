@@ -13,6 +13,9 @@ const audits: string[] = [];
 let followUps = 0;
 let hostEvent: (e: object) => void = () => undefined;
 let repeatBack = "relaxed";
+let sayProgress = true;
+let hasPrint = false;
+let statusPhase = "listening";
 /** holds back voiceListen.get, so a stop can arrive while a request is being looked at */
 let gate: Promise<void> = Promise.resolve();
 /** holds back the model that writes the repeat-back and the card questions */
@@ -108,12 +111,13 @@ g.window = Object.assign(globalThis, {
       remove: () => Promise.resolve(),
     },
     voiceListen: {
-      get: () => gate.then(() => ({ settings: { strictness: "normal", repeatBack }, status: { voiceprint: false } })),
+      get: () => gate.then(() => ({ settings: { strictness: "normal", repeatBack, sayProgress }, status: { voiceprint: hasPrint, phase: statusPhase } })),
       onStatus: on("status"),
       onWake: on("wake"),
       onHeard: on("heard"),
       onMissed: on("missed"),
       onStop: on("stop"),
+      onPush: on("push"),
       speaking: (on: boolean) => void speakingFlags.push(on),
       followUp: () => {
         followUps++;
@@ -218,6 +222,39 @@ async function main(): Promise<void> {
   finish();
   await settle();
   assert.equal(followUps, ups + 1, "the reply window after the last sentence");
+  emit("missed", { followUp: true, at: Date.now() });
+  await settle();
+
+  // a long list is read as its first three items, then "The rest is in the chat.", and nothing more of it
+  emit("wake");
+  hear("top ten headlines");
+  await settle();
+  const listFrom = spoken.length;
+  const items = Array.from({ length: 10 }, (_, i) => `${i + 1}. Story ${i + 1} happened.`).join("\n");
+  const listReply = `Here are the top ten:\n${items}\nWant more on any of them?`;
+  event("text", { delta: listReply.slice(0, 60) });
+  await settle();
+  event("text", { delta: listReply.slice(60) });
+  event("done", { result: { text: listReply, usage: { input: 1, output: 1 } } });
+  for (let i = 0; i < 8; i++) {
+    finish();
+    await settle();
+  }
+  assert.deepEqual(spoken.slice(listFrom), ["Here are the top ten:", "1. Story 1 happened.", "2. Story 2 happened.", "3. Story 3 happened.", "The rest is in the chat."]);
+  emit("missed", { followUp: true, at: Date.now() });
+  await settle();
+  // a reply that arrives whole (nothing spoken while it was written) is cut the same way
+  emit("wake");
+  hear("what can you do");
+  await settle();
+  const wholeFrom = spoken.length;
+  const whole = "I can:\n- Open apps.\n- Read pages.\n- Type.\n- Pause videos.\n> [!TIP]\n> Windows blocks some apps.";
+  event("done", { result: { text: whole, usage: { input: 1, output: 1 } } });
+  for (let i = 0; i < 4; i++) {
+    finish();
+    await settle();
+  }
+  assert.equal(spoken.slice(wholeFrom).join(" "), "I can: - Open apps. - Read pages. - Type. The rest is in the chat.");
   emit("missed", { followUp: true, at: Date.now() });
   await settle();
 
@@ -423,6 +460,312 @@ async function main(): Promise<void> {
   assert.notEqual(kind(), "listening");
   emit("missed", { followUp: true, at: Date.now() });
 
+  /* ---- the voice check in a reply window ---- */
+  // 19 Dec: a one-word "yes" in the reply window scored 0.18 and was refused; with no card it follows the request
+  hasPrint = true;
+  emit("wake");
+  emit("heard", { text: "list some birds", seconds: 3, followUp: false, at: Date.now(), voice: "match", score: 0.7, endedMs: 900, wakeConfirmed: true });
+  await settle();
+  done("Robins, owls and crows. Want more?");
+  await settle();
+  finish();
+  await settle();
+  const birdRuns = runs.length;
+  const birdSaid = spoken.length;
+  emit("heard", { text: "yes", seconds: 1, followUp: true, at: Date.now(), voice: "no-match", score: 0.18, endedMs: 400, wakeConfirmed: true });
+  await settle();
+  assert.ok(!spoken.slice(birdSaid).some((t) => t.startsWith("Sorry, I only take requests")), "not refused");
+  assert.equal(runs.length, birdRuns + 1, "the yes goes to the Chief");
+  // a new request in a clearly different voice is still refused
+  done("Here are more.");
+  await settle();
+  finish();
+  await settle();
+  emit("missed", { followUp: true, at: Date.now() });
+  await settle();
+  emit("wake");
+  emit("heard", { text: "delete my files", seconds: 3, followUp: false, at: Date.now(), voice: "no-match", score: 0.1, endedMs: 400, wakeConfirmed: true });
+  await settle();
+  assert.match(spoken.at(-1) ?? "", /^Sorry, I only take requests/);
+  finish();
+  await settle();
+  hasPrint = false;
+
+  /* ---- push-to-talk ---- */
+  const hearPushed = (text: string) => emit("heard", { text, seconds: 1, followUp: false, at: Date.now(), voice: "unknown", score: null, endedMs: 200, wakeConfirmed: true, pushed: true });
+  // a press while a reply is being spoken: that sentence stops, the rest of the reply is never said, no reply
+  // window opens for it, and the work isn't stopped
+  emit("wake");
+  hear("read me the news");
+  await settle();
+  const news = run();
+  event("text", { delta: "One happened. Two happened. Three happened. And" }, news);
+  await settle();
+  assert.equal(spoken.at(-1), "One happened.");
+  const newsSaid = spoken.length;
+  const newsUps = followUps;
+  const newsCancels = cancelled.length;
+  emit("push");
+  assert.equal(playing, null, "the sentence stops at once");
+  assert.deepEqual(last(), { kind: "listening" });
+  event("done", { result: { text: "One happened. Two happened. Three happened. And that's all.", usage: { input: 1, output: 1 } } }, news);
+  await settle();
+  assert.equal(spoken.length, newsSaid, "the rest of the cut reply is never said");
+  assert.equal(cancelled.length, newsCancels, "the work isn't stopped");
+  // pushed, with nothing awaited: a new request
+  const beforePush = runs.length;
+  hearPushed("what time is it");
+  await settle();
+  assert.equal(runs.length, beforePush + 1, "a new request");
+  assert.equal(followUps, newsUps, "no reply window for the cut reply");
+  // a press while work goes on: a sentence that is ready meanwhile waits for the press; nothing heard lets it through
+  const clock = run();
+  const auditsBefore = audits.length;
+  emit("push");
+  event("text", { delta: "Twelve o'clock. And" }, clock);
+  await settle();
+  assert.ok(!spoken.includes("Twelve o'clock."), "held while the press is being heard");
+  emit("missed", { followUp: false, at: Date.now(), pushed: true });
+  assert.equal(audits.length, auditsBefore, "a press that heard nothing isn't a possible false wake");
+  for (let i = 0; i < 6 && !spoken.includes("Twelve o'clock."); i++) {
+    await wait(500);
+    finish();
+  }
+  assert.ok(spoken.includes("Twelve o'clock."), "said once the press is over");
+  event("done", { result: { text: "Twelve o'clock. And sunny.", usage: { input: 1, output: 1 } } }, clock);
+  for (let i = 0; i < 3; i++) {
+    await settle();
+    finish();
+  }
+  await settle();
+  emit("missed", { followUp: true, at: Date.now() });
+  await settle();
+
+  // a reply that arrives whole during a press waits for it; nothing heard lets it through
+  emit("wake");
+  hear("book a table at seven");
+  await settle();
+  const booking = run();
+  emit("push");
+  done("Booked for seven.", booking);
+  await settle();
+  assert.ok(!spoken.includes("Booked for seven."), "held while the press is heard");
+  emit("missed", { followUp: false, at: Date.now(), pushed: true });
+  for (let i = 0; i < 8 && !spoken.includes("Booked for seven."); i++) {
+    await wait(400);
+    finish();
+  }
+  assert.ok(spoken.includes("Booked for seven."), "said once the press is over");
+  finish();
+  await settle();
+  emit("missed", { followUp: true, at: Date.now() });
+  await settle();
+  // ...and a new request made by the press drops it
+  emit("wake");
+  hear("book a table at six");
+  await settle();
+  const booking2 = run();
+  emit("push");
+  done("Booked for six.", booking2);
+  await settle();
+  hearPushed("actually make it eight");
+  await settle();
+  await wait(600);
+  assert.ok(!spoken.includes("Booked for six."), "the old reply isn't read after the new request");
+  done("Moved to eight.");
+  await settle();
+  finish();
+  await settle();
+  emit("missed", { followUp: true, at: Date.now() });
+  await settle();
+
+  // Strict: after the repeat-back's "Shall I…?", a pushed "yes" confirms it, like a "yes" in the reply window
+  repeatBack = "strict";
+  emit("wake");
+  hear("book a table for two");
+  await settle();
+  assert.equal(spoken.at(-1), "Shall I do that?");
+  finish();
+  await settle();
+  const strictRuns = runs.length;
+  emit("push");
+  hearPushed("yes");
+  await settle();
+  assert.equal(runs.length, strictRuns + 1, "the press answered the repeat-back");
+  repeatBack = "relaxed";
+  done("Booked.");
+  await settle();
+  finish();
+  await settle();
+  emit("missed", { followUp: true, at: Date.now() });
+  await settle();
+
+  // push-to-talk only (the mic is closed): no reply window; a press answers what was asked
+  emit("status", { phase: "push-only" });
+  repeatBack = "strict";
+  emit("push");
+  hearPushed("book the car wash");
+  await settle();
+  assert.equal(spoken.at(-1), "Shall I do that?");
+  const onlyUps = followUps;
+  const onlyRuns = runs.length;
+  finish();
+  await settle();
+  assert.equal(followUps, onlyUps, "no reply window: nothing could hear it");
+  emit("push");
+  hearPushed("yes");
+  await settle();
+  assert.equal(runs.length, onlyRuns + 1, "the press answered");
+  repeatBack = "relaxed";
+  done("Booked the car wash.");
+  await settle();
+  finish();
+  await settle();
+  assert.equal(followUps, onlyUps);
+  emit("status", { phase: "listening" });
+  await settle();
+
+  // a card's question has been asked: a pushed "yes" answers it
+  emit("wake");
+  hear("make the notes doc");
+  await settle();
+  event("approval", { approvalId: "p1", tool: "mcp_docs", summary: "Create the notes doc" });
+  await settle();
+  assert.equal(kind(), "asking");
+  finish();
+  await settle();
+  emit("push");
+  hearPushed("yes");
+  await settle();
+  assert.ok(audits.some((a) => a.startsWith("Spoken approval: approved Create the notes doc")), "approved by the press");
+  finish();
+  emit("stop");
+  event("error", { aborted: true, message: "Stopped" });
+  await wait(1100);
+
+  // a card's question cut by a press: the card stays, and its question is asked again once the press is dealt with
+  emit("wake");
+  hear("tidy my files");
+  await settle();
+  event("approval", { approvalId: "p2", tool: "mcp_files", summary: "Move three files" });
+  await settle();
+  assert.equal(kind(), "asking");
+  const question = spoken.at(-1)!;
+  const askedFrom = spoken.length;
+  emit("push");
+  assert.equal(playing, null);
+  await settle();
+  assert.equal(spoken.length, askedFrom, "not asked again over the press");
+  hearPushed("what's the weather");
+  await settle();
+  assert.equal(spoken.length, askedFrom + 1, "asked again");
+  assert.equal(spoken.at(-1), question);
+  assert.ok(playing, "being asked");
+  finish();
+  emit("stop");
+  event("error", { aborted: true, message: "Stopped" });
+  await wait(1100);
+
+  /* ---- spoken progress ---- */
+  const { PROGRESS } = await import("../lib/voiceProgress");
+  const { runWorkspaceAction: startTask } = await import("./workspaceActions");
+  const realProgress = { ...PROGRESS };
+  Object.assign(PROGRESS, { firstMs: 400, everyMs: 700 });
+  const tool = (id: string, name: string, r = run()) => event("tool", { activity: { id, name, detail: "x", status: "running" } }, r);
+  // a request sits in a web search with nothing said: the step is said once, then each new step, three at most
+  emit("wake");
+  hear("find me a flight");
+  await settle();
+  const flight = run();
+  tool("s1", "web_search", flight);
+  const progFrom = spoken.length;
+  await wait(800);
+  assert.deepEqual(spoken.slice(progFrom), ["Searching the web."]);
+  assert.equal((playing as { text: string } | null)?.text, "Searching the web.", "being said");
+  emit("push"); // a press stops it like any speech
+  assert.equal(playing, null);
+  emit("missed", { followUp: false, at: Date.now(), pushed: true });
+  await wait(2200);
+  finish(); // "Sorry, I didn't catch that."
+  await wait(1200);
+  assert.deepEqual(spoken.slice(progFrom), ["Searching the web.", "Sorry, I didn't catch that."], "not the same step twice in a row");
+  tool("s2", "web_fetch", flight);
+  await wait(1200);
+  assert.equal(spoken.at(-1), "Reading a page.");
+  finish();
+  tool("s3", "read_file", flight);
+  await wait(1200);
+  assert.equal(spoken.at(-1), "Reading a file.");
+  finish();
+  tool("s4", "web_search", flight);
+  await wait(1200);
+  assert.equal(spoken.at(-1), "Reading a file.", "three per request");
+  emit("stop");
+  event("error", { aborted: true, message: "Stopped" }, flight);
+  await wait(1100);
+  // the next request counts again; a teammate's step names the teammate
+  emit("wake");
+  hear("ask someone to read the report page");
+  await settle();
+  const boss = run();
+  const helper = getState().bots.find((b) => !b.chief)!;
+  await startTask("create_task", { title: "Read the report page", owner: helper.name }, boss.botId, boss.threadId);
+  await settle();
+  const helperRun = run();
+  assert.equal(helperRun.botId, helper.id);
+  const helperFrom = spoken.length;
+  tool("m1", "web_fetch", helperRun);
+  await wait(900);
+  assert.deepEqual(spoken.slice(helperFrom), [`${helper.name} is reading a page.`]);
+  finish();
+  emit("stop");
+  event("error", { aborted: true, message: "Stopped" }, helperRun);
+  event("error", { aborted: true, message: "Stopped" }, boss);
+  await wait(1100);
+  // not while the user is talking
+  emit("wake");
+  hear("look up the weather");
+  await settle();
+  const weather = run();
+  assert.notEqual(weather, helperRun, "a new run");
+  tool("w1", "web_search", weather);
+  emit("wake");
+  const talkFrom = spoken.length;
+  await wait(900);
+  assert.equal(spoken.length, talkFrom, "not while something is being heard");
+  emit("stop");
+  event("error", { aborted: true, message: "Stopped" }, weather);
+  await wait(1100);
+  // "Say what it's doing" off
+  sayProgress = false;
+  emit("wake");
+  hear("search the news");
+  await settle();
+  const news2 = run();
+  tool("n1", "web_search", news2);
+  const offFrom = spoken.length;
+  await wait(900);
+  assert.equal(spoken.length, offFrom, "off: nothing said");
+  emit("stop");
+  event("error", { aborted: true, message: "Stopped" }, news2);
+  await wait(1100);
+  sayProgress = true;
+  // turned off while the work runs: no more lines (19 Dec: up to three more were said)
+  emit("wake");
+  hear("search the shops");
+  await settle();
+  const shops = run();
+  sayProgress = false;
+  tool("o1", "web_search", shops);
+  const midFrom = spoken.length;
+  await wait(900);
+  assert.equal(spoken.length, midFrom, "turned off mid-task: nothing more said");
+  emit("stop");
+  event("error", { aborted: true, message: "Stopped" }, shops);
+  await wait(1100);
+  sayProgress = true;
+  Object.assign(PROGRESS, realProgress);
+
   /* ---- a task the Chief makes for a voice request is voice work too ---- */
   const { runWorkspaceAction } = await import("./workspaceActions");
   const { retryLast } = await import("./actions");
@@ -495,8 +838,27 @@ async function main(): Promise<void> {
   assert.ok(naturalStops > idleStops, "Stop between sentences drops what was made ahead too");
   setState((s) => ({ bots: s.bots.map((b) => (b.chief ? { ...b, voice: undefined, voiceBefore: undefined } : b)) }));
 
-  // the page goes away: so does the pill
+  // a page loaded after the engine went push-only (no status change comes): still no reply window
   off();
+  statusPhase = "push-only";
+  const off2 = answerVoice();
+  await settle();
+  repeatBack = "strict";
+  emit("push");
+  hearPushed("book the window seat");
+  await settle();
+  assert.equal(spoken.at(-1), "Shall I do that?");
+  const lateUps = followUps;
+  finish();
+  await settle();
+  assert.equal(followUps, lateUps, "a reply window would hear nothing");
+  emit("stop");
+  await settle();
+  repeatBack = "relaxed";
+  statusPhase = "listening";
+
+  // the page goes away: so does the pill
+  off2();
   assert.equal(last(), null);
   console.log("voiceBridge checks passed");
   process.exit(0);

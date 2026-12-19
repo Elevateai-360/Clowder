@@ -5,6 +5,7 @@ import { useNaturalVoiceStatus } from "./NaturalVoicePick";
 import { DEFAULT_VOICE_SETTINGS, LISTENING_MESSAGE, PARAKEET_MB, type Recognition, type RepeatBack, type VoiceHeard, type VoiceListenSettings, type VoiceListenStatus } from "../lib/voiceListen";
 import { Switch } from "./Sheet";
 import { Select } from "./Select";
+import { keysLabel, pushKeysProblem } from "../lib/pushToTalk";
 
 const CONFIRMED_KEY = "clowder.voiceListenConfirmed";
 const FIELD = "h-8 rounded-[8px] bg-field px-2 text-[12.5px] text-ink outline-none ring-1 ring-white/[0.07]";
@@ -20,6 +21,116 @@ function wasConfirmed(): boolean {
 
 function clock(ms: number): string {
   return new Date(ms).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+}
+
+/** The main switch's consent line. */
+export const VOICE_CONSENT = `The microphone is on while "Hey Chief" is on, and otherwise only while you hold the push-to-talk shortcut. Audio isn't kept. The first time, it downloads the speech model (${PARAKEET_MB} MB, once).`;
+
+export type KeyLike = { key: string; code: string; ctrlKey: boolean; altKey: boolean; shiftKey: boolean; metaKey: boolean };
+
+/**
+ * Change shortcut: one key press while recording. A modifier alone keeps waiting; Esc cancels; otherwise the
+ * combination is sent as an Electron accelerator, or refused with the reason.
+ */
+export function onRecordKey(e: KeyLike, act: { send(accel: string): void; problem(message: string): void; cancel(): void }): void {
+  if (e.key === "Escape") return act.cancel();
+  if (["Control", "Alt", "Shift", "Meta", "OS", "AltGraph"].includes(e.key)) return;
+  // the key's place on the keyboard, not the character it types (Alt+Shift+5 types nothing useful)
+  const name =
+    /^Key([A-Z])$/.exec(e.code)?.[1] ??
+    /^Digit([0-9])$/.exec(e.code)?.[1] ??
+    (e.code === "Space" || /^F([1-9]|1[0-9]|2[0-4])$/.test(e.code) ? e.code : e.key.length === 1 ? e.key.toUpperCase() : e.key);
+  const accel = [e.ctrlKey && "Control", e.altKey && "Alt", e.shiftKey && "Shift", e.metaKey && "Super", name].filter(Boolean).join("+");
+  const problem = pushKeysProblem(accel);
+  if (problem) act.problem(problem);
+  else act.send(accel);
+}
+
+/** A setting with its title, a line under it, and a switch. */
+function SwitchRow({ title, hint, checked, onChange, children }: { title: string; hint: string; checked: boolean; onChange(next: boolean): void; children?: React.ReactNode }) {
+  return (
+    <div className="px-3.5 py-3">
+      <div className="flex items-center justify-between gap-4">
+        <div className="min-w-0">
+          <p className="text-[13px] text-ink">{title}</p>
+          <p className="mt-0.5 text-[11.5px] leading-4 text-ink-tertiary">{hint}</p>
+        </div>
+        <Switch label={title} checked={checked} onChange={onChange} />
+      </div>
+      {children}
+    </div>
+  );
+}
+
+/** The ways to start a request, and whether the Chief says what it's doing while agents work. No hooks: the card keeps the recording state. */
+export function PushToTalkRows({
+  settings,
+  status,
+  onChange,
+  recording,
+  keysProblem,
+  onRecord,
+  judgeLabel = "",
+}: {
+  settings: VoiceListenSettings;
+  status: VoiceListenStatus;
+  onChange(patch: Partial<VoiceListenSettings>): void;
+  /** Change was pressed: the next key combination becomes the shortcut */
+  recording: boolean;
+  /** why the last combination pressed can't be used */
+  keysProblem: string;
+  onRecord(on: boolean): void;
+  /** the fast model the risk judge would use ("Groq · openai/gpt-oss-20b"), "" when there is none */
+  judgeLabel?: string;
+}) {
+  const keys = keysLabel(settings.pushToTalkKeys);
+  return (
+    <>
+      <SwitchRow title="Hey Chief" hint='Say "Hey Chief" to start a request.' checked={settings.wakeWord} onChange={(wakeWord) => onChange({ wakeWord })} />
+      <SwitchRow title="Push-to-talk" hint={`Hold ${keys} in any app and speak, or tap it and speak.`} checked={settings.pushToTalk} onChange={(pushToTalk) => onChange({ pushToTalk })}>
+        <div className="mt-2 flex items-center justify-between gap-3">
+          <p className="text-[11.5px] text-ink-tertiary">
+            Shortcut <kbd className="ml-1 rounded-[6px] bg-white/[0.07] px-1.5 py-0.5 font-sans text-[11.5px] text-ink">{keys}</kbd>
+          </p>
+          <button type="button" onClick={() => onRecord(!recording)} className={BTN}>
+            {recording ? "Cancel" : "Change"}
+          </button>
+        </div>
+        {recording && (
+          <p className="mt-1.5 text-[11.5px] leading-4 text-ink-secondary" aria-live="polite">
+            Press the new shortcut. Esc cancels.
+          </p>
+        )}
+        {keysProblem && (
+          <p role="alert" className="mt-1 text-[11.5px] leading-4 text-[#ef4444]">
+            {keysProblem}
+          </p>
+        )}
+        {settings.pushToTalk && status.pushError && (
+          <p role="alert" className="mt-1.5 text-[11.5px] leading-4 text-[#ef4444]">
+            {status.pushError}
+          </p>
+        )}
+        {settings.pushToTalk && !status.pushError && status.holdUnavailable && <p className="mt-1.5 text-[11.5px] leading-4 text-ink-tertiary">Hold isn&apos;t available; tap to talk.</p>}
+      </SwitchRow>
+      <SwitchRow
+        title="Say what it's doing"
+        hint="While agents work, your Chief now and then says which step it's on."
+        checked={settings.sayProgress}
+        onChange={(sayProgress) => onChange({ sayProgress })}
+      />
+      <SwitchRow
+        title="Check unclear steps with a fast model"
+        hint={
+          judgeLabel
+            ? `Uses ${judgeLabel}. Only for Enter, typed lines and unnamed buttons; anything unsure still asks.`
+            : "Add a Groq, DeepSeek, OpenAI, Google or Anthropic key to use this."
+        }
+        checked={settings.riskJudge}
+        onChange={(riskJudge) => onChange({ riskJudge })}
+      />
+    </>
+  );
 }
 
 function statusLine(status: VoiceListenStatus): string {
@@ -247,6 +358,7 @@ export function VoiceCard({
   onMute,
   voiceprint = NO_ACTIONS,
   cloudReady = false,
+  judgeLabel = "",
 }: {
   settings: VoiceListenSettings;
   status: VoiceListenStatus;
@@ -260,9 +372,33 @@ export function VoiceCard({
   voiceprint?: VoiceprintActions;
   /** a Groq account is connected and on, so cloud recognition can be chosen */
   cloudReady?: boolean;
+  judgeLabel?: string;
 }) {
   const [confirming, setConfirming] = useState(false);
+  const [recording, setRecording] = useState(false);
+  const [keysProblem, setKeysProblem] = useState("");
   const on = settings.enabled;
+  useEffect(() => {
+    if (!recording) return;
+    const onKey = (e: KeyboardEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      onRecordKey(e, {
+        send: (accel) => {
+          setRecording(false);
+          setKeysProblem("");
+          onChange({ pushToTalkKeys: accel });
+        },
+        problem: setKeysProblem,
+        cancel: () => {
+          setRecording(false);
+          setKeysProblem("");
+        },
+      });
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [recording, onChange]);
   const flip = (next: boolean) => {
     if (next && !wasConfirmed()) {
       setConfirming(true);
@@ -304,7 +440,7 @@ export function VoiceCard({
       {confirming && (
         <div className="px-3.5 py-3">
           <p className="text-[12.5px] leading-[18px] text-ink-secondary">
-            The microphone stays on while this is on. Only &quot;Hey Chief&quot; wakes your Chief, and audio isn&apos;t kept. The first time, it downloads the speech model ({PARAKEET_MB} MB, once).
+            {VOICE_CONSENT}
           </p>
           <div className="mt-2 flex gap-2">
             <button type="button" onClick={accept} className="h-7 rounded-full bg-accent px-3 text-[11.5px] font-medium text-accent-ink transition-opacity hover:opacity-90">
@@ -364,10 +500,24 @@ export function VoiceCard({
             {status.phase === "listening" && (
               <p className="mt-1 text-[11.5px] leading-4 text-ink-tertiary">Try it: say &quot;Hey Chief, what time is it?&quot;</p>
             )}
+            {status.phase === "idle" && <p className="mt-1 text-[11.5px] leading-4 text-ink-tertiary">Turn on &quot;Hey Chief&quot; or Push-to-talk below.</p>}
             {status.phase === "listening" && status.lastFirstWordMs !== undefined && (
               <p className="mt-1 text-[11.5px] leading-4 tabular-nums text-ink-tertiary">Last reply started in {(status.lastFirstWordMs / 1000).toFixed(1)} s</p>
             )}
           </div>
+
+          <PushToTalkRows
+            settings={settings}
+            status={status}
+            onChange={onChange}
+            recording={recording}
+            keysProblem={keysProblem}
+            onRecord={(r) => {
+              setRecording(r);
+              setKeysProblem("");
+            }}
+            judgeLabel={judgeLabel}
+          />
 
           <div className="px-3.5 py-3">
             <p className="text-[13px] text-ink">Before starting a request</p>
@@ -569,7 +719,7 @@ function NaturalVoiceRow() {
 }
 
 /** `cloudReady`: a Groq account is connected and on (read by the settings panel, which has the app state). */
-export function VoiceSection({ cloudReady = false }: { cloudReady?: boolean }) {
+export function VoiceSection({ cloudReady = false, judgeLabel = "" }: { cloudReady?: boolean; judgeLabel?: string }) {
   const api = typeof window === "undefined" ? undefined : window.desktop?.voiceListen;
   const [settings, setSettings] = useState<VoiceListenSettings | null>(null);
   const [status, setStatus] = useState<VoiceListenStatus>({ phase: "off", message: "", voiceprint: false });
@@ -644,6 +794,7 @@ export function VoiceSection({ cloudReady = false }: { cloudReady?: boolean }) {
       ) : !settings ? null : (
         <VoiceCard
           cloudReady={cloudReady}
+          judgeLabel={judgeLabel}
           settings={settings}
           status={status}
           heard={heard}

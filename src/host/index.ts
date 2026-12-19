@@ -676,6 +676,11 @@ export function registerHost(deps: HostDeps): HostApi {
         // load the natural voice while the user is still talking, so the first word isn't held up by it
         if (chiefUsesNatural((loadSnapshot() as { bots?: { chief?: boolean; hidden?: boolean; voice?: string }[] } | null)?.bots)) warmNaturalVoice();
       },
+      onPush: () => {
+        broadcast("voice-listen:push");
+        // as on a wake: the natural voice loads while the user talks
+        if (chiefUsesNatural((loadSnapshot() as { bots?: { chief?: boolean; hidden?: boolean; voice?: string }[] } | null)?.bots)) warmNaturalVoice();
+      },
       onHeard: (h) => broadcast("voice-listen:heard", h),
       onMissed: (m) => broadcast("voice-listen:missed", m),
       onStop: () => broadcast("voice-listen:stop"),
@@ -705,6 +710,10 @@ export function registerHost(deps: HostDeps): HostApi {
       ...(typeof p.showPill === "boolean" ? { showPill: p.showPill } : {}),
       ...(typeof p.sounds === "boolean" ? { sounds: p.sounds } : {}),
       ...(p.recognition === "local" || p.recognition === "cloud" ? { recognition: p.recognition } : {}),
+      ...(typeof p.wakeWord === "boolean" ? { wakeWord: p.wakeWord } : {}),
+      ...(typeof p.pushToTalk === "boolean" ? { pushToTalk: p.pushToTalk } : {}),
+      ...(typeof p.pushToTalkKeys === "string" ? { pushToTalkKeys: p.pushToTalkKeys } : {}), // validated in nextVoiceSettings
+      ...(typeof p.sayProgress === "boolean" ? { sayProgress: p.sayProgress } : {}),
     });
   });
   // the voice check: train (up to 40 s of speech), cancel training, forget the voiceprint

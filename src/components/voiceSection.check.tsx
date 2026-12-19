@@ -1,7 +1,7 @@
 /** Run: esbuild this file to a temp .cjs (bundle, platform=node), then node it. Not part of the app bundle. */
 import assert from "node:assert/strict";
 import { renderToStaticMarkup } from "react-dom/server";
-import { Choice, NaturalVoiceCard, VoiceCard, missingMic } from "./VoiceSection";
+import { Choice, NaturalVoiceCard, PushToTalkRows, VOICE_CONSENT, VoiceCard, missingMic, onRecordKey } from "./VoiceSection";
 import type { NaturalVoiceStatus } from "../lib/naturalVoice";
 import { NaturalVoiceDownload, naturalOptions } from "./NaturalVoicePick";
 import { dotLabel } from "./ListeningDot";
@@ -195,6 +195,85 @@ assert.equal(dotLabel(true, true), "Hey Chief is in use"); // muted while a requ
   const free = Choice<"local" | "cloud">({ label: "x", options: { local: "On this PC", cloud: "Cloud (Groq)" }, value: "local", onChange: (v) => picked.push(v) });
   (free as unknown as { props: { children: { props: { onClick(): void } }[] } }).props.children[1]!.props.onClick();
   assert.deepEqual(picked, ["local", "cloud"]);
+}
+
+// the ways in: "Hey Chief", push-to-talk with its shortcut, and saying what it's doing (reach)
+{
+  const ok: VoiceListenStatus = { phase: "listening", message: LISTENING_MESSAGE, voiceprint: false };
+  const html = render({ enabled: true }, ok);
+  const sw = (h: string, label: string) => h.match(new RegExp(`<button[^>]*aria-label="${label}"[^>]*>`))?.[0] ?? "";
+  assert.ok(sw(html, "Hey Chief").includes('aria-checked="true"'), "Hey Chief on by default");
+  assert.ok(sw(html, "Push-to-talk").includes('aria-checked="false"'), "push-to-talk off by default");
+  assert.ok(sw(html, "Say what it&#x27;s doing").includes('aria-checked="true"'), "say what it's doing on by default");
+  assert.ok(html.includes("Ctrl+Alt+Space") && html.includes(">Change<"), "the shortcut and Change");
+  assert.ok(html.indexOf('aria-label="Hey Chief"') < html.indexOf("Before starting a request"), "above Relaxed/Strict");
+  assert.ok(render({ enabled: true, pushToTalk: true, pushToTalkKeys: "Alt+F9" }, ok).includes("Alt+F9"), "the chosen shortcut");
+  const err = "Another app is using Ctrl+Alt+Space. Pick a different shortcut.";
+  assert.ok(render({ enabled: true, pushToTalk: true }, { ...ok, pushError: err }).includes(err), "registration failed");
+  assert.ok(render({ enabled: true, pushToTalk: true }, { ...ok, holdUnavailable: true }).includes("Hold isn&#x27;t available; tap to talk."), "no release helper");
+  const off = render({ enabled: false }, { phase: "off", message: "", voiceprint: false });
+  for (const label of ["Hey Chief", "Push-to-talk", "Say what it&#x27;s doing"]) assert.equal(sw(off, label), "", `${label} hidden while off`);
+  const idle = render({ enabled: true, wakeWord: false }, { phase: "idle", message: "Voice is on, but nothing starts it", voiceprint: false });
+  assert.ok(idle.includes("Voice is on, but nothing starts it") && idle.includes("Turn on &quot;Hey Chief&quot; or Push-to-talk below."), "idle points at the toggles");
+  assert.ok(render({ enabled: true, wakeWord: false, pushToTalk: true }, { phase: "push-only", message: "Push-to-talk only", voiceprint: false }).includes("Push-to-talk only"));
+
+  // the toggles say what changed
+  const patches: object[] = [];
+  const rows = PushToTalkRows({ settings: { ...DEFAULT_VOICE_SETTINGS, enabled: true }, status: ok, onChange: (p) => patches.push(p), recording: false, keysProblem: "", onRecord: noop });
+  const find = (node: unknown, label: string): { onChange(v: boolean): void } | null => {
+    if (!node || typeof node !== "object") return null;
+    if (Array.isArray(node)) {
+      for (const n of node) {
+        const f = find(n, label);
+        if (f) return f;
+      }
+      return null;
+    }
+    // a switch row (title) or a bare switch (label); rows aren't expanded without rendering
+    const props = (node as { props?: { label?: string; title?: string; onChange?: (v: boolean) => void; children?: unknown } }).props;
+    if ((props?.label ?? props?.title) === label && props?.onChange) return props as { onChange(v: boolean): void };
+    return find(props?.children, label);
+  };
+  find(rows, "Push-to-talk")!.onChange(true);
+  find(rows, "Hey Chief")!.onChange(false);
+  find(rows, "Say what it's doing")!.onChange(false);
+  assert.deepEqual(patches, [{ pushToTalk: true }, { wakeWord: false }, { sayProgress: false }]);
+
+  // Change: the next combination pressed becomes the shortcut; a refused one says why and sends nothing; Esc cancels
+  const key = (k: Partial<Parameters<typeof onRecordKey>[0]>) => ({ key: "", code: "", ctrlKey: false, altKey: false, shiftKey: false, metaKey: false, ...k });
+  const got: string[] = [];
+  const act = { send: (a: string) => got.push("send " + a), problem: (m: string) => got.push("problem " + m), cancel: () => got.push("cancel") };
+  onRecordKey(key({ key: "Control", code: "ControlLeft", ctrlKey: true }), act);
+  assert.equal(got.length, 0, "a modifier alone: still waiting");
+  onRecordKey(key({ key: "k", code: "KeyK", ctrlKey: true, altKey: true }), act);
+  assert.deepEqual(got, ["send Control+Alt+K"]);
+  onRecordKey(key({ key: "Dead", code: "Digit5", altKey: true, shiftKey: true }), act);
+  assert.equal(got.at(-1), "send Alt+Shift+5", "the key's place, not the character it types");
+  onRecordKey(key({ key: "m", code: "KeyM", ctrlKey: true, altKey: true }), act);
+  assert.equal(got.at(-1), 'problem Ctrl+Alt+M already mutes "Hey Chief".');
+  onRecordKey(key({ key: "k", code: "KeyK" }), act);
+  assert.equal(got.at(-1), "problem Use Ctrl or Alt with one other key.");
+  onRecordKey(key({ key: "Escape", code: "Escape" }), act);
+  assert.equal(got.at(-1), "cancel");
+  assert.equal(got.filter((g) => g.startsWith("send")).length, 2, "refused ones send nothing");
+  // the risk judge switch says which fast model it uses, or what to add
+  const judged = renderToStaticMarkup(<PushToTalkRows settings={{ ...DEFAULT_VOICE_SETTINGS, enabled: true }} status={ok} onChange={noop} recording={false} keysProblem="" onRecord={noop} judgeLabel="Groq · openai/gpt-oss-20b" />);
+  assert.ok(sw(judged, "Check unclear steps with a fast model").includes('aria-checked="true"'), "on by default");
+  assert.ok(judged.includes("Uses Groq · openai/gpt-oss-20b. Only for Enter, typed lines and unnamed buttons; anything unsure still asks."));
+  const unjudged = renderToStaticMarkup(<PushToTalkRows settings={{ ...DEFAULT_VOICE_SETTINGS, enabled: true }} status={ok} onChange={noop} recording={false} keysProblem="" onRecord={noop} judgeLabel="" />);
+  assert.ok(unjudged.includes("Add a Groq, DeepSeek, OpenAI, Google or Anthropic key to use this."));
+  const judgePatches: object[] = [];
+  find(PushToTalkRows({ settings: { ...DEFAULT_VOICE_SETTINGS, enabled: true }, status: ok, onChange: (p) => judgePatches.push(p), recording: false, keysProblem: "", onRecord: noop, judgeLabel: "" }), "Check unclear steps with a fast model")!.onChange(false);
+  assert.deepEqual(judgePatches, [{ riskJudge: false }]);
+  const rec = renderToStaticMarkup(<PushToTalkRows settings={{ ...DEFAULT_VOICE_SETTINGS, enabled: true }} status={ok} onChange={noop} recording keysProblem="Use Ctrl or Alt with one other key." onRecord={noop} />);
+  assert.ok(rec.includes("Press the new shortcut. Esc cancels."), "recording");
+  assert.ok(rec.includes("Use Ctrl or Alt with one other key."), "why it was refused");
+}
+
+// the consent line says when the mic is on
+{
+  assert.ok(!VOICE_CONSENT.includes("The microphone stays on while this is on."));
+  assert.equal(VOICE_CONSENT, 'The microphone is on while "Hey Chief" is on, and otherwise only while you hold the push-to-talk shortcut. Audio isn\'t kept. The first time, it downloads the speech model (661 MB, once).');
 }
 
 console.log("voiceSection.check: ok");

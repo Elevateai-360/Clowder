@@ -54,7 +54,10 @@ const SHORT_YES_SECONDS = 3;
 const NEAR_MATCH = 0.35;
 
 /** The voice result once the words are known: a short "yes" that nearly matches can't be told, rather than not the owner's. */
-export function judgedVoice(o: { said: "stop" | "yes" | "no" | "other"; voice: VoiceResult; score: number | null; seconds: number }): VoiceResult {
+export function judgedVoice(o: { said: "stop" | "yes" | "no" | "other"; voice: VoiceResult; score: number | null; seconds: number; replyWindow?: boolean }): VoiceResult {
+  // a reply window with no card: a one-word answer only goes to the Chief, and anything risky it leads to gets a
+  // card with its own check, so a score from so little speech isn't trusted either way
+  if (o.replyWindow && o.voice === "no-match" && (o.said === "yes" || o.said === "no") && o.seconds < SHORT_YES_SECONDS) return "unknown";
   const near = o.voice === "no-match" && o.score !== null && o.score >= NEAR_MATCH;
   return near && o.said === "yes" && o.seconds < SHORT_YES_SECONDS ? "unknown" : o.voice;
 }

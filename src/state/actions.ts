@@ -8,7 +8,8 @@ import { inCall, speak } from "../lib/voice";
 import { approvalQuestionPrompt, fallbackApprovalQuestion, fallbackRestatement, restatePrompt, spokenText, voicePromptSection } from "../lib/voiceConversation";
 import type { ConfirmCategory } from "../lib/voiceRisk";
 import type { RepeatBack } from "../lib/voiceListen";
-import { isVoiceCard, planVoiceStop, voiceFromOf, voiceRunKind } from "../lib/voiceWork";
+import { isVoiceCard, planVoiceStop, spokenRequest, voiceFromOf, voiceRunKind } from "../lib/voiceWork";
+import { riskJudgeFor } from "../lib/riskJudge";
 import { buildSystemPrompt, buildTurns, demoReply, parseAsks, parseMentions, parseTells, threadsOf, type AskRequest } from "../lib/agents";
 import { streamChat, ProviderError } from "../lib/llm";
 import { costFor, formatUsd, spendSince, startOfMonth } from "../lib/pricing";
@@ -604,9 +605,13 @@ async function runAgentOnce(threadId: string, depth = 0, voiceMark?: string, mod
     system += engine ? cliToolsSection(hostToolNames(tools, "openai")) : toolsSection(hostToolNames(tools, protocol));
     track(ctx);
     try {
+      // a voice run carries the fast model that judges unclear steps, with the user's own spoken request
+      const spoken = voice && voiceFrom ? spokenRequest(getState().threads[voiceFrom]?.messages ?? []) : "";
+      const riskJudge = spoken ? riskJudgeFor(s.connections, spoken) : undefined;
       const snap = await host.run({
         runId: ctx.runId,
         ...(voice ? { voice } : {}),
+        ...(riskJudge ? { riskJudge } : {}),
         threadId,
         botId: bot.id,
         botName: bot.name,
@@ -1246,6 +1251,12 @@ function wireHost(): void {
     }
     if (e.type === "approval") {
       showApproval(e);
+      return;
+    }
+    if (e.type === "risk-check") {
+      // the voice risk judge's tokens count toward usage and monthly limits, like any model call
+      const usage = { connectionId: e.connectionId, model: e.model, botId: t?.ctx.botId ?? "", at: Date.now(), input: e.input, output: e.output };
+      setState((st) => ({ usage: [...st.usage.slice(-4999), usage] }));
       return;
     }
     if (e.type === "approval-closed") {

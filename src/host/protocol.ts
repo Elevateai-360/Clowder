@@ -4,6 +4,7 @@
  */
 import type { McpServer, ProviderConnection, ThinkingLevel, ToolActivity } from "../types";
 import type { ConfirmCategory } from "../lib/voiceRisk";
+import type { RiskJudgeReq } from "../lib/riskJudge";
 
 export type Decision = "allow" | "ask" | "deny";
 
@@ -102,6 +103,8 @@ export interface RunRequest {
   /** came from a "Hey Chief" request: always-confirm actions always ask. "chief" = the voice thread
    *  itself (full access unless set); "teammate" = a thread it asked (keeps its own level). */
   voice?: "chief" | "teammate";
+  /** voice runs: the fast model that judges unclear steps, and the user's spoken request (src/lib/riskJudge.ts) */
+  riskJudge?: RiskJudgeReq;
   threadId: string;
   botId: string;
   /** the agent's name, shown to other runs waiting for the screen */
@@ -218,7 +221,9 @@ export type HostEvent =
   | (ApprovalRequest & { seq: number })
   | { type: "approval-closed"; runId: string; seq: number; approvalId: string; ok: boolean }
   | { type: "done"; runId: string; seq: number; result: RunResult }
-  | { type: "error"; runId: string; seq: number; message: string; detail?: string; aborted?: boolean };
+  | { type: "error"; runId: string; seq: number; message: string; detail?: string; aborted?: boolean }
+  /** the voice risk judge was asked: its tokens, for usage and monthly limits (not kept in the snapshot) */
+  | { type: "risk-check"; runId: string; seq: number; connectionId: string; model: string; input: number; output: number };
 
 /**
  * A run's lifecycle, as Cloudroom's receipts: accepted → running, then one end

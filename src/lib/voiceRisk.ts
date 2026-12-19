@@ -66,18 +66,50 @@ export function isEnter(keys: string): boolean {
   return /^((ctrl|control|cmd|command|meta|super|shift|alt)\+)*(enter|return|kp_enter)$/i.test(keys.replace(/ in ".*$/s, "").trim());
 }
 
-/** A click by the name of what it hits, in quotes in the card summary. No name, or one that says nothing: ask. */
-function clickRisk(what: string): ConfirmCategory | null {
+/**
+ * What a click's name (in quotes in the card summary) says: an action word's category, a commit word, nothing
+ * useful (no name, only vague words, or too long to read), or a plain name that doesn't commit.
+ */
+function clickName(what: string): { kind: "named"; category: ConfirmCategory } | { kind: "commit" | "unclear" | "plain" } {
   const full = what.match(/"([^"]*)"/)?.[1] ?? "";
   const name = words(full);
   const named = byWords(name);
-  if (named) return named;
+  if (named) return { kind: "named", category: named };
   const said = name.split(" ").filter((x) => x && !VAGUE_WORDS.has(x));
-  return full.length >= CLICK_NAME_MAX || said.length === 0 || said.some((x) => COMMIT_WORDS.includes(x)) ? "click" : null;
+  if (full.length >= CLICK_NAME_MAX || said.length === 0) return { kind: "unclear" };
+  return said.some((x) => COMMIT_WORDS.includes(x)) ? { kind: "commit" } : { kind: "plain" };
+}
+
+/** A click by the name of what it hits. No name, or one that says nothing, or a commit word: ask. */
+function clickRisk(what: string): ConfirmCategory | null {
+  const c = clickName(what);
+  if (c.kind === "named") return c.category;
+  return c.kind === "plain" ? null : "click";
+}
+
+export type UnclearCase = "enter" | "newline" | "unnamed-click";
+
+/**
+ * The This PC steps words can't settle, which the voice risk judge may decide (spec 2026-12-19): an Enter press, typed
+ * text with a line break, a click on a control with no useful name. A named or commit button is never one of them.
+ */
+export function unclearCase(key: string, what: string, preview?: string): UnclearCase | null {
+  if (key !== "computer.act") return null;
+  const tool = what.trim().split(/\s+/)[0] ?? "";
+  const rest = what.trim().slice(tool.length).trim();
+  if (tool === "computer_key") return isEnter(rest) ? "enter" : null;
+  if (tool === "computer_type") return /[\r\n]/.test(preview ?? "") ? "newline" : null;
+  if (tool === "computer_click") return clickName(what).kind === "unclear" ? "unnamed-click" : null;
+  return null;
 }
 
 /** Apps where typing runs commands or changes Windows itself. */
 const SHELL_APP = /\b(terminal|command prompt|cmd|powershell|pwsh|bash|shell|console|wt|wsl|ubuntu|debian|registry editor|regedit|run)\b/i;
+
+/** A terminal or console window: Enter there runs a command, so the risk judge never decides it. */
+export function isShellWindow(title: string): boolean {
+  return SHELL_APP.test(title);
+}
 
 export function alwaysConfirm(key: string, what: string, preview?: string): ConfirmCategory | null {
   if (key === "web.fetch" || key.endsWith(".read")) return null;

@@ -50,13 +50,18 @@ export function stepLabel(t: ToolActivity): string {
   return app ? `Using ${app}…` : "Working…";
 }
 
-/** What these threads are doing right now: the running tool of the newest reply, or null between tools. */
-export function currentStep(threads: Thread[]): string | null {
-  let newest: { at: number; tool: ToolActivity } | null = null;
+/** What these threads are doing right now, and in which thread: the running tool of the newest reply, or null between tools. */
+export function currentStepOf(threads: Thread[]): { label: string; threadId: string } | null {
+  let newest: { at: number; tool: ToolActivity; threadId: string } | null = null;
   for (const t of threads) {
     const m = t.messages.at(-1);
     const tool = m?.tools?.findLast((x) => x.status === "running");
-    if (m && tool && (!newest || m.at > newest.at)) newest = { at: m.at, tool };
+    if (m && tool && (!newest || m.at > newest.at)) newest = { at: m.at, tool, threadId: t.id };
   }
-  return newest && stepLabel(newest.tool);
+  return newest && { label: stepLabel(newest.tool), threadId: newest.threadId };
+}
+
+/** What these threads are doing right now: the running tool of the newest reply, or null between tools. */
+export function currentStep(threads: Thread[]): string | null {
+  return currentStepOf(threads)?.label ?? null;
 }

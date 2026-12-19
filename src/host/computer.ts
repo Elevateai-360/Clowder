@@ -8,6 +8,7 @@
  * Clowder's own windows are off limits: an agent can't read them, click them
  * or type into them, so it can never approve its own permission requests.
  */
+import { noteRead, noteSpoiled, noteTyped } from "./judgeView";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -346,6 +347,11 @@ export function controlWindow(): number {
   return lastRead;
 }
 
+/** The window the next keys and typing go to. */
+export function keyTarget(): number {
+  return target;
+}
+
 export async function listWindows(): Promise<string> {
   const list = await windows();
   if (!list.length) return "No other windows are open.";
@@ -384,6 +390,7 @@ export async function readWindow(handle: number): Promise<string> {
   target = lastRead = handle;
   titles.set(handle, String(res.title ?? ""));
   const lines = items.map((it) => `[${it.i}] ${it.type}${it.name ? ` "${it.name}"` : ""}${it.value ? ` = "${it.value}"` : ""}`);
+  noteRead(handle, String(res.title ?? ""), lines); // what the voice risk judge may see
   return `${String(res.title ?? "")}\n\n${lines.length ? lines.join("\n") : "No readable controls found (some apps don't expose them)."}`;
 }
 
@@ -452,12 +459,14 @@ function holdsText(reading: string): boolean {
 
 export async function focusWindow(handle: number): Promise<string> {
   target = handle;
+  noteSpoiled(handle);
   const res = await call("focus", { handle });
   if (res.title) titles.set(handle, String(res.title));
   return `Brought window ${handle} to the front.`;
 }
 
 export async function clickControl(index: number): Promise<string> {
+  noteSpoiled(lastRead);
   const res = await call("click", { index });
   const what = String(res.what ?? "").trim();
   return `Clicked [${index}]${what ? ` ${what}` : ""}. The numbers can change after a click: read the window again before the next one.`;
@@ -523,24 +532,36 @@ export async function typeText(text: string, index?: number, signal?: AbortSigna
   const chunks = typingChunks(text);
   let into = "the window";
   let typed = 0;
+  // typing that stops partway leaves the window in a state nobody read: the risk judge won't trust the old read
+  const window = index ? lastRead : target;
   for (let i = 0; i < chunks.length; i++) {
-    if (signal?.aborted) return `Stopped after ${typed} of ${Array.from(text).length} characters because the run was stopped. Nothing more was typed.`;
+    if (signal?.aborted) {
+      noteSpoiled(window);
+      return `Stopped after ${typed} of ${Array.from(text).length} characters because the run was stopped. Nothing more was typed.`;
+    }
     if (i > 0 && takeoverPaused()) {
+      noteSpoiled(window);
       const rest = chunks.slice(i).join("");
       return `Stopped after ${typed} of ${Array.from(text).length} characters because the user started using the computer. The rest wasn't typed: "${rest.slice(0, 300)}${rest.length > 300 ? "…" : ""}". Read the window again before typing the rest.`;
     }
     // only the first piece goes into the numbered control; the rest follows the caret
-    const res = await call("type", { keys: sendKeysLiteral(chunks[i]!), index: i === 0 ? index : undefined });
+    const res = await call("type", { keys: sendKeysLiteral(chunks[i]!), index: i === 0 ? index : undefined }).catch((e: unknown) => {
+      noteSpoiled(window);
+      throw e;
+    });
     into = String(res.into ?? into);
     if (i === 0 && index) target = lastRead;
     if (res.into) titles.set(target, into);
     typed += Array.from(chunks[i]!).length;
   }
+  const name = index ? controlNames.get(index) : undefined;
+  noteTyped(index ? lastRead : target, text, index ? `[${index}]${name ? ` "${name}"` : ""}` : undefined);
   return `Typed ${text.length} characters into ${index ? `[${index}] in ` : ""}"${into}". Read the window to check the result.`;
 }
 
 /** Drop the numbered controls from the last read, if the helper is running. */
 export function forgetControls(): void {
+  noteSpoiled();
   controlNames.clear();
   controls.clear();
   if (!proc || proc.exitCode !== null) return;
@@ -548,7 +569,8 @@ export function forgetControls(): void {
 }
 
 export async function pressKey(combo: string): Promise<string> {
-  const res = await call("type", { keys: keyCombo(combo) });
+  const into = target;
+  const res = await call("type", { keys: keyCombo(combo) }).finally(() => noteSpoiled(into));
   return `Pressed ${combo} in "${String(res.into ?? "the window")}". That only says the key was sent: read the window to see what it did before you tell the user it's done.`;
 }
 

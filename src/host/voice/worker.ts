@@ -16,13 +16,18 @@ export type ToWorker =
   | { type: "enroll-stop" }
   | { type: "hotwords"; list: string[] }
   /** cloud recognition on: heard carries the request audio */
-  | { type: "send-audio"; on: boolean };
+  | { type: "send-audio"; on: boolean }
+  /** "Hey Chief" off: only push-to-talk starts a request */
+  | { type: "wake-word"; on: boolean }
+  | { type: "push-start" }
+  | { type: "push-end"; hold: boolean };
 export type FromWorker =
   | { type: "ready" }
   | { type: "audio" } // once, on the first well-formed audio frame
   | { type: "wake" }
-  | { type: "heard"; text: string; seconds: number; followUp: boolean; voice: VoiceResult; score: number | null; endedMs: number; wakeConfirmed: boolean; audio?: Float32Array }
-  | { type: "nothing"; followUp: boolean; heard?: string }
+  | { type: "push-listening" }
+  | { type: "heard"; text: string; seconds: number; followUp: boolean; voice: VoiceResult; score: number | null; endedMs: number; wakeConfirmed: boolean; audio?: Float32Array; pushed?: true }
+  | { type: "nothing"; followUp: boolean; heard?: string; pushed?: true }
   | { type: "enrolled"; vector: number[]; seconds: number }
   | { type: "enroll-failed"; message: string }
   | { type: "error"; message: string };
@@ -42,10 +47,11 @@ const describe = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 function toMessage(ev: PipelineEvent): FromWorker {
   if (ev.kind === "wake") return { type: "wake" };
-  if (ev.kind === "heard") return { type: "heard", text: ev.text, seconds: ev.seconds, followUp: ev.followUp, voice: ev.voice, score: ev.score, endedMs: ev.endedMs, wakeConfirmed: ev.wakeConfirmed, ...(ev.audio ? { audio: ev.audio } : {}) };
+  if (ev.kind === "push-listening") return { type: "push-listening" };
+  if (ev.kind === "heard") return { type: "heard", text: ev.text, seconds: ev.seconds, followUp: ev.followUp, voice: ev.voice, score: ev.score, endedMs: ev.endedMs, wakeConfirmed: ev.wakeConfirmed, ...(ev.audio ? { audio: ev.audio } : {}), ...(ev.pushed ? { pushed: true as const } : {}) };
   if (ev.kind === "enrolled") return { type: "enrolled", vector: ev.vector, seconds: ev.seconds };
   if (ev.kind === "enroll-failed") return { type: "enroll-failed", message: ev.message };
-  return { type: "nothing", followUp: ev.followUp, heard: ev.heard };
+  return { type: "nothing", followUp: ev.followUp, heard: ev.heard, ...(ev.pushed ? { pushed: true as const } : {}) };
 }
 
 let pipeline: Pipeline | null = null;
@@ -98,6 +104,9 @@ parent.on("message", (e) => {
   else if (msg.type === "cancel") pipeline?.cancel();
   else if (msg.type === "hotwords") engines?.transcriber.setHotwords?.(msg.list);
   else if (msg.type === "send-audio") pipeline?.setSendAudio(msg.on);
+  else if (msg.type === "wake-word") pipeline?.setWakeWord(msg.on);
+  else if (msg.type === "push-start") pipeline?.startPush();
+  else if (msg.type === "push-end") pipeline?.endPush(msg.hold);
   else if (msg.type === "set-voiceprint") pipeline?.setVoiceprint(msg.vector ? Float32Array.from(msg.vector) : null);
   else if (msg.type === "enroll-start") pipeline?.startEnroll();
   else if (msg.type === "enroll-stop") {

@@ -3,9 +3,14 @@
 (() => {
   let stream = null;
   let ctx = null;
+  let node = null; // the frame worklet: loaded once, kept while the mic is paused
+  let src = null;
   let port = null;
   let began = false;
   let failedOnce = false;
+  let wantMic = new URLSearchParams(location.search).get("mic") !== "0";
+  let micOn = false;
+  let busy = Promise.resolve(); // opening and closing run one at a time
 
   function fail(reason, message) {
     if (failedOnce) return;
@@ -17,14 +22,29 @@
   }
 
   function release() {
-    try {
-      if (stream) stream.getTracks().forEach((t) => t.stop());
-    } catch {}
-    stream = null;
+    pause();
     try {
       if (ctx && ctx.state !== "closed") ctx.close();
     } catch {}
     ctx = null;
+    node = null;
+  }
+
+  // the mic goes; the audio graph stays for a quick reopen (resolves once the audio has really stopped, so a
+  // quick reopen queued behind it resumes a suspended context, not one still suspending)
+  async function pause() {
+    try {
+      if (src) src.disconnect();
+    } catch {}
+    src = null;
+    try {
+      if (stream) stream.getTracks().forEach((t) => t.stop()); // stop() fires no "ended"
+    } catch {}
+    stream = null;
+    micOn = false;
+    try {
+      if (ctx && ctx.state === "running") await ctx.suspend();
+    } catch {}
   }
 
   function classify(err) {
@@ -80,38 +100,63 @@
     return { s: def, fallback: true };
   }
 
-  async function begin() {
-    if (began) return;
-    began = true;
+  async function resume() {
     const params = new URLSearchParams(location.search);
     const device = params.get("device") || "";
     const label = params.get("label") || "";
-    try {
-      const opened = await openMic(device, label);
-      stream = opened.s;
-      const track = stream.getAudioTracks()[0];
-      if (track) {
-        track.addEventListener("ended", () => fail("no-device", "Microphone disconnected"));
-      }
+    const opened = await openMic(device, label);
+    stream = opened.s;
+    const track = stream.getAudioTracks()[0];
+    if (track) {
+      const mine = stream;
+      track.addEventListener("ended", () => {
+        if (stream === mine) fail("no-device", "Microphone disconnected");
+      });
+    }
+    if (!ctx) {
       ctx = new AudioContext({ sampleRate: 16000 });
       await ctx.audioWorklet.addModule("voice-worklet.js");
-      const src = ctx.createMediaStreamSource(stream);
-      const node = new AudioWorkletNode(ctx, "voice-frames", {
+      node = new AudioWorkletNode(ctx, "voice-frames", {
         numberOfInputs: 1,
         numberOfOutputs: 0,
         channelCount: 1,
         channelCountMode: "explicit",
       });
       node.port.onmessage = (ev) => {
-        if (port && ev.data instanceof Float32Array) port.postMessage(ev.data);
+        if (port && micOn && ev.data instanceof Float32Array) port.postMessage(ev.data);
       };
-      src.connect(node);
-      if (ctx.state !== "running") await ctx.resume();
-      window.voiceCapture.started({ fallback: opened.fallback });
-    } catch (err) {
-      fail(classify(err), (err && err.message) || String(err));
     }
+    src = ctx.createMediaStreamSource(stream);
+    src.connect(node);
+    if (ctx.state !== "running") await ctx.resume();
+    micOn = true;
+    window.voiceCapture.started({ fallback: opened.fallback });
   }
+
+  // bring the mic in line with what the host wants (after any open or close already under way)
+  function sync() {
+    busy = busy.then(async () => {
+      if (failedOnce || !began || wantMic === micOn) return;
+      try {
+        if (wantMic) await resume();
+        else await pause();
+      } catch (err) {
+        fail(classify(err), (err && err.message) || String(err));
+      }
+    });
+  }
+
+  function begin() {
+    if (began) return;
+    began = true;
+    if (!wantMic) window.voiceCapture.started({ paused: true }); // ready; the mic opens when the host asks
+    sync();
+  }
+
+  window.voiceCapture.onMic((on) => {
+    wantMic = on === true;
+    sync();
+  });
 
   window.addEventListener("message", (e) => {
     if (e.source !== window || e.data !== "voice:port" || !e.ports || !e.ports[0]) return;

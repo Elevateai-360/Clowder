@@ -67,3 +67,16 @@ export function planVoiceStop(
 export function isVoiceCard(thread: Thread, m: Message, voiceId: string): boolean {
   return m.body.kind === "approval" && (m.voiceFrom === voiceId || wholly(thread, voiceId));
 }
+
+/**
+ * The user's spoken request, for the voice risk judge: the latest thing said; after a repeat-back (Strict) that is the
+ * "yes", so the request it confirmed comes first. Never just "yes".
+ */
+export function spokenRequest(messages: Message[]): string {
+  const said = messages.filter((m) => m.author === "user" && m.body.kind === "text");
+  const last = said.at(-1);
+  if (!last || last.body.kind !== "text") return "";
+  const prev = said.at(-2);
+  if (last.voiceTurn?.stage === "act" && prev?.voiceTurn?.stage === "restate" && prev.body.kind === "text") return `${prev.body.text} (then said: "${last.body.text}")`;
+  return last.body.text;
+}

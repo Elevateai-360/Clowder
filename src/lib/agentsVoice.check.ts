@@ -46,3 +46,10 @@ assert.match(buildSystemPrompt(state, bot, { ...base, voice: true, messages: [re
 assert.doesNotMatch(buildSystemPrompt(state, bot, { ...base, voice: true, messages: [relaxed, relay] }, true), /always confirm/);
 assert.match(buildSystemPrompt(state, bot, { ...base, voice: true, messages: [said(), relay] }, true), /always confirm/); // older turns have none: Strict
 console.log("agentsVoice mode checks passed");
+
+// lists: only the first three items are read aloud, so the most important go first (both modes, reports too)
+const LIST_RULE = /When the user asks for a list, put the most important items first: only the first three are read aloud\./;
+assert.match(act, LIST_RULE);
+assert.match(report, LIST_RULE);
+assert.match(buildSystemPrompt(state, bot, { ...base, voice: true, messages: [relaxed] }, true), LIST_RULE);
+console.log("agentsVoice list checks passed");

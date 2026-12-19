@@ -305,7 +305,7 @@ declare global {
       /** "Hey Chief": always-listening voice on this computer */
       voiceListen?: {
         get: () => Promise<{ settings: VoiceListenSettings; status: VoiceListenStatus }>;
-        set: (patch: { enabled?: boolean; deviceId?: string; deviceLabel?: string; strictness?: VoiceListenSettings["strictness"]; repeatBack?: VoiceListenSettings["repeatBack"]; showPill?: boolean; sounds?: boolean }) => Promise<VoiceListenStatus>;
+        set: (patch: { enabled?: boolean; deviceId?: string; deviceLabel?: string; strictness?: VoiceListenSettings["strictness"]; repeatBack?: VoiceListenSettings["repeatBack"]; showPill?: boolean; sounds?: boolean; recognition?: VoiceListenSettings["recognition"]; wakeWord?: boolean; pushToTalk?: boolean; pushToTalkKeys?: string; sayProgress?: boolean }) => Promise<VoiceListenStatus>;
         mute: (v: number | "forever" | "unmute") => Promise<void>;
         cancelDownload: () => Promise<void>;
         /** "Try again" after the model download failed */
@@ -322,6 +322,8 @@ declare global {
         onHeard: (cb: (h: VoiceHeard) => void) => () => void;
         /** a wake, or a follow-up window, that gave no words */
         onMissed: (cb: (m: VoiceMissed) => void) => () => void;
+        /** the push-to-talk shortcut started a request; onHeard or onMissed follows (with `pushed`) */
+        onPush: (cb: () => void) => () => void;
         /** Esc twice in any app, or Stop on the pill: end the conversation and everything it started */
         onStop: (cb: () => void) => () => void;
         /** tell the listener Clowder is speaking, so it ignores its own voice */

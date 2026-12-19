@@ -22,14 +22,24 @@ export interface VoiceListenSettings {
   /** the chime on a wake and when the reply window opens */
   sounds: boolean;
   recognition: Recognition;
+  /** listen for "Hey Chief" (off: only push-to-talk starts a request, and the mic is closed between presses) */
+  wakeWord: boolean;
+  pushToTalk: boolean;
+  /** the push-to-talk shortcut, an Electron accelerator such as "Control+Alt+Space" */
+  pushToTalkKeys: string;
+  /** say a short line now and then while long work goes on */
+  sayProgress: boolean;
+  /** a fast model decides the unclear approval steps (src/lib/riskJudge.ts); on by default */
+  riskJudge: boolean;
 }
-export const DEFAULT_VOICE_SETTINGS: VoiceListenSettings = { enabled: false, deviceId: "", deviceLabel: "", muteUntil: 0, strictness: "normal", repeatBack: "relaxed", showPill: true, sounds: true, recognition: "local" };
+export const DEFAULT_VOICE_SETTINGS: VoiceListenSettings = { enabled: false, deviceId: "", deviceLabel: "", muteUntil: 0, strictness: "normal", repeatBack: "relaxed", showPill: true, sounds: true, recognition: "local", wakeWord: true, pushToTalk: false, pushToTalkKeys: "Control+Alt+Space", sayProgress: true, riskJudge: true };
 
 /** The Groq account that cloud recognition uses: switched on and with a key. */
 export function groqReady(connections: ProviderConnection[]): ProviderConnection | undefined {
   return connections.find((c) => c.kind === "groq" && c.enabled && c.hasKey);
 }
-export type VoiceListenPhase = "off" | "needs-models" | "downloading" | "starting" | "listening" | "muted" | "locked" | "error";
+/** push-only: the engine runs but only push-to-talk starts a request; idle: on, but neither way to start is on */
+export type VoiceListenPhase = "off" | "needs-models" | "downloading" | "starting" | "listening" | "push-only" | "idle" | "muted" | "locked" | "error";
 export interface VoiceListenStatus {
   phase: VoiceListenPhase;
   message: string;
@@ -43,6 +53,10 @@ export interface VoiceListenStatus {
   lastFirstWordMs?: number;
   /** a voice conversation is under way (what the pill shows) */
   inUse?: true;
+  /** the push-to-talk shortcut couldn't be registered (another app has it) */
+  pushError?: string;
+  /** the release helper isn't running: every press is a tap */
+  holdUnavailable?: true;
 }
 export interface VoiceHeard {
   text: string;
@@ -56,6 +70,8 @@ export interface VoiceHeard {
   endedMs: number;
   /** the text had the wake phrase (or needed none); false = maybe a false wake, or cut off at the time limit */
   wakeConfirmed: boolean;
+  /** started by the push-to-talk shortcut */
+  pushed?: true;
 }
 /** A wake (or a follow-up window) that gave no words. */
 export interface VoiceMissed {
@@ -63,6 +79,8 @@ export interface VoiceMissed {
   at: number;
   /** what was heard after the wake, if anything: the wake phrase on its own */
   heard?: string;
+  /** a push-to-talk press that gave no words */
+  pushed?: true;
 }
 /** The status message while listening normally (anything else while listening is a notice worth showing). */
 export const LISTENING_MESSAGE = 'Listening for "Hey Chief".';

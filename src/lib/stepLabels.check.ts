@@ -1,6 +1,6 @@
 // Run: npx esbuild src/lib/stepLabels.check.ts --bundle --platform=node --outfile=node_modules/.cache/stepLabels.cjs && node node_modules/.cache/stepLabels.cjs
 import assert from "node:assert/strict";
-import { currentStep, stepLabel } from "./stepLabels";
+import { currentStep, currentStepOf, stepLabel } from "./stepLabels";
 
 const step = (name: string, detail?: string) => stepLabel({ id: "1", name, detail, status: "running" });
 assert.equal(step("web_fetch"), "Reading a page…");
@@ -24,5 +24,11 @@ console.log("stepLabels checks passed");
   assert.equal(currentStep([thread(1, ["read_file", "done"])]), null);
   assert.equal(currentStep([thread(1, ["read_file", "running"]), thread(2, ["web_search", "running"]), thread(3, ["web_fetch", "done"])]), "Searching the web…");
   assert.equal(currentStep([thread(1, ["read_file", "done"], ["browser_open", "running"])]), "Opening a page…");
+}
+// with the thread it comes from, so a teammate's step can be named
+{
+  const thread = (id: string, at: number, ...tools: [string, string][]) => ({ id, messages: [{ at, author: "bot", tools: tools.map(([name, status], i) => ({ id: String(i), name, status })) }] }) as never;
+  assert.equal(currentStepOf([]), null);
+  assert.deepEqual(currentStepOf([thread("a", 1, ["read_file", "running"]), thread("b", 2, ["web_search", "running"])]), { label: "Searching the web…", threadId: "b" });
 }
 console.log("currentStep checks passed");
