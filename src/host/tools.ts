@@ -22,6 +22,10 @@ import * as remoteComputer from "./remoteComputer";
 import * as memory from "./memory";
 import * as serviceKeys from "./serviceKeys";
 import * as learning from "./learning";
+import { defaultVision } from "./visionDefault";
+import type { Vision } from "./vision";
+import { canSeeImages } from "../lib/vision";
+import type { ToolOutcome } from "../lib/tools";
 import { applyCanvasOps, CANVAS_COLORS, emptyScene, isCanvasPath, parseScene, summarizeScene, type CanvasOp } from "./canvas";
 
 export interface FileApi {
@@ -38,6 +42,8 @@ export type HostTool = ClientTool & {
   preview?: (input: Record<string, unknown>) => string | undefined;
   /** the permission key, when the tool's name alone doesn't say (My computer's shell is "remote.act") */
   key?: string;
+  /** runs before the approval card (Task 6): may rewrite the input, or answer in its place */
+  prepare?: (input: Record<string, unknown>) => Promise<{ input: Record<string, unknown> } | { refuse: ToolOutcome }>;
 };
 
 const str = (v: unknown) => (typeof v === "string" ? v : "");
@@ -433,6 +439,151 @@ export function computerTools(platform: NodeJS.Platform = process.platform): Hos
   ];
 }
 
+/* ---------------------------------------------- the window as a picture */
+
+let sharedVision: Vision | undefined;
+const vision = (): Vision => (sharedVision ??= defaultVision());
+/** test seam: stands in for the shared Vision */
+export function setVisionForTests(v: Vision | undefined): void { sharedVision = v; }
+
+const SCREEN_WHEN = " Try computer_read first. Use this when its control list lacks what you need, a click by number changed nothing, or the task is visual (a game, canvas, map, slider, drawing, dragging).";
+const TARGET = { type: "string", description: 'What you\'re aiming at, e.g. "the e2 pawn" or "the Save button".' };
+
+export function screenTools(): HostTool[] {
+  const obj = (props: Record<string, unknown> = {}, required: string[] = []) => ({ type: "object" as const, properties: props, required, additionalProperties: false });
+  const n = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : 0);
+  const fin = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
+  const bad = (text: string): ToolOutcome => ({ text, isError: true });
+  const field = (v: unknown, k: string): number | undefined => { const o = (v ?? {}) as Record<string, unknown>; return fin(o[k]) ? (o[k] as number) : undefined; };
+  /** the point in `v` (or in the input itself when `name` is empty), or the refusal naming what is missing */
+  const point = (v: unknown, name: string): { x: number; y: number } | ToolOutcome => {
+    const x = field(v, "x"), y = field(v, "y");
+    return x === undefined || y === undefined ? bad(`Give ${name ? name + " as " : ""}x and y (numbers, in picture pixels).`) : { x, y };
+  };
+  const isPt = (p: { x: number; y: number } | ToolOutcome): p is { x: number; y: number } => !("text" in p);
+  const where = (i: Record<string, unknown>) => `${n(i.x)}, ${n(i.y)}`;
+  const clean = (v: unknown) => str(v).replace(/[\r\n"]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 80);
+  type Named = { name?: string; type?: string };
+  /** `"Buy now" (button)`, or nothing without a name */
+  const label = (v: unknown) => {
+    const o = (v ?? {}) as { name?: unknown; type?: unknown };
+    const name = clean(o.name), type = clean(o.type).toLowerCase().replace(/[()]/g, "");
+    return name ? `"${name}"${type ? ` (${type})` : ""}` : "";
+  };
+  /**
+   * What the step aims at: the control under the point (set by prepare, before the card) wins and the model's words
+   * are shown beside it, `"Buy now" (button), model says "the e2 pawn"`; a drag also names where it drops,
+   * `"report.pdf" (list item) onto "Trash" (list item), model says "the report"`. Without a name, the model's words alone.
+   */
+  const aim = (i: Record<string, unknown>) => {
+    const at = (i._at ?? {}) as Named & { onto?: Named };
+    const said = clean(i.target), from = label(at), onto = label(at.onto);
+    if (!from && !onto) return said ? ` "${said}"` : "";
+    return `${from ? " " + from : ""}${onto ? ` onto ${onto}` : ""}${said ? `, model says "${said}"` : ""}`;
+  };
+  const named = (r: Named): Named => ({ ...(r.name ? { name: r.name } : {}), ...(r.type ? { type: r.type } : {}) });
+  /**
+   * What is under each point, before the card (no focus): the first point's control, and for a drag (`drop`) the
+   * second's too. A missing point or a refusal answers in the tool's place. A name the model sent itself is dropped.
+   */
+  const hits = async (
+    points: ({ x: number; y: number } | { box: number } | ToolOutcome)[],
+    input: Record<string, unknown>,
+    drop = false,
+  ): Promise<{ input: Record<string, unknown> } | { refuse: ToolOutcome }> => {
+    const { _at: _forged, ...i } = input;
+    const found: Named[] = [];
+    for (const p of points) if ("text" in p) return { refuse: p };
+    for (const p of points as ({ x: number; y: number } | { box: number })[]) {
+      const r = await vision().at(p);
+      if ("refused" in r) return { refuse: bad(r.refused) };
+      found.push(named(r));
+    }
+    const onto = drop ? found[1] : undefined;
+    return { input: { ...i, _at: { ...named(found[0] ?? {}), ...(onto?.name ? { onto } : {}) } } };
+  };
+  /** the point of an x,y action, or the refusal its run would give */
+  const onePoint = (i: Record<string, unknown>) => point(i, "");
+  const xy = { x: { type: "number", description: "Across, in picture pixels" }, y: { type: "number", description: "Down, in picture pixels" } };
+  const pair = obj({ x: { type: "number" }, y: { type: "number" } }, ["x", "y"]);
+  return [
+    {
+      name: "screen_look",
+      description: "Look at the window you are working in as a picture, with numbered boxes on its controls (the numbers are the same as computer_read's)." + SCREEN_WHEN,
+      schema: obj({ plain: { type: "boolean", description: "A picture without the numbered boxes" } }),
+      describe: (i) => (i.plain ? "look at the window (no boxes)" : "look at the window"),
+      run: async (i) => vision().look({ plain: i.plain === true }),
+    },
+    {
+      name: "screen_click",
+      description: "Click a point in the last picture (x, y in picture pixels) or a numbered box (box)." + SCREEN_WHEN,
+      schema: obj({ ...xy, box: { type: "number", description: "A box number from the last picture, instead of x and y" }, button: { type: "string", enum: ["left", "right", "middle"] }, count: { type: "number", enum: [1, 2, 3], description: "2 for a double-click" }, target: TARGET }, ["target"]),
+      describe: (i) => `${n(i.count) > 1 ? "double-click" : "click"}${aim(i)} at ${i.box ? "box " + n(i.box) : where(i)}`,
+      prepare: async (i) => {
+        if (fin(i.box)) return hits([{ box: i.box }], i);
+        const at = onePoint(i);
+        return hits([isPt(at) ? at : bad("Give x and y, or a box number.")], i);
+      },
+      run: async (i) => {
+        const button = i.button === "right" || i.button === "middle" ? i.button : "left";
+        const count = i.count === 2 || i.count === 3 ? i.count : 1;
+        if (fin(i.box)) return vision().click({ box: i.box, button, count });
+        const at = point(i, "");
+        if (!isPt(at)) return bad("Give x and y, or a box number.");
+        return vision().click({ at, button, count });
+      },
+    },
+    {
+      name: "screen_drag",
+      description: "Drag from one point in the last picture to another (picture pixels)." + SCREEN_WHEN,
+      schema: obj({ from: pair, to: pair, target: TARGET }, ["from", "to", "target"]),
+      describe: (i) => `drag${aim(i)} from ${where(i.from as Record<string, unknown> ?? {})} to ${where(i.to as Record<string, unknown> ?? {})}`,
+      prepare: async (i) => hits([point(i.from, "from"), point(i.to, "to")], i, true),
+      run: async (i) => {
+        const from = point(i.from, "from"), to = point(i.to, "to");
+        if (!isPt(from)) return from;
+        if (!isPt(to)) return to;
+        return vision().drag({ from, to });
+      },
+    },
+    {
+      name: "screen_move",
+      description: "Move the pointer to a point in the last picture without clicking (to hover)." + SCREEN_WHEN,
+      schema: obj({ ...xy, target: TARGET }, ["x", "y", "target"]),
+      describe: (i) => `move to${aim(i)} at ${where(i)}`,
+      prepare: async (i) => hits([onePoint(i)], i),
+      run: async (i) => {
+        const at = point(i, "");
+        return isPt(at) ? vision().move({ at }) : at;
+      },
+    },
+    {
+      name: "screen_scroll",
+      description: "Scroll at a point in the last picture." + SCREEN_WHEN,
+      schema: obj({ ...xy, direction: { type: "string", enum: ["up", "down", "left", "right"] }, amount: { type: "number", description: "Notches; default 3" }, target: TARGET }, ["x", "y", "direction", "target"]),
+      describe: (i) => `scroll ${str(i.direction)}${aim(i)} at ${where(i)}`,
+      prepare: async (i) => hits([onePoint(i)], i),
+      run: async (i) => {
+        const direction = i.direction === "up" || i.direction === "left" || i.direction === "right" ? i.direction : "down";
+        const at = point(i, "");
+        if (!isPt(at)) return at;
+        return vision().scroll({ at, direction, ...(typeof i.amount === "number" ? { amount: i.amount } : {}) });
+      },
+    },
+    {
+      name: "screen_zoom",
+      description: "Look closer at a rectangle of the last picture (x, y, w, h in picture pixels), at full detail." + SCREEN_WHEN,
+      schema: obj({ ...xy, w: { type: "number" }, h: { type: "number" } }, ["x", "y", "w", "h"]),
+      describe: (i) => `zoom into ${n(i.w)}x${n(i.h)} at ${where(i)}`,
+      run: async (i) => {
+        const [x, y, w, h] = ["x", "y", "w", "h"].map((k) => field(i, k));
+        if (x === undefined || y === undefined || w === undefined || h === undefined) return bad("Give x, y, w and h (numbers, in picture pixels).");
+        return vision().zoom({ region: { x, y, w, h } });
+      },
+    },
+  ];
+}
+
 /* ------------------------------------------------ workspace changes */
 
 let workspaceAction: ((action: string, input: Record<string, unknown>, botId: string, threadId: string) => Promise<{ ok: boolean; text: string }>) | null = null;
@@ -686,7 +837,10 @@ export async function buildHostTools(
   if (req.tools.files && files.root(req.botId)) tools.push(...fileTools(files, req.botId));
   if (req.tools.browser) tools.push(...browserTools(browser.browserKey(req.tools.browserKey)));
   if (req.tools.data) tools.push(dataTool);
-  if (req.tools.computer && computer.computerSupported()) tools.push(...computerTools());
+  if (req.tools.computer && computer.computerSupported()) {
+    tools.push(...computerTools());
+    if (canSeeImages(req.connection.kind, req.modelId)) tools.push(...screenTools());
+  }
   const remote = remoteComputer.parseRemote(req.tools.cloud);
   if (remote) tools.push(...cloudTools(remoteDriver(remote.user, remote.host), `computer ${remote.host.split(".")[0]}`));
   else if (req.tools.cloud === privateDesktop.PRIVATE_ID) tools.push(...cloudTools(privateDriver, "private desktop"));

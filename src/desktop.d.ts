@@ -294,8 +294,8 @@ declare global {
       };
       /** Mac: which permissions This PC has (needInput: whether Input Monitoring is needed at all) */
       computerTrust?: {
-        get(): Promise<{ accessibility: boolean; inputMonitoring: boolean; needInput: boolean }>;
-        open(which: "accessibility" | "input"): Promise<void>;
+        get(): Promise<{ accessibility: boolean; inputMonitoring: boolean; screenRecording: boolean; needInput: boolean }>;
+        open(which: "accessibility" | "input" | "screen"): Promise<void>;
       };
       /**
        * This PC: seconds of stillness before a waiting agent carries on (0 = only on Resume), and the key watch
@@ -548,7 +548,8 @@ declare global {
         attach: () => Promise<RunSnapshot[]>;
         ack: (runId: string) => Promise<void>;
         cancel: (runId: string) => Promise<void>;
-        approve: (approvalId: string, ok: boolean) => Promise<boolean>;
+        /** `scope: "window"`: "Allow for this task in this window" */
+        approve: (approvalId: string, ok: boolean, scope?: "window") => Promise<boolean>;
         access?: (approvalId: string, level: "full" | "semi" | "ask" | "none") => Promise<boolean>;
         threadAccess?: (threadId: string) => Promise<"full" | "semi" | "ask" | "none" | null>;
         setThreadAccess?: (threadId: string, level: "full" | "semi" | "ask" | "none" | null) => Promise<"full" | "semi" | "ask" | "none" | null>;

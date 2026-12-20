@@ -72,8 +72,13 @@ export function isEnter(keys: string): boolean {
  * What a click's name (in quotes in the card summary) says: an action word's category, a commit word, nothing
  * useful (no name, only vague words, or too long to read), or a plain name that doesn't commit.
  */
-function clickName(what: string): { kind: "named"; category: ConfirmCategory } | { kind: "commit" | "unclear" | "plain" } {
-  const full = what.match(/"([^"]*)"/)?.[1] ?? "";
+function clickName(what: string): NameKind {
+  return nameKind(what.match(/"([^"]*)"/)?.[1] ?? "");
+}
+
+type NameKind = { kind: "named"; category: ConfirmCategory } | { kind: "commit" | "unclear" | "plain" };
+
+function nameKind(full: string): NameKind {
   const name = words(full);
   const named = byWords(name);
   if (named) return { kind: "named", category: named };
@@ -89,6 +94,42 @@ function clickRisk(what: string): ConfirmCategory | null {
   return c.kind === "plain" ? null : "click";
 }
 
+/** PC vision mode's clicks and drags at a point (src/host/tools.ts screenTools). */
+const SCREEN_POINTER = new Set(["screen_click", "screen_drag"]);
+/** In their summary, the real controls' names come first and the model's own words follow this. */
+const MODEL_SAYS = ', model says "';
+/** A drag's summary names where it drops after this. */
+const ONTO = ' onto "';
+
+/**
+ * A click or drag at a point. With real names from the hit test, `"Buy now" (button), model says "the e2 pawn"` (a
+ * drag: `"report.pdf" (list item) onto "Trash" (list item), model says "…"`), an action word in any of them decides,
+ * the model's words next; a name that is missing (a drag's drop end too), vague or commits asks ("click"), and only
+ * `unclear` ones may go to the judge. Without a real name the model's words never make a step safe. Quotes are
+ * stripped from every name and the model's words, so these markers come only from the summary's own shape.
+ */
+function screenRisk(tool: string, what: string): { category: ConfirmCategory | null; unclear: boolean } {
+  const hit = what.includes(MODEL_SAYS);
+  if (!hit) {
+    const said = byWords(what.match(/"([^"]*)"/)?.[1] ?? "");
+    return { category: said ?? "click", unclear: !said };
+  }
+  const [head = "", tail = ""] = what.split(MODEL_SAYS);
+  const said = byWords(tail.split('"')[0] ?? "");
+  const quoted = (t: string) => t.match(/"([^"]*)"/)?.[1];
+  let names: (string | undefined)[];
+  if (tool === "screen_drag") {
+    const at = head.indexOf(ONTO);
+    names = at < 0 ? [quoted(head), undefined] : [quoted(head.slice(0, at)), quoted(head.slice(at + 1))];
+  } else names = [quoted(head)];
+  const kinds = names.map((n): NameKind => (n === undefined ? { kind: "unclear" } : nameKind(n)));
+  const named = kinds.find((k): k is { kind: "named"; category: ConfirmCategory } => k.kind === "named");
+  if (named) return { category: named.category, unclear: false };
+  if (said) return { category: said, unclear: false };
+  const unclear = kinds.some((k) => k.kind === "unclear");
+  return { category: unclear || kinds.some((k) => k.kind === "commit") ? "click" : null, unclear };
+}
+
 export type UnclearCase = "enter" | "newline" | "unnamed-click";
 
 /**
@@ -102,6 +143,8 @@ export function unclearCase(key: string, what: string, preview?: string): Unclea
   if (tool === "computer_key") return isEnter(rest) ? "enter" : null;
   if (tool === "computer_type") return /[\r\n]/.test(preview ?? "") ? "newline" : null;
   if (tool === "computer_click") return clickName(what).kind === "unclear" ? "unnamed-click" : null;
+  // at a point: no real name, or one that says nothing; never when an action word (theirs or the model's) asks anyway
+  if (SCREEN_POINTER.has(tool)) return screenRisk(tool, what).unclear ? "unnamed-click" : null;
   return null;
 }
 
@@ -166,6 +209,7 @@ export function alwaysConfirm(key: string, what: string, preview?: string): Conf
     if (tool === "computer_key") return isEnter(rest) ? "send" : null;
     if (tool === "computer_type") return typedRisk();
     if (tool === "browser_type") return /\+ Enter$/.test(rest) ? "send" : null;
+    if (SCREEN_POINTER.has(tool)) return screenRisk(tool, what).category;
     if (tool !== "computer_click" && !/^browser_.*click/.test(tool)) return null;
     return clickRisk(what);
   }

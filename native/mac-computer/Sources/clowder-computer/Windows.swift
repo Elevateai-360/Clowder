@@ -235,6 +235,15 @@ func seenNow(_ el: AXUIElement) -> Seen? {
     return Seen(type: type, name: nameOf(n))
 }
 
+/// One numbered control from a walk; `frame` in global points, nil when it has no position.
+struct Walked {
+    let i: Int
+    let type: String
+    let name: String
+    let value: String
+    let frame: CGRect?
+}
+
 // MARK: - Ops
 
 extension Server {
@@ -257,7 +266,7 @@ extension Server {
         let handle = intArg(req["handle"]) ?? 0
         let f = lookup(handle)
         let t = f?.title ?? ""
-        return ["open": f != nil, "title": t.isEmpty ? "that window" : t]
+        return ["open": f != nil, "title": t.isEmpty ? "that window" : t, "screenRecording": CGPreflightScreenCaptureAccess()]
     }
 
     /// The window by handle, refused when it's Clowder's own.
@@ -271,12 +280,19 @@ extension Server {
     func read(_ req: [String: Any]) throws -> [String: Any] {
         let handle = intArg(req["handle"]) ?? 0
         let f = try ownedWindow(handle)
+        let items = walkControls(f).map { ["i": $0.i, "type": $0.type, "name": $0.name, "value": $0.value] as [String: Any] }
+        return ["title": f.title, "items": items]
+    }
+
+    /// The window's controls, numbered: computer_read lists them and a capture with boxes draws them, from the same
+    /// walk, so control [N] and box N are the same control. Refills the cache computer_click and computer_type use.
+    func walkControls(_ f: Found) -> [Walked] {
         cache = [:]
         seen = [:]
-        cacheWin = handle
+        cacheWin = f.handle
         cachePid = f.pid
-        target = handle
-        var items: [[String: Any]] = []
+        target = f.handle
+        var items: [Walked] = []
         var budget = WalkBudget()
         var i = 0
         // depth first, in document order, like UI Automation's Descendants
@@ -302,12 +318,12 @@ extension Server {
                     i += 1
                     cache[i] = el
                     seen[i] = Seen(type: type, name: name)
-                    items.append(["i": i, "type": type, "name": cut(name), "value": cut(valueOf(n))])
+                    items.append(Walked(i: i, type: type, name: cut(name), value: cut(valueOf(n)), frame: frameOf(n)))
                 }
             }
             for c in n.children.reversed() { stack.append((c, n.role)) }
         }
-        return ["title": f.title, "items": items]
+        return items
     }
 
     func focus(_ req: [String: Any]) throws -> [String: Any] {

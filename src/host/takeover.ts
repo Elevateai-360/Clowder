@@ -320,6 +320,7 @@ public class ClowderWatch : NativeWindow {
   [DllImport("user32.dll", SetLastError = true)] static extern bool RegisterRawInputDevices(RAWINPUTDEVICE[] d, uint n, uint size);
   [DllImport("user32.dll")] static extern uint GetRawInputData(IntPtr h, uint cmd, IntPtr data, ref uint size, uint headerSize);
   const int RATE_MS = 100;
+  const uint AGENT_TAG = 0x434C4457;
   readonly int self;
   readonly bool raw;
   uint lastTick;
@@ -410,8 +411,10 @@ public class ClowderWatch : NativeWindow {
           else if (!escDown) { escDown = true; Emit("e"); }
         }
         if (!up && !ClowderIdle.FrontIsOurs(self) && Due(ref lastK)) Emit("k");
-      } else if (h.Type == 0) { // mouse: button flags at +4 (0 = movement only)
+      } else if (h.Type == 0) { // mouse: button flags at +4 (0 = movement only), extra information at +20
         bool button = Marshal.ReadInt16(body, 4) != 0;
+        // the agent's own SendInput, tagged "CLDW" (see computer.ts): not the user's, nothing to report
+        if (!real && (uint)Marshal.ReadInt32(body, 20) == AGENT_TAG) return;
         if (!real) { if (button && !ClowderIdle.PointerIsOurs(self) && Due(ref lastU)) Emit("u"); return; }
         if (button) { if (!ClowderIdle.PointerIsOurs(self) && Due(ref lastC)) Emit("c"); }
         else if (!ClowderIdle.PointerIsOurs(self) && Due(ref lastM)) Emit("m");

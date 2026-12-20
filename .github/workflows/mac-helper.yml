@@ -39,6 +39,10 @@ jobs:
           echo "$INFO"
           echo "$INFO" | grep -q x86_64
           echo "$INFO" | grep -q arm64
+      - name: ScreenCaptureKit is weakly linked
+        run: |
+          otool -l .build/release/clowder-computer | grep -A2 LC_LOAD_WEAK_DYLIB | tee weak.txt
+          grep -q ScreenCaptureKit weak.txt
       - name: Smoke test
         run: test "$(.build/release/clowder-computer --version)" = "1"
       - name: Serve protocol smoke test

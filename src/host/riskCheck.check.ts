@@ -40,6 +40,8 @@ async function main() {
   assert.equal(gone?.reason, "failed", "a gone key asks");
   assert.match(riskAuditLine(gone!), / · failed · asked$/);
   assert.equal(await riskCheck({ ...enter, voice: undefined }, deps('{"risk":0}')), null, "not a voice run");
+  // "Allow for this task in this window": a typed run's granted step is still fast-checked
+  assert.equal((await riskCheck({ ...enter, voice: undefined, granted: true }, deps('{"risk":0,"why":"x"}')))?.go, true, "a granted typed step is judged");
   assert.equal((await riskCheck({ ...enter, voice: "teammate" }, deps('{"risk":0,"why":"x"}')))?.go, true, "a teammate's run is judged too");
   assert.equal(await riskCheck({ ...enter, judge: undefined }, deps('{"risk":0}')), null, "no fast model");
   assert.equal(await riskCheck({ ...enter, what: 'computer_click control [4] "Send"' }, deps('{"risk":0}')), null, "the floor: never asked");
@@ -130,6 +132,26 @@ async function main() {
   assert.ok(Date.now() - t2 < 500, "stopped, not timed out");
   stopper.abort();
   assert.equal(await riskCheck({ ...relaxed, signal: stopper.signal }, deps('{"risk":0}')), null, "already stopped: not asked");
+
+  // PC vision mode: a click at a point with no real name reaches the judge in Relaxed, as text only
+  let prompt = "";
+  let screenView: unknown = "unset";
+  const pointDeps = {
+    ...deps('{"risk":0.9,"why":"buys it"}'),
+    view: (_c: unknown, _control?: number, screen?: boolean) => ((screenView = screen), { title: "Checkout - Chrome", lines: [], typed: [] }),
+    ask: (m: unknown, s: string, p: string, sig: AbortSignal) => ((prompt = p), deps('{"risk":0.9,"why":"buys it"}').ask(m, s, p, sig)),
+  };
+  const point = await riskCheck({ ...relaxed, what: 'screen_click click "the e2 pawn" at 10, 20' }, pointDeps);
+  assert.equal(point?.reason, "scored", "the judge was asked");
+  assert.equal(screenView, true, "the screen's own view");
+  assert.match(prompt, /Checkout - Chrome/);
+  assert.match(prompt, /the e2 pawn/);
+  assert.doesNotMatch(prompt, /data:image|base64/);
+  assert.equal(point?.action, 'Click "the e2 pawn" at 10, 20');
+  const dragged = await riskCheck({ ...relaxed, what: 'screen_drag drag "the file" from 1, 2 to 3, 4' }, pointDeps);
+  assert.equal(dragged?.action, 'Drag "the file" from 1, 2 to 3, 4');
+  // a real, plain name settles it: the judge isn't asked
+  assert.equal(await riskCheck({ ...relaxed, what: 'screen_click click "e2 pawn" (image), model says "x" at 10, 20' }, pointDeps), null);
   console.log("riskCheck checks passed");
 }
 main().catch((e) => {

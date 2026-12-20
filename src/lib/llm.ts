@@ -4,6 +4,7 @@ import { CHATGPT_VAULT_ID, CREDITS_OUT_MESSAGE, CREDITS_VAULT_ID, prettyModelNam
 import { validateInput, type ClientTool, type ToolContext, type ToolSet } from "./tools";
 import { keptInput, withCalls, type PastCall } from "./pastTools";
 import { pruneWindowReads } from "./pruneReads";
+import { onMac, runToolsetBatch, TOOLSET_ENTRY, TOOLSET_NAME, toolsetTools, canUseComputerToolset, type ToolsetState } from "./computerToolset";
 import { proxyFetch } from "./transport";
 import { placeholder } from "./vault";
 
@@ -73,7 +74,7 @@ export async function runClientTool(
   name: string,
   input: unknown,
   args: Pick<StreamArgs, "signal" | "toolContext" | "onTool">,
-): Promise<{ text: string; isError: boolean; image?: ToolImage }> {
+): Promise<{ text: string; isError: boolean; image?: ToolImage; halted?: boolean }> {
   const tool = tools.find((t) => t.name === name);
   if (!tool) return { text: `Unknown tool "${name}".`, isError: true };
   const invalid = validateInput(tool, input);
@@ -97,7 +98,13 @@ export async function runClientTool(
       appConnection: outcome.appConnection,
       result: clip(outcome.text),
     });
-    return { text: outcome.text, isError: !!outcome.isError, ...(outcome.image ? { image: outcome.image } : {}) };
+    return {
+      text: outcome.text,
+      isError: !!outcome.isError,
+      ...(outcome.image ? { image: outcome.image } : {}),
+      // declined, held for the user or stopped: not an error, but a run of steps shouldn't go on after it
+      ...(outcome.denied || outcome.held || outcome.stopped ? { halted: true } : {}),
+    };
   } catch (error) {
     if (args.signal.aborted) throw error;
     const message = error instanceof Error ? error.message : String(error);
@@ -163,9 +170,14 @@ function anthropicError(error: unknown): ProviderError {
 async function streamAnthropic(args: StreamArgs): Promise<StreamResult> {
   const client = anthropicClient(args.connection);
   const model = args.modelId;
-  const clientTools = args.tools?.client ?? [];
+  // Claude's own computer toolset replaces the screen_* tools on models that know it
+  const computer = toolsetTools(args.tools?.client ?? [], canUseComputerToolset(args.connection.kind, model));
+  const clientTools = computer.runnable;
+  const toolsetState: ToolsetState = { mac: onMac() };
 
   const tools: Anthropic.Beta.BetaToolUnion[] = [];
+  // SDK 1.13 doesn't know this toolset's type
+  if (computer.on) tools.push(TOOLSET_ENTRY as unknown as Anthropic.Beta.BetaToolUnion);
   if (args.tools?.serverWeb) {
     const modern = MODERN_WEB_MODELS.test(model);
     tools.push(
@@ -173,7 +185,7 @@ async function streamAnthropic(args: StreamArgs): Promise<StreamResult> {
       { type: modern ? "web_fetch_20260209" : "web_fetch_20250910", name: "web_fetch", max_uses: 5 } as Anthropic.Beta.BetaToolUnion,
     );
   }
-  for (const t of clientTools) {
+  for (const t of computer.declared) {
     tools.push({
       name: t.name,
       description: t.description,
@@ -183,11 +195,13 @@ async function streamAnthropic(args: StreamArgs): Promise<StreamResult> {
     } as Anthropic.Beta.BetaToolUnion);
   }
 
-  const messages: Anthropic.Beta.BetaMessageParam[] = withCalls(args.turns, clientTools, tools.length > 0).flatMap((t) => [
+  // a toolset call and its result both carry toolset_name, or the API refuses the history
+  const toolset = (c: { toolset?: true }) => (c.toolset ? { toolset_name: TOOLSET_NAME } : {});
+  const messages: Anthropic.Beta.BetaMessageParam[] = withCalls(args.turns, computer.declared, tools.length > 0, computer.on).flatMap((t) => [
     ...(t.calls.length
       ? [
-          { role: "assistant" as const, content: t.calls.map((c) => ({ type: "tool_use" as const, id: c.id, name: c.name, input: c.input })) },
-          { role: "user" as const, content: t.calls.map((c) => ({ type: "tool_result" as const, tool_use_id: c.id, content: c.result })) },
+          { role: "assistant" as const, content: t.calls.map((c) => ({ type: "tool_use" as const, id: c.id, name: c.name, input: c.input, ...toolset(c) })) as Anthropic.Beta.BetaContentBlockParam[] },
+          { role: "user" as const, content: t.calls.map((c) => ({ type: "tool_result" as const, tool_use_id: c.id, content: c.result, ...toolset(c) })) as Anthropic.Beta.BetaContentBlockParam[] },
         ]
       : []),
     { role: t.role, content: t.content },
@@ -259,8 +273,21 @@ async function streamAnthropic(args: StreamArgs): Promise<StreamResult> {
         finished = true;
         break;
       }
-      const results = await Promise.all(
-        calls.map(async (call) => {
+      // the toolset's actions first, one after another and stopping at a failure; then the rest as before
+      const isToolset = (b: Anthropic.Beta.BetaToolUseBlock) => (b as { toolset_name?: string }).toolset_name === TOOLSET_NAME;
+      const batch = await runToolsetBatch(
+        calls.filter(isToolset),
+        (c) =>
+          runClientTool(clientTools, c.id, c.tool, c.input, {
+            ...args,
+            // the chat keeps the member and its input (when the call's input is kept), to send back as that call later
+            onTool: (a) => args.onTool?.(a.input ? { ...a, toolset: { member: c.member, input: c.sent } } : a),
+          }),
+        toolsetState,
+        args.signal,
+      );
+      const others = await Promise.all(
+        calls.filter((c) => !isToolset(c)).map(async (call) => {
           const result = await runClientTool(clientTools, call.id, call.name, call.input, args);
           return {
             type: "tool_result" as const,
@@ -276,6 +303,8 @@ async function streamAnthropic(args: StreamArgs): Promise<StreamResult> {
           };
         }),
       );
+      const byId = new Map<string, unknown>([...batch, ...others].map((r) => [r.tool_use_id, r]));
+      const results = calls.map((c) => byId.get(c.id));
       // every result for this turn goes back in one user message
       messages.push({ role: "user", content: results as Anthropic.Beta.BetaToolResultBlockParam[] });
       pruneImages(messages as unknown as { content: unknown }[]);

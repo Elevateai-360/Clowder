@@ -26,7 +26,7 @@ import type { ToolActivity } from "../types";
 import { runAcp } from "./acp";
 import { record } from "./audit";
 import { check, setThreadAccess, threadAccess } from "./permissions";
-import { alwaysConfirm, asksInMode, type ConfirmCategory } from "../lib/voiceRisk";
+import { alwaysConfirm, asksInMode, unclearCase, type ConfirmCategory } from "../lib/voiceRisk";
 import {
   accessDecision,
   THREAD_ACCESS,
@@ -43,13 +43,14 @@ import {
 import { memoryPrompt } from "./memory";
 import { learningPrompt } from "./learning";
 import { buildHostTools, type FileApi, type HostTool } from "./tools";
-import { controlWindow, forgetControls, keyTarget, openedWindow, screenNow } from "./computer";
+import { controlWindow, forgetControls, keyTarget, openedWindow, screenNow, windowTitle } from "./computer";
 import { judgeView } from "./judgeView";
+import { cardWindow, grantedStep, WindowGrants } from "./windowGrants";
 import { relaxedCategory, relaxedOutcome, riskAuditLine, riskCheck, riskOutcome, type RiskDeps, type RiskVerdict } from "./riskJudge";
 import type { RepeatBack } from "../lib/voiceListen";
-import { validRiskJudge, type RiskJudgeReq } from "../lib/riskJudge";
+import { validRiskJudge, type JudgeView, type RiskJudgeReq } from "../lib/riskJudge";
 import { voiceListenSettings } from "./voiceListen";
-import { cantRun, EnterGuard, inOrder, readInstead } from "./screenSteps";
+import { cantRun, EnterGuard, inOrder, prepareStep, readInstead, unprepared } from "./screenSteps";
 import { blockedCommand, cliCommandText } from "./blockedCommands";
 import { actingOnScreen, screenActionApproved, touchTakeover, waitForHandsOff } from "./takeover";
 import { ScreenLease, screenLeaseFor, ScreenOwner } from "./screenLease";
@@ -66,12 +67,22 @@ interface LiveRun {
   riskJudge?: RiskJudgeReq;
 }
 
+/**
+ * The judge's view of a click or drag at a point (PC vision mode): the working window's title, and its controls when
+ * the last read of it still holds. Text only: the picture is never sent to the judge.
+ */
+function screenView(): JudgeView | null {
+  const t = screenNow().target;
+  if (!t) return null;
+  return judgeView(t) ?? { title: windowTitle(t) ?? "", lines: [], typed: [] };
+}
+
 /** The real model call, setting and window view for the voice risk judge. */
 function hostRiskDeps(): RiskDeps {
   return {
     enabled: () => voiceListenSettings().riskJudge !== false,
     // typing into a numbered control goes to the window that was read; keys and plain typing to the key target
-    view: (c, control) => judgeView(c === "unnamed-click" || control ? controlWindow() : keyTarget()),
+    view: (c, control, screen) => (screen ? screenView() : judgeView(c === "unnamed-click" || control ? controlWindow() : keyTarget())),
     ask: async (m, system, prompt, signal) => {
       const r = await streamChat({ connection: m.connection, modelId: m.modelId, system, turns: [{ role: "user", content: prompt }], thinking: "low", reasoningEffort: "low", signal, onText: () => undefined });
       return { text: r.text, input: r.input, output: r.output };
@@ -88,6 +99,14 @@ const screenOwner = new ScreenOwner();
 /** the window each run last opened with computer_open */
 const openedIn = new Map<string, number>();
 const OWN_TARGET = new Set(["computer_open", "computer_media"]);
+/** "Allow for this task in this window": each run's window whose screen_* actions skip the card */
+const grants = new WindowGrants();
+/** PC vision mode's acting steps at a point: the ones a window grant covers (typing and keys are not) */
+const SCREEN_ACTING = new Set(["screen_click", "screen_drag", "screen_move", "screen_scroll"]);
+/** an acting screen_* step's summary: its working window, for the card's "Allow for this task in this window" */
+function actingWindow(key: string, what: string): number {
+  return key === "computer.act" && SCREEN_ACTING.has(what.trim().split(/\s+/)[0] ?? "") ? screenNow().target : 0;
+}
 /** no Enter after typing that didn't finish */
 const enterGuard = new EnterGuard();
 let leaseWaits = 0;
@@ -101,7 +120,7 @@ export function screenRunIds(): string[] {
 /** finished runs the page hasn't confirmed yet, plus the live ones' snapshots */
 const snapshots = new Map<string, RunSnapshot>();
 /** a pending approval; an access card resolves with the level chosen for its thread */
-const approvals = new Map<string, { runId: string; threadId: string; botId: string; access: boolean; resolve: (r: { ok: boolean; level?: ThreadAccess }) => void }>();
+const approvals = new Map<string, { runId: string; threadId: string; botId: string; access: boolean; window?: number; resolve: (r: { ok: boolean; level?: ThreadAccess }) => void }>();
 
 let journalFile = "";
 let broadcast: (e: HostEvent) => void = () => undefined;
@@ -229,10 +248,12 @@ export function cancelAll(): void {
   save(true);
 }
 
-export function resolveApproval(approvalId: string, ok: boolean): boolean {
+/** `scope: "window"`: "Allow for this task in this window" — this run's next screen_* steps there skip the card */
+export function resolveApproval(approvalId: string, ok: boolean, scope?: "window"): boolean {
   const pending = approvals.get(approvalId);
   if (!pending) return false;
   approvals.delete(approvalId);
+  if (ok && scope === "window" && pending.window) grants.grant(pending.runId, pending.window);
   pending.resolve({ ok });
   return true;
 }
@@ -263,8 +284,11 @@ function waitForUser(
   preview: string | undefined,
   access = false,
   confirm?: ConfirmCategory,
+  /** an acting screen_* step's window: the card offers "Allow for this task in this window" */
+  windowHandle = 0,
 ): Promise<{ ok: boolean; level?: ThreadAccess }> {
   const approvalId = `ap-${randomUUID()}`;
+  const offer = cardWindow(windowHandle, access, confirm);
   emit(run.snap, {
     type: "approval",
     runId: run.snap.runId,
@@ -276,6 +300,7 @@ function waitForUser(
     preview,
     ...(access ? { access: true } : {}),
     ...(confirm ? { confirm } : {}),
+    ...(offer ? { window: { handle: offer, title: windowTitle(offer) ?? "" } } : {}),
   } satisfies ApprovalRequest);
   return new Promise((resolve) => {
     const done = (r: { ok: boolean; level?: ThreadAccess }) => {
@@ -286,12 +311,14 @@ function waitForUser(
     const onAbort = () => {
       if (approvals.delete(approvalId)) done({ ok: false });
     };
-    approvals.set(approvalId, { runId: run.snap.runId, threadId: run.snap.threadId, botId: run.snap.botId, access, resolve: done });
+    approvals.set(approvalId, { runId: run.snap.runId, threadId: run.snap.threadId, botId: run.snap.botId, access, ...(offer ? { window: offer } : {}), resolve: done });
     run.controller.signal.addEventListener("abort", onAbort, { once: true });
   });
 }
 
 type Decider = "rule" | "default" | "user" | "system";
+/** permit's answer; `granted`: run under "Allow for this task in this window", without a card */
+type Permitted = { ok: boolean; decidedBy: Decider; unattended?: boolean; thread?: ThreadAccess; asked?: boolean; granted?: boolean };
 
 // a cloud desktop has nobody to click Approve: actions that would ask are declined, with a reason
 let unattended = false;
@@ -303,10 +330,14 @@ export function setUnattended(on: boolean): void {
  * Ask the permission engine about one action; `ask` shows an approval card.
  * Shared by model tools and CLI agents' permission requests.
  */
-async function permit(run: LiveRun, key: string, what: string, preview?: string, control?: number): Promise<{ ok: boolean; decidedBy: Decider; unattended?: boolean; thread?: ThreadAccess; asked?: boolean }> {
+async function permit(run: LiveRun, key: string, what: string, preview?: string, control?: number): Promise<Permitted> {
   const verdict = check(run.snap.botId, key);
   // a "deny" in Permissions always wins, whatever the thread allows
   if (verdict.decision === "deny") return { ok: false, decidedBy: verdict.source };
+  // PC vision mode: an acting screen_* step offers "Allow for this task in this window" on its card
+  const handle = actingWindow(key, what);
+  if (handle) grants.switched(run.snap.runId, handle);
+  if (handle && grants.allows(run.snap.runId, handle)) return permitGranted(run, key, what, preview, control);
   // "Hey Chief": paying and deleting always ask; Strict also asks before sending, posting, sharing, settings
   // and buttons that commit (spec 2026-12-19-voice-approval-modes)
   const category = run.voice ? alwaysConfirm(key, what, preview) : null;
@@ -315,13 +346,7 @@ async function permit(run: LiveRun, key: string, what: string, preview?: string,
   /** ask the fast model about an Enter, a typed line or an unnamed click */
   const judgeStep = (m: RepeatBack) =>
     riskCheck({ voice: run.voice, key, what, preview, judge: run.riskJudge, control, mode: m, signal: run.controller.signal }, hostRiskDeps());
-  /** the verdict and what really happened go in the audit log; its tokens count as usage */
-  const logJudged = (v: RiskVerdict | null, went: boolean) => {
-    const judge = run.riskJudge;
-    if (!v || !judge) return;
-    record({ kind: "voice", source: "voice", runId: run.snap.runId, threadId: run.snap.threadId, decidedBy: "system", outcome: "ok", summary: riskAuditLine(v, went) });
-    if (v.input || v.output) emit(run.snap, { type: "risk-check", runId: run.snap.runId, connectionId: judge.connection.id, model: judge.modelId, input: v.input, output: v.output });
-  };
+  const logJudged = (v: RiskVerdict | null, went: boolean) => logRiskCheck(run, v, went);
   // Relaxed runs an Enter, a typed line or an unnamed click without asking, unless the fast model (or a terminal
   // command's words) shows it paying or deleting; a judge that can't tell lets it run (spec 2026-12-19-voice-approval-modes).
   // Not asked when the step is refused anyway, or a teammate's access card comes first.
@@ -354,21 +379,54 @@ async function permit(run: LiveRun, key: string, what: string, preview?: string,
       if (next === "stop") return { ok: false, decidedBy: "system" };
       if (next === "go") return { ok: true, decidedBy: "system" };
     }
-    const r = await waitForUser(run, key, what, preview, false, forced ?? undefined);
+    const r = await waitForUser(run, key, what, preview, false, forced ?? undefined, handle);
     return { ok: r.ok, decidedBy: run.controller.signal.aborted ? "system" : "user", asked: r.ok };
   }
-  return permitByThread(run, key, what, preview);
+  return permitByThread(run, key, what, preview, handle);
+}
+
+/** The risk judge's verdict and what really happened go in the audit log; its tokens count as usage. */
+function logRiskCheck(run: LiveRun, v: RiskVerdict | null, went: boolean, key?: string): void {
+  const judge = run.riskJudge;
+  if (!v || !judge) return;
+  // a typed run's check (after "Allow for this task in this window") is a tool entry, not a voice one
+  if (run.voice) record({ kind: "voice", source: "voice", runId: run.snap.runId, threadId: run.snap.threadId, decidedBy: "system", outcome: "ok", summary: riskAuditLine(v, went) });
+  else record({ kind: "tool", runId: run.snap.runId, agentId: run.snap.botId, threadId: run.snap.threadId, ...(key ? { tool: key } : {}), decidedBy: "system", outcome: "ok", summary: riskAuditLine(v, went) });
+  if (v.input || v.output) emit(run.snap, { type: "risk-check", runId: run.snap.runId, connectionId: judge.connection.id, model: judge.modelId, input: v.input, output: v.output });
+}
+
+/**
+ * A screen_* step in the window the user allowed for this task: no card, unless it pays, deletes or otherwise always
+ * asks by its words, the fast check (typed runs too) says it pays or deletes, or it is an unclear point nobody could
+ * check (windowGrants.ts grantedStep). Then the normal card, without the window button.
+ */
+async function permitGranted(run: LiveRun, key: string, what: string, preview?: string, control?: number): Promise<Permitted> {
+  // the thread was set to No access since: nothing runs
+  const level = threadAccess(run.snap.threadId);
+  if (level === "none") return { ok: false, decidedBy: "user", thread: level };
+  const category = alwaysConfirm(key, what, preview);
+  const verdict = category
+    ? null
+    : await riskCheck({ voice: run.voice, granted: true, key, what, preview, judge: run.riskJudge, control, mode: "relaxed", signal: run.controller.signal }, hostRiskDeps());
+  const next = grantedStep({ category, unclear: unclearCase(key, what, preview) !== null, verdict, aborted: run.controller.signal.aborted });
+  logRiskCheck(run, verdict, next.step === "run", key);
+  if (next.step === "stop") return { ok: false, decidedBy: "system" };
+  // the user's own choice on the card, for this window: noted as such in the audit log
+  if (next.step === "run") return { ok: true, decidedBy: "user", granted: true };
+  if (unattended) return { ok: false, decidedBy: "system", unattended: true };
+  const r = await waitForUser(run, key, what, preview, false, next.confirm);
+  return { ok: r.ok, decidedBy: run.controller.signal.aborted ? "system" : "user", asked: r.ok };
 }
 
 /** The thread's access level answers before anyone is asked. */
-async function permitByThread(run: LiveRun, key: string, what: string, preview?: string): Promise<{ ok: boolean; decidedBy: Decider; unattended?: boolean; thread?: ThreadAccess; asked?: boolean }> {
+async function permitByThread(run: LiveRun, key: string, what: string, preview?: string, windowHandle = 0): Promise<Permitted> {
   for (;;) {
     const level = threadAccess(run.snap.threadId);
     const step = accessDecision(level, key);
     if (step === "allow" || step === "deny") return { ok: step === "allow", decidedBy: "user", thread: level };
     if (unattended) return { ok: false, decidedBy: "system", unattended: true };
     // no level yet: this card asks once for the whole thread; with a level, it asks about this action
-    const r = await waitForUser(run, key, what, preview, step === "ask-thread");
+    const r = await waitForUser(run, key, what, preview, step === "ask-thread", undefined, windowHandle);
     if (r.level === undefined) return { ok: r.ok, decidedBy: run.controller.signal.aborted ? "system" : "user", asked: r.ok };
     // a level was just chosen: decide this action under it (semi-governed may still ask about it)
   }
@@ -394,6 +452,7 @@ function guard(tool: HostTool, run: LiveRun): HostTool {
     run: (input, ctx) =>
       inOrder(run.snap.runId, async () => {
         let outcome: ToolOutcome | undefined;
+        input = unprepared(tool, input);
         // a read of a guessed number, sent with computer_open: read the window this run opened
         const asked = input.window;
         const swap = await readInstead(tool.name, input, screenNow(), openedIn.get(run.snap.runId) ?? 0).catch(() => null);
@@ -403,8 +462,10 @@ function guard(tool: HostTool, run: LiveRun): HostTool {
         try {
           outcome = await checked.run(input, ctx);
           if (tool.name === "computer_open" && !outcome.isError && !outcome.held && !outcome.denied) openedIn.set(run.snap.runId, openedWindow());
+          // a new working window ends "Allow for this task in this window" for the old one
+          if ((tool.name === "computer_open" || tool.name === "computer_focus") && !outcome.isError && !outcome.held && !outcome.denied) grants.switched(run.snap.runId, screenNow().target);
           if (swap && !outcome.isError) outcome = { ...outcome, text: `There's no open window ${String(asked)}, so this is the one you just opened, ${swap}. Next time use the number computer_open gave you, or leave the window out.\n\n${outcome.text}` };
-          return { ...outcome, detail };
+          return { ...outcome, detail: outcome.detail ?? detail };
         } finally {
           enterGuard.ran(who, tool.name, outcome);
         }
@@ -417,7 +478,8 @@ function guardStep(tool: HostTool, run: LiveRun, key: string): HostTool {
     ...tool,
     run: async (input, ctx): Promise<ToolOutcome> => {
       const { snap } = run;
-      const what = `${tool.name} ${tool.describe(input)}`.trim();
+      input = unprepared(tool, input);
+      let what = `${tool.name} ${tool.describe(input)}`.trim();
       // never run a command that wipes or turns off a computer or runs downloaded code, whatever the permissions
       const refused = tool.name === "cloud_bash" ? blockedCommand(typeof input.command === "string" ? input.command : "") : null;
       if (refused) {
@@ -468,12 +530,21 @@ function guardStep(tool: HostTool, run: LiveRun, key: string): HostTool {
         record({ kind: "tool", runId: snap.runId, agentId: snap.botId, threadId: snap.threadId, tool: key, summary: `${what} (it couldn't work, so it wasn't asked about or run)`, decision: "allow", decidedBy: "system", outcome: "cancelled" });
         return impossible;
       }
+      // what is really at the point (screen_*), before the card: the card, the risk check and the audit log name it.
+      // A refusal (no look, the window moved, outside the picture) is answered without asking anyone.
+      const ready = await prepareStep(tool, input, (why) =>
+        record({ kind: "tool", runId: snap.runId, agentId: snap.botId, threadId: snap.threadId, tool: key, summary: `${what} (refused: ${why})`, decision: "deny", decidedBy: "system", outcome: "denied" }),
+      );
+      if ("refuse" in ready) return ready.refuse;
+      const prepared = ready.input !== input;
+      input = ready.input;
+      if (prepared) what = `${tool.name} ${tool.describe(input)}`.trim();
       // the lease can't run out while this step is in progress (approval card, take-over wait, the action)
       const leased = key.startsWith("computer.");
       if (leased) lease.begin(snap.runId);
       try {
-        const { ok, decidedBy, unattended: nobody, thread, asked } = await permit(run, key, what, tool.preview?.(input), typeof input.control === "number" ? input.control : undefined);
-        const how = thread ? ` (thread: ${thread === "full" ? "full access" : thread === "semi" ? "semi-governed" : "no access"})` : "";
+        const { ok, decidedBy, unattended: nobody, thread, asked, granted } = await permit(run, key, what, tool.preview?.(input), typeof input.control === "number" ? input.control : undefined);
+        const how = granted ? " (allowed for this window)" : thread ? ` (thread: ${thread === "full" ? "full access" : thread === "semi" ? "semi-governed" : "no access"})` : "";
         const base = { kind: "tool" as const, runId: snap.runId, agentId: snap.botId, threadId: snap.threadId, tool: key, summary: what + how };
         if (!ok) {
           record({ ...base, decision: "deny", decidedBy, outcome: run.controller.signal.aborted ? "cancelled" : "denied" });
@@ -507,13 +578,13 @@ function guardStep(tool: HostTool, run: LiveRun, key: string): HostTool {
         const started = Date.now();
         try {
           const exec = () => tool.run(input, ctx);
-          const outcome = key === "computer.act" && !OWN_TARGET.has(tool.name) ? await actingOnScreen(tool.name === "computer_click" ? "pointer" : "keys", exec) : await exec();
+          const outcome = key === "computer.act" && !OWN_TARGET.has(tool.name) ? await actingOnScreen(tool.name === "computer_click" || tool.name.startsWith("screen_") ? "pointer" : "keys", exec) : await exec();
           if (leased) {
             lease.touch(snap.runId);
             screenOwner.used(who);
           }
           record({ ...base, decision: "allow", decidedBy, outcome: outcome.isError ? "error" : "ok", durationMs: Date.now() - started });
-          return outcome;
+          return prepared ? { ...outcome, detail: tool.describe(input) } : outcome;
         } catch (error) {
           record({ ...base, decision: "allow", decidedBy, outcome: "error", summary: `${what}: ${error instanceof Error ? error.message : String(error)}`, durationMs: Date.now() - started });
           throw error;
@@ -613,10 +684,9 @@ export async function startRun(incoming: RunRequest, files: FileApi): Promise<Ru
   };
   const controller = new AbortController();
   const run: LiveRun = { snap, controller, model: acp ? acp.preset : req.modelId, ...(req.voice === "chief" || req.voice === "teammate" ? { voice: req.voice } : {}), ...(typeof req.botName === "string" ? { name: req.botName.slice(0, 80) } : {}) };
-  if (run.voice) {
-    const judge = validRiskJudge(req.riskJudge);
-    if (judge) run.riskJudge = judge;
-  }
+  // voice runs judge unclear steps; typed runs only use it after "Allow for this task in this window" (permitGranted)
+  const judge = validRiskJudge(req.riskJudge);
+  if (judge) run.riskJudge = judge;
   snapshots.set(req.runId, snap);
   live.set(req.runId, run);
   save();
@@ -704,6 +774,7 @@ export async function startRun(incoming: RunRequest, files: FileApi): Promise<Ru
     } finally {
       live.delete(req.runId);
       openedIn.delete(req.runId);
+      grants.clear(req.runId);
       screenRuns.delete(req.runId);
       lease.release(req.runId);
       for (const [id, pending] of approvals) {

@@ -212,8 +212,8 @@ function ScreenTab({ bot }: { bot: Bot }) {
 
 /** Mac: polls the permissions every 2 s while a card is showing; stops once granted or when the panel goes away. */
 function MacPermission() {
-  const [trust, setTrust] = useState<{ accessibility: boolean; inputMonitoring: boolean; needInput: boolean } | null>(null);
-  const missing = trust ? !trust.accessibility || (trust.needInput && !trust.inputMonitoring) : true;
+  const [trust, setTrust] = useState<{ accessibility: boolean; inputMonitoring: boolean; screenRecording: boolean; needInput: boolean } | null>(null);
+  const missing = trust ? !trust.accessibility || !trust.screenRecording || (trust.needInput && !trust.inputMonitoring) : true;
   useEffect(() => {
     const api = window.desktop?.computerTrust;
     if (!api || !missing) return;
@@ -1008,7 +1008,7 @@ function LiveBrowser({ bot }: { bot: Bot }) {
 
 /* ------------------------------------------------ what the agent did */
 
-const ACTION_TOOLS = /^(browser_|computer_|query_workspace|write_file|read_file|list_files|canvas_)/;
+const ACTION_TOOLS = /^(browser_|computer_|screen_|query_workspace|write_file|read_file|list_files|canvas_)/;
 
 function RecentActions({ bot }: { bot: Bot }) {
   const threads = useApp((st) => st.threads);
@@ -1026,6 +1026,8 @@ function RecentActions({ bot }: { bot: Bot }) {
       ? "Browser · " + name.slice(8)
       : name.startsWith("computer_")
         ? "This PC · " + name.slice(9)
+        : name.startsWith("screen_")
+          ? "This PC · " + name.replace("_", " ")
         : name === "query_workspace"
           ? "Data · query"
           : "Files · " + name.replace("_", " ");

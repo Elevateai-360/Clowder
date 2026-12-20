@@ -20,11 +20,16 @@ export interface RiskVerdict {
 export interface RiskDeps {
   /** Settings → Voice "Check unclear steps with a fast model", read on every step */
   enabled(): boolean;
-  /** what the window held at the last read and was typed since; null when that read is gone or spoiled */
-  view(c: UnclearCase, control?: number): JudgeView | null;
+  /**
+   * what the window held at the last read and was typed since; null when that read is gone or spoiled. `screen`: a
+   * click or drag at a point in the working window (PC vision mode), described in words only, never a picture.
+   */
+  view(c: UnclearCase, control?: number, screen?: boolean): JudgeView | null;
   ask(m: JudgeModel, system: string, prompt: string, signal: AbortSignal): Promise<{ text: string; input: number; output: number }>;
 }
 
+/** PC vision mode's steps at a point in the working window */
+const isScreenStep = (tool: string) => tool.startsWith("screen_");
 const cut = (s: string, n: number) => (s.length > n ? s.slice(0, n) + "…" : s);
 
 /**
@@ -43,7 +48,13 @@ function typedText(text: string): string {
 }
 
 /** The step in one line: `Enter in "…"`, `Type "…⏎…" (1 line break; …) into [2] Edit "Search"`, `Click [4] Button`. */
-function actionLine(c: UnclearCase, control: number | undefined, preview: string | undefined, view: JudgeView): string {
+function actionLine(c: UnclearCase, control: number | undefined, preview: string | undefined, view: JudgeView, what: string): string {
+  // at a point: the summary itself (the control's name if the hit test found one, the model's words, where)
+  const [tool = "", ...rest] = what.trim().split(/\s+/);
+  if (isScreenStep(tool)) {
+    const step = rest.join(" ");
+    return step.charAt(0).toUpperCase() + step.slice(1);
+  }
   const line = control ? view.lines.find((l) => l.startsWith(`[${control}]`)) : undefined;
   if (c === "enter") return `Enter in "${view.title}"`;
   if (c === "newline") return `Type ${typedText(preview ?? "")} into ${line ?? (control ? `[${control}]` : `"${view.title}"`)}`;
@@ -71,20 +82,22 @@ export function relaxedCategory(v: RiskVerdict): Extract<ConfirmCategory, "pay" 
 }
 
 export async function riskCheck(
-  o: { voice?: "chief" | "teammate"; key: string; what: string; preview?: string; judge?: RiskJudgeReq; control?: number; mode?: RepeatBack; signal?: AbortSignal },
+  /** `granted`: a screen_* step under "Allow for this task in this window", checked in typed runs too */
+  o: { voice?: "chief" | "teammate"; granted?: boolean; key: string; what: string; preview?: string; judge?: RiskJudgeReq; control?: number; mode?: RepeatBack; signal?: AbortSignal },
   deps: RiskDeps,
 ): Promise<RiskVerdict | null> {
-  if (!o.voice || !o.judge || o.signal?.aborted) return null;
+  if ((!o.voice && !o.granted) || !o.judge || o.signal?.aborted) return null;
   const c = unclearCase(o.key, o.what, o.preview);
   if (!c || !deps.enabled()) return null;
-  const view = deps.view(c, o.control);
+  const screen = isScreenStep(o.what.trim().split(/\s+/)[0] ?? "");
+  const view = deps.view(c, o.control, screen);
   if (!view) return null;
   // a terminal runs what Enter sends (Strict asks; Relaxed has the judge look for a delete or a payment); and an
   // Enter straight after a read leaves the caret's box unknown
   const relaxed = o.mode === "relaxed";
   if (isShellWindow(view.title) && !relaxed) return null;
   if (c === "enter" && view.typed.length === 0) return null;
-  const action = actionLine(c, o.control, o.preview, view);
+  const action = actionLine(c, o.control, o.preview, view, o.what);
   // Relaxed, a terminal: a command that deletes or pays asks by its words, whatever the model would say or if it can't
   if (relaxed && isShellWindow(view.title)) {
     const words = commandRisk([...view.typed.map((t) => t.text), o.preview ?? ""].join("\n"));

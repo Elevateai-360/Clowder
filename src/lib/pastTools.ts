@@ -16,6 +16,8 @@ export interface PastCall {
   /** what it was called with, when that was kept */
   input?: Record<string, unknown>;
   result: string;
+  /** a call from Claude's computer toolset, sent back as that call while the toolset is on */
+  toolset?: { member: string; input: Record<string, unknown> };
 }
 
 /** kept per turn, before the ones that can't be shown are left out */
@@ -37,7 +39,7 @@ function resultOf(t: ToolActivity): string {
   if (t.status === "denied") return "Not allowed, so it didn't run.";
   if (t.status === "held") return "Not run: the user took over the screen.";
   if (t.status === "stopped") return "Stopped by the user.";
-  const old = t.name.startsWith("computer_") && t.result ? OLD_SCREEN : "";
+  const old = (t.name.startsWith("computer_") || t.name.startsWith("screen_")) && t.result ? OLD_SCREEN : "";
   return (old + clip(t.result ?? "", MAX_RESULT)) || (t.status === "done" ? "Done." : "Failed.");
 }
 
@@ -45,7 +47,13 @@ export function pastCalls(tools: ToolActivity[] | undefined): PastCall[] {
   return (tools ?? [])
     .filter((t) => NAME.test(t.name))
     .slice(-MAX_CALLS)
-    .map((t) => ({ name: t.name, ...(t.detail ? { detail: clip(t.detail, MAX_DETAIL) } : {}), ...(t.input ? { input: t.input } : {}), result: resultOf(t) }));
+    .map((t) => ({
+      name: t.name,
+      ...(t.detail ? { detail: clip(t.detail, MAX_DETAIL) } : {}),
+      ...(t.input ? { input: t.input } : {}),
+      ...(t.toolset && t.input ? { toolset: t.toolset } : {}),
+      result: resultOf(t),
+    }));
 }
 
 /** Nine letters and digits: the only form Mistral takes. The same on every request, so the prompt cache holds. */
@@ -73,19 +81,24 @@ function inputOf(call: PastCall, tools: ClientTool[]): Record<string, unknown> |
 }
 
 /** The same call made again right away (reading a page until it has loaded) counts once, with its last result. */
-function distinct(calls: { id: string; name: string; input: Record<string, unknown>; result: string }[]) {
+function distinct(calls: { id: string; name: string; input: Record<string, unknown>; result: string; toolset?: true }[]) {
   const same = (a: (typeof calls)[number], b?: (typeof calls)[number]) => a.name === b?.name && JSON.stringify(a.input) === JSON.stringify(b.input);
   return calls.filter((c, i) => !same(c, calls[i + 1]));
 }
 
-/** Each turn with its last few calls ready to send; none when `on` is false (no tools in this request, or the provider refused them). */
-export function withCalls(turns: ChatTurn[], tools: ClientTool[], on: boolean) {
+/**
+ * Each turn with its last few calls ready to send; none when `on` is false (no tools in this request, or the provider refused them).
+ * `toolset`: Claude's computer toolset is declared, so its calls go back as its members (`toolset: true`, sent with
+ * toolset_name); without it they go back as the screen_* calls they ran as, when those are offered.
+ */
+export function withCalls(turns: ChatTurn[], tools: ClientTool[], on: boolean, toolset = false) {
   return turns.map((t, turn) => ({
     role: t.role,
     content: t.content,
     calls: on
       ? distinct(
           (t.calls ?? []).flatMap((c, i) => {
+            if (toolset && c.toolset) return [{ id: callId(turn, i), name: c.toolset.member, input: c.toolset.input, result: c.result, toolset: true as const }];
             const input = inputOf(c, tools);
             return input ? [{ id: callId(turn, i), name: c.name, input, result: c.result }] : [];
           }),

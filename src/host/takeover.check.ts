@@ -265,6 +265,7 @@ async function main() {
     const s = watchScript();
     assert.match(s, /RegisterRawInputDevices/);
     assert.match(s, /ready raw/);
+    assert.match(s, /AGENT_TAG = 0x434C4457/); // the agent's tagged pointer input isn't reported as the user's
     assert.doesNotMatch(s, /VKey\.ToString|\+\s*\w+\.VKey|\.VKey\s*\+|MakeCode\s*\+/);
   }
   // watcher lines → core

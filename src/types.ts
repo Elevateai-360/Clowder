@@ -168,6 +168,8 @@ export interface ToolActivity {
   result?: string;
   /** A connection offer, not an OAuth URL or proof that the app is connected. */
   appConnection?: { appId: string; reason?: string };
+  /** a call from Claude's computer toolset: the member and its input, to send back as that call (lib/computerToolset.ts) */
+  toolset?: { member: string; input: Record<string, unknown> };
 }
 
 export type MessageBody =
@@ -216,6 +218,8 @@ export type MessageBody =
       level?: "full" | "semi" | "ask" | "none";
       /** a "Hey Chief" request's always-confirm category (asked whatever the access level) */
       confirm?: ConfirmCategory;
+      /** an acting screen_* step's working window: offers "Allow for this task in this window" */
+      window?: { handle: number; title: string };
     }
   | { kind: "suggestions"; items: { id: string; label: string; icon: string }[] };
 

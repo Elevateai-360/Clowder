@@ -18,32 +18,258 @@ import { macKeyCombo } from "./macKeys";
 import { mediaList, mediaResult, pickMedia, type Media, type MediaAction } from "./media";
 import { newTabButton, pickApp, pickOpened, type StartApp, type Win } from "./openApp";
 import type { ScreenNow } from "./screenSteps";
+import type { Pt, Rect } from "./visionGeometry";
 import { actingOnScreen, takeoverPaused } from "./takeover";
 
 const SCRIPT = String.raw`
 $ErrorActionPreference = 'Stop'
 [Console]::InputEncoding = [Text.Encoding]::UTF8
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
-Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms
-Add-Type @"
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, WindowsBase, System.Windows.Forms, System.Drawing
+Add-Type -ReferencedAssemblies System.Drawing @"
 using System;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.IO;
 using System.Runtime.InteropServices;
+using System.Threading;
 public static class ClowderWin {
+  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
+  [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X; public int Y; }
+  [StructLayout(LayoutKind.Sequential)] public struct MOUSEINPUT { public int dx; public int dy; public uint mouseData; public uint dwFlags; public uint time; public IntPtr dwExtraInfo; }
+  // MOUSEINPUT is the union's largest member, so this has INPUT's size on 32 and 64 bit
+  [StructLayout(LayoutKind.Sequential)] public struct INPUT { public uint type; public MOUSEINPUT mi; }
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr c);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int c);
   [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
-  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
-  [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint x, uint y, uint d, UIntPtr e);
   [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr h);
   [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint a, uint b, bool attach);
   [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr h);
+  [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(POINT p);
+  [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h, uint flags);
+  [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr h, uint cmd);
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+  [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr dc, uint flags);
+  [DllImport("user32.dll")] public static extern int GetSystemMetrics(int i);
+  [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h, int i);
+  [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr h, uint flags);
+  [DllImport("user32.dll")] static extern bool GetMonitorInfo(IntPtr m, ref MONITORINFO i);
+  [StructLayout(LayoutKind.Sequential)] struct MONITORINFO { public int cbSize; public RECT rcMonitor; public RECT rcWork; public uint dwFlags; }
+  [DllImport("user32.dll", SetLastError = true)] static extern uint SendInput(uint n, INPUT[] inputs, int size);
+  [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int attr, out RECT r, int size);
+  [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int attr, out int v, int size);
   [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
+
+  // "CLDW": the raw input watcher (takeover.ts) knows tagged input is the agent's, not the user's
+  public const uint AGENT_TAG = 0x434C4457;
+
+  /** The window as drawn on screen (no invisible resize borders), physical px. */
+  public static RECT Frame(IntPtr h) {
+    RECT r;
+    if (DwmGetWindowAttribute(h, 9 /* DWMWA_EXTENDED_FRAME_BOUNDS */, out r, Marshal.SizeOf(typeof(RECT))) != 0) GetWindowRect(h, out r);
+    return r;
+  }
+  public static IntPtr At(int x, int y) { POINT p; p.X = x; p.Y = y; return WindowFromPoint(p); }
+
+  // pointer input: absolute over the whole virtual screen, every event tagged as the agent's
+  public static void Mouse(uint flags, int x, int y, int data) {
+    long vx = GetSystemMetrics(76), vy = GetSystemMetrics(77), vw = Math.Max(1, GetSystemMetrics(78)), vh = Math.Max(1, GetSystemMetrics(79));
+    var i = new INPUT[1];
+    i[0].type = 0;
+    // the smallest normalised value that lands on pixel x (Windows maps n back as n * width / 65536)
+    i[0].mi.dx = (int)(((x - vx) * 65536 + vw - 1) / vw);
+    i[0].mi.dy = (int)(((y - vy) * 65536 + vh - 1) / vh);
+    i[0].mi.mouseData = unchecked((uint)data);
+    i[0].mi.dwFlags = flags | 0x0001 /* MOVE */ | 0x8000 /* ABSOLUTE */ | 0x4000 /* VIRTUALDESK */;
+    i[0].mi.dwExtraInfo = (IntPtr)AGENT_TAG;
+    if (SendInput(1, i, Marshal.SizeOf(typeof(INPUT))) != 1) throw new Exception("Windows didn't take the pointer input (a window run as administrator may be in the way). Nothing was done.");
+  }
+  public static void Click(int x, int y, string button, int count) {
+    uint down = 0x0002, up = 0x0004;
+    if (button == "right") { down = 0x0008; up = 0x0010; }
+    else if (button == "middle") { down = 0x0020; up = 0x0040; }
+    else if (button != "left") throw new Exception("Unknown mouse button '" + button + "'.");
+    Mouse(0, x, y, 0);
+    for (int n = 0; n < Math.Max(1, Math.Min(3, count)); n++) {
+      if (n > 0) Thread.Sleep(40);
+      Mouse(down, x, y, 0);
+      Mouse(up, x, y, 0);
+    }
+  }
+  public static void Drag(int[] xs, int[] ys) {
+    if (xs.Length == 0) return;
+    Mouse(0, xs[0], ys[0], 0);
+    Mouse(0x0002, xs[0], ys[0], 0);
+    try {
+      for (int k = 1; k < xs.Length; k++) { Thread.Sleep(8); Mouse(0, xs[k], ys[k], 0); }
+    } finally {
+      Mouse(0x0004, xs[xs.Length - 1], ys[ys.Length - 1], 0);
+    }
+  }
+  /** dy > 0 scrolls down, dx > 0 right; in notches. */
+  public static void Scroll(int x, int y, int dx, int dy) {
+    Mouse(0, x, y, 0);
+    if (dy != 0) Mouse(0x0800 /* WHEEL */, x, y, -dy * 120);
+    if (dx != 0) Mouse(0x1000 /* HWHEEL */, x, y, dx * 120);
+  }
+
+  // the isBlank rule of visionGeometry.ts: 98% of every 16th pixel equal to the first (colour only: the 4th byte is unused here)
+  public static bool Blank(Bitmap b) {
+    long total = (long)b.Width * b.Height;
+    if (total <= 0) return true;
+    var d = b.LockBits(new Rectangle(0, 0, b.Width, b.Height), ImageLockMode.ReadOnly, PixelFormat.Format32bppRgb);
+    try {
+      var px = new byte[d.Stride * b.Height];
+      Marshal.Copy(d.Scan0, px, 0, px.Length);
+      long n = 0, same = 0;
+      for (long p = 0; p < total; p += 16) {
+        long o = (p / b.Width) * d.Stride + (p % b.Width) * 4;
+        n++;
+        if (px[o] == px[0] && px[o + 1] == px[1] && px[o + 2] == px[2]) same++;
+      }
+      return same >= n * 0.98;
+    } finally { b.UnlockBits(d); }
+  }
+  /** A window drawn by itself into a bitmap of its frame (no invisible borders); null when PrintWindow fails. */
+  static Bitmap PrintOne(IntPtr h) {
+    RECT wr; GetWindowRect(h, out wr);
+    RECT fr = Frame(h);
+    int ww = wr.Right - wr.Left, wh = wr.Bottom - wr.Top;
+    if (ww <= 0 || wh <= 0) return null;
+    using (var full = new Bitmap(ww, wh, PixelFormat.Format32bppRgb)) {
+      bool ok;
+      using (var g = Graphics.FromImage(full)) {
+        IntPtr dc = g.GetHdc();
+        try { ok = PrintWindow(h, dc, 2 /* PW_RENDERFULLCONTENT */); } finally { g.ReleaseHdc(dc); }
+      }
+      if (!ok) return null;
+      var crop = Rectangle.Intersect(new Rectangle(fr.Left - wr.Left, fr.Top - wr.Top, fr.Right - fr.Left, fr.Bottom - fr.Top), new Rectangle(0, 0, ww, wh));
+      if (crop.Width <= 0 || crop.Height <= 0) return null;
+      return full.Clone(crop, PixelFormat.Format32bppRgb);
+    }
+  }
+  /**
+   * The window drawn by itself (works when covered), with its own popups above it drawn in at their places
+   * (an open menu, dropdown or dialog); null when the window drew nothing.
+   */
+  public static Bitmap Printed(IntPtr h) {
+    var shot = PrintOne(h);
+    if (shot == null) return null;
+    if (Blank(shot)) { shot.Dispose(); return null; }
+    RECT fr = Frame(h);
+    var all = new Rectangle(0, 0, shot.Width, shot.Height);
+    var popups = new System.Collections.Generic.List<IntPtr>();
+    for (IntPtr w = GetWindow(h, 3 /* GW_HWNDPREV */); w != IntPtr.Zero; w = GetWindow(w, 3)) {
+      if (!IsWindowVisible(w) || IsIconic(w) || Cloaked(w) || !Kin(w, h)) continue;
+      RECT o = Frame(w);
+      if (Rectangle.Intersect(new Rectangle(o.Left - fr.Left, o.Top - fr.Top, o.Right - o.Left, o.Bottom - o.Top), all).IsEmpty) continue;
+      popups.Add(w);
+    }
+    using (var g = Graphics.FromImage(shot)) {
+      // the walk goes up the z-order: drawing in its order paints the topmost popup last
+      foreach (var w in popups) {
+        using (var p = PrintOne(w)) {
+          if (p == null) continue;
+          RECT o = Frame(w);
+          g.DrawImageUnscaled(p, o.Left - fr.Left, o.Top - fr.Top);
+        }
+      }
+    }
+    return shot;
+  }
+  static bool OwnedBy(IntPtr w, IntPtr h) {
+    for (IntPtr o = w; o != IntPtr.Zero; o = GetWindow(o, 4 /* GW_OWNER */)) if (o == h) return true;
+    return false;
+  }
+  static int PidOf(IntPtr w) { uint p; GetWindowThreadProcessId(w, out p); return (int)p; }
+  // the target's own: in its owner chain, or a same-process popup (WS_POPUP, no caption, not an app window: menus, dropdowns, tooltips), never another of its top-level windows
+  static bool Kin(IntPtr w, IntPtr h) {
+    if (OwnedBy(w, h)) return true;
+    if (PidOf(w) != PidOf(h)) return false;
+    uint st = unchecked((uint)GetWindowLong(w, -16 /* GWL_STYLE */));
+    int ex = GetWindowLong(w, -20 /* GWL_EXSTYLE */);
+    return (st & 0x80000000u) != 0 /* WS_POPUP */ && (st & 0x00C00000u) != 0x00C00000u /* WS_CAPTION */ && (ex & 0x40000) == 0 /* WS_EX_APPWINDOW */;
+  }
+  static bool Cloaked(IntPtr w) { int c; return DwmGetWindowAttribute(w, 14 /* DWMWA_CLOAKED */, out c, 4) == 0 && c != 0; }
+  // Why: a full-monitor click-through overlay (NVIDIA GeForce Overlay, Game Bar) sits above every window and is
+  // see-through; blacking it out blacks out the whole picture. Only those are skipped: smaller click-through
+  // windows (e.g. Chrome's status bubble) are still blacked out, and Clowder's own windows always are.
+  static bool MonitorOverlay(IntPtr w, IntPtr h) {
+    int ex = GetWindowLong(w, -20 /* GWL_EXSTYLE */);
+    if ((ex & 0x80000) == 0 || (ex & 0x20) == 0) return false; // WS_EX_LAYERED and WS_EX_TRANSPARENT
+    var mi = new MONITORINFO(); mi.cbSize = Marshal.SizeOf(typeof(MONITORINFO));
+    if (!GetMonitorInfo(MonitorFromWindow(h, 2 /* NEAREST */), ref mi)) return false;
+    RECT o = Frame(w), m = mi.rcMonitor;
+    // 2 px slack: the NVIDIA overlay reports 0,0-2559,1440 on a 2560-wide monitor
+    return o.Left <= m.Left + 2 && o.Top <= m.Top + 2 && o.Right >= m.Right - 2 && o.Bottom >= m.Bottom - 2;
+  }
+  /** Parts of the frame covered by higher windows that aren't the target's own, frame-relative. */
+  static System.Collections.Generic.List<Rectangle> Covers(IntPtr h, RECT fr, int self) {
+    var list = new System.Collections.Generic.List<Rectangle>();
+    var all = new Rectangle(0, 0, fr.Right - fr.Left, fr.Bottom - fr.Top);
+    for (IntPtr w = GetWindow(h, 3 /* GW_HWNDPREV */); w != IntPtr.Zero; w = GetWindow(w, 3)) {
+      if (!IsWindowVisible(w) || IsIconic(w) || Cloaked(w)) continue;
+      bool clowder = PidOf(w) == self;
+      if (!clowder && (Kin(w, h) || MonitorOverlay(w, h))) continue;
+      RECT o = Frame(w);
+      var cover = Rectangle.Intersect(new Rectangle(o.Left - fr.Left, o.Top - fr.Top, o.Right - o.Left, o.Bottom - o.Top), all);
+      if (cover.Width > 0 && cover.Height > 0) list.Add(cover);
+    }
+    return list;
+  }
+  /** The window's area copied from the screen, with every window above it that isn't its own blacked out (Clowder's always). */
+  public static Bitmap FromScreen(IntPtr h, int self) {
+    RECT fr = Frame(h);
+    int fw = fr.Right - fr.Left, fh = fr.Bottom - fr.Top;
+    if (fw <= 0 || fh <= 0) throw new Exception("That window has no size on screen.");
+    // covering windows before and after the copy: one that moved or closed meanwhile is blacked out where it was too
+    var covers = Covers(h, fr, self);
+    var bmp = new Bitmap(fw, fh, PixelFormat.Format32bppRgb);
+    using (var g = Graphics.FromImage(bmp)) {
+      g.CopyFromScreen(fr.Left, fr.Top, 0, 0, new Size(fw, fh));
+      covers.AddRange(Covers(h, fr, self));
+      foreach (var c in covers) g.FillRectangle(Brushes.Black, c);
+    }
+    return bmp;
+  }
+  /** Crop to the region (window-relative; empty = all), fit the long side to max, JPEG 75, base64. */
+  public static string[] Encode(Bitmap src, int rx, int ry, int rw, int rh, int max) {
+    var all = new Rectangle(0, 0, src.Width, src.Height);
+    var area = rw > 0 && rh > 0 ? Rectangle.Intersect(new Rectangle(rx, ry, rw, rh), all) : all;
+    if (area.Width <= 0 || area.Height <= 0) throw new Exception("That area is outside the window.");
+    double s = Math.Min(1.0, (double)max / Math.Max(area.Width, area.Height));
+    int ow = s >= 1 ? area.Width : Math.Max(1, (int)Math.Round(area.Width * s, MidpointRounding.AwayFromZero));
+    int oh = s >= 1 ? area.Height : Math.Max(1, (int)Math.Round(area.Height * s, MidpointRounding.AwayFromZero));
+    using (var outBmp = new Bitmap(ow, oh, PixelFormat.Format24bppRgb))
+    using (var ms = new MemoryStream()) {
+      using (var g = Graphics.FromImage(outBmp))
+      using (var wrap = new ImageAttributes()) {
+        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+        g.CompositingQuality = CompositingQuality.HighQuality;
+        wrap.SetWrapMode(WrapMode.TileFlipXY); // no dark fringe at the edges
+        g.DrawImage(src, new Rectangle(0, 0, ow, oh), area.X, area.Y, area.Width, area.Height, GraphicsUnit.Pixel, wrap);
+      }
+      ImageCodecInfo jpeg = null;
+      foreach (var c in ImageCodecInfo.GetImageEncoders()) if (c.FormatID == ImageFormat.Jpeg.Guid) jpeg = c;
+      var ep = new EncoderParameters(1);
+      ep.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, 75L);
+      outBmp.Save(ms, jpeg, ep);
+      return new string[] { Convert.ToBase64String(ms.ToArray()), ow.ToString(), oh.ToString() };
+    }
+  }
 }
 "@
-[void][ClowderWin]::SetProcessDPIAware()
+# per-monitor v2: window rects, UI Automation and pointer input all in physical pixels on every monitor
+$aware = $false
+try { $aware = [ClowderWin]::SetProcessDpiAwarenessContext([IntPtr](-4)) } catch {}
+if (-not $aware) { [void][ClowderWin]::SetProcessDPIAware() }
 $selfPid = [int]$args[0]
 $AE = [System.Windows.Automation.AutomationElement]
 $TS = [System.Windows.Automation.TreeScope]
@@ -115,6 +341,41 @@ function Sessions() {
   }
 }
 function Guard($h) { if ((PidOf $h) -eq $selfPid) { throw "That's Clowder's own window; agents can't use it." } }
+# a point the pointer acts at must not be on one of Clowder's windows
+function Aim($p) { if ((PidOf ([ClowderWin]::GetAncestor([ClowderWin]::At([int]$p.x, [int]$p.y), 3))) -eq $selfPid) { throw "That point is on Clowder's own window; agents can't use it. Nothing was done." } }
+function Cut($s) { $s = [string]$s; if ($s.Length -gt 100) { return $s.Substring(0, 100) } else { return $s } }
+# The window's controls, numbered: computer_read lists them and a capture with boxes draws them, from the same
+# walk, so control [N] and box N are the same control. Refills the cache computer_click and computer_type use.
+function Walk($h, $values, $boxes) {
+  $win = $AE::FromHandle([IntPtr][int64]$h)
+  $script:cache = @{}
+  $script:seen = @{}
+  $script:cacheWin = [int64]$h
+  $script:target = [int64]$h
+  $items = @()
+  $i = 0
+  $keep = @('Button','Edit','CheckBox','RadioButton','ComboBox','ListItem','MenuItem','TabItem','Hyperlink','TreeItem','Document','Text','DataItem','SplitButton','Slider')
+  foreach ($e in $win.FindAll($TS::Descendants, $TRUE_)) {
+    if ($i -ge 220) { break }
+    $c = $e.Current
+    if ($c.IsOffscreen) { continue }
+    $type = $c.ControlType.ProgrammaticName -replace '^ControlType\.', ''
+    if ($keep -notcontains $type) { continue }
+    $name = [string]$c.Name
+    if (-not $name -and $type -eq 'Text') { continue }
+    $value = ''
+    if ($values) { try { $vp = $e.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern); $value = [string]$vp.Current.Value } catch {} }
+    $i++
+    $script:cache[$i] = $e
+    $script:seen[$i] = "$type|$name"
+    $box = $null
+    if ($boxes) { $r = $c.BoundingRectangle }
+    if ($boxes -and -not $r.IsEmpty -and -not [double]::IsInfinity($r.X)) { $box = @{ x = [int][math]::Round($r.X); y = [int][math]::Round($r.Y); w = [int][math]::Round($r.Width); h = [int][math]::Round($r.Height) } }
+    $items += [pscustomobject]@{ i = $i; type = $type; name = (Cut $name); value = (Cut $value); box = $box }
+  }
+  return [pscustomobject]@{ title = $win.Current.Name; items = @($items) }
+}
+function RectOf($r) { return [ordered]@{ x = $r.Left; y = $r.Top; w = $r.Right - $r.Left; h = $r.Bottom - $r.Top } }
 function GuardForeground() { if ((PidOf ([ClowderWin]::GetForegroundWindow())) -eq $selfPid) { throw "Clowder is in front. Focus the window you want first (computer_focus)." } }
 while ($true) {
   $line = [Console]::In.ReadLine()
@@ -159,32 +420,80 @@ while ($true) {
       }
       'read' {
         Guard $req.handle
-        $win = $AE::FromHandle([IntPtr][int64]$req.handle)
-        $script:cache = @{}
-        $script:seen = @{}
-        $script:cacheWin = [int64]$req.handle
-        $script:target = [int64]$req.handle
-        $items = @()
-        $i = 0
-        $keep = @('Button','Edit','CheckBox','RadioButton','ComboBox','ListItem','MenuItem','TabItem','Hyperlink','TreeItem','Document','Text','DataItem','SplitButton','Slider')
-        foreach ($e in $win.FindAll($TS::Descendants, $TRUE_)) {
-          if ($i -ge 220) { break }
-          $c = $e.Current
-          if ($c.IsOffscreen) { continue }
-          $type = $c.ControlType.ProgrammaticName -replace '^ControlType\.', ''
-          if ($keep -notcontains $type) { continue }
-          $name = [string]$c.Name
-          if (-not $name -and $type -eq 'Text') { continue }
-          $value = ''
-          try { $vp = $e.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern); $value = [string]$vp.Current.Value } catch {}
-          $i++
-          $script:cache[$i] = $e
-          $script:seen[$i] = "$type|$name"
-          if ($name.Length -gt 100) { $name = $name.Substring(0, 100) }
-          if ($value.Length -gt 100) { $value = $value.Substring(0, 100) }
-          $items += [ordered]@{ i = $i; type = $type; name = $name; value = $value }
+        $walk = Walk $req.handle $true $false
+        $items = @($walk.items | ForEach-Object { [ordered]@{ i = $_.i; type = $_.type; name = $_.name; value = $_.value } })
+        Send @{ id = $req.id; ok = $true; title = $walk.title; items = $items }
+      }
+      'capture' {
+        Guard $req.handle
+        $hw = [IntPtr][int64]$req.handle
+        if (-not [ClowderWin]::IsWindow($hw)) { throw "That window is closed. List the windows again (computer_windows)." }
+        if ([ClowderWin]::IsIconic($hw)) { [void](BringFront $req.handle); Start-Sleep -Milliseconds 200 }
+        $max = 1280
+        if ($req.max) { $max = [int]$req.max }
+        $bmp = [ClowderWin]::Printed($hw)
+        if ($null -eq $bmp) {
+          # some windows (games, video, some browsers) draw nothing when asked: take the screen instead,
+          # with the window in front and anything still over it blacked out
+          [void](BringFront $req.handle)
+          Start-Sleep -Milliseconds 150
+          $bmp = [ClowderWin]::FromScreen($hw, $selfPid)
         }
-        Send @{ id = $req.id; ok = $true; title = $win.Current.Name; items = @($items) }
+        $fr = [ClowderWin]::Frame($hw)
+        $rg = $req.region
+        try {
+          if ($rg) { $enc = [ClowderWin]::Encode($bmp, [int]$rg.x, [int]$rg.y, [int]$rg.w, [int]$rg.h, $max) }
+          else { $enc = [ClowderWin]::Encode($bmp, 0, 0, 0, 0, $max) }
+        } finally { $bmp.Dispose() }
+        $marks = @()
+        if ($req.marks) {
+          # every numbered control comes back, so each number stays usable; rect null: nothing on screen to box
+          $walk = Walk $req.handle $false $true
+          $marks = @($walk.items | ForEach-Object {
+            $rc = $null
+            if ($_.box) { $rc = [ordered]@{ x = $_.box.x - $fr.Left; y = $_.box.y - $fr.Top; w = $_.box.w; h = $_.box.h } }
+            [ordered]@{ i = $_.i; name = $_.name; type = $_.type; rect = $rc }
+          })
+        }
+        Send @{ id = $req.id; ok = $true; data = $enc[0]; width = [int]$enc[1]; height = [int]$enc[2]; rect = (RectOf $fr); marks = $marks }
+      }
+      'rect' {
+        $hw = [IntPtr][int64]$req.handle
+        $r = $null
+        if ([ClowderWin]::IsWindow($hw) -and -not [ClowderWin]::IsIconic($hw)) { $r = RectOf ([ClowderWin]::Frame($hw)) }
+        Send @{ id = $req.id; ok = $true; rect = $r }
+      }
+      'hit' {
+        $x = [int]$req.at.x
+        $y = [int]$req.at.y
+        $h = [ClowderWin]::At($x, $y)
+        $root = [ClowderWin]::GetAncestor($h, 3)
+        $top = [ClowderWin]::GetAncestor($h, 2)
+        $p = PidOf $h
+        $name = ''
+        $type = ''
+        try {
+          $el = $AE::FromPoint((New-Object System.Windows.Point($x, $y)))
+          $name = Cut $el.Current.Name
+          $type = $el.Current.ControlType.ProgrammaticName -replace '^ControlType\.', ''
+        } catch {}
+        $own = ($p -eq $selfPid) -or ((PidOf $root) -eq $selfPid)
+        Send @{ id = $req.id; ok = $true; handle = [int64]$h; top = [int64]$top; root = [int64]$root; pid = $p; own = [bool]$own; name = $name; type = $type }
+      }
+      'pointer' {
+        switch ([string]$req.kind) {
+          'click' { Aim $req.at; [ClowderWin]::Click([int]$req.at.x, [int]$req.at.y, [string]$req.button, [int]$req.count) }
+          'move' { [ClowderWin]::Mouse(0, [int]$req.at.x, [int]$req.at.y, 0) }
+          'drag' {
+            $pts = @($req.path)
+            if ($pts.Count -lt 2) { throw "A drag needs at least two points. Nothing was done." }
+            foreach ($p in $pts) { Aim $p }
+            [ClowderWin]::Drag([int[]]@($pts | ForEach-Object { [int]$_.x }), [int[]]@($pts | ForEach-Object { [int]$_.y }))
+          }
+          'scroll' { Aim $req.at; [ClowderWin]::Scroll([int]$req.at.x, [int]$req.at.y, [int]$req.dx, [int]$req.dy) }
+          default { throw "unknown pointer action" }
+        }
+        Send @{ id = $req.id; ok = $true }
       }
       'focus' {
         Guard $req.handle
@@ -207,9 +516,7 @@ while ($true) {
         if (-not $done) {
           [void][ClowderWin]::SetForegroundWindow([IntPtr]$script:cacheWin)
           $r = $e.Current.BoundingRectangle
-          [void][ClowderWin]::SetCursorPos([int]($r.X + $r.Width / 2), [int]($r.Y + $r.Height / 2))
-          [ClowderWin]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
-          [ClowderWin]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+          [ClowderWin]::Click([int]($r.X + $r.Width / 2), [int]($r.Y + $r.Height / 2), 'left', 1)
         }
         Start-Sleep -Milliseconds 250
         Send @{ id = $req.id; ok = $true; what = $what }
@@ -336,7 +643,15 @@ function start(): ChildProcessWithoutNullStreams {
 /** macOS has been asked to show its Accessibility prompt this session. */
 let trustAsked = false;
 
+type SendFn = (op: string, args: Record<string, unknown>, timeoutMs: number) => Promise<Record<string, unknown>>;
+/** Checks replace the helper with this; null puts the real one back. */
+let testSend: SendFn | null = null;
+export function setComputerSendForTests(fn: SendFn | null): void {
+  testSend = fn;
+}
+
 function call(op: string, args: Record<string, unknown> = {}, timeoutMs = 25_000): Promise<Record<string, unknown>> {
+  if (testSend) return testSend(op, args, timeoutMs);
   if (!computerSupported()) return Promise.reject(new Error("Using this computer's windows is only available on Windows and macOS."));
   if (mac()) {
     if (!fs.existsSync(macHelper())) return Promise.reject(new Error(MAC_HELPER_MISSING));
@@ -365,11 +680,11 @@ function send(op: string, args: Record<string, unknown>, timeoutMs: number): Pro
   });
 }
 
-/** Whether this Mac lets Clowder use other apps' windows (and watch input); Windows needs no permission. */
-export async function accessTrust(prompt = false): Promise<{ accessibility: boolean; inputMonitoring: boolean }> {
-  if (!mac()) return { accessibility: true, inputMonitoring: true };
+/** Whether this Mac lets Clowder use other apps' windows, watch input and see windows (Screen Recording); Windows needs no permission. */
+export async function accessTrust(prompt = false): Promise<{ accessibility: boolean; inputMonitoring: boolean; screenRecording: boolean }> {
+  if (!mac()) return { accessibility: true, inputMonitoring: true, screenRecording: true };
   const res = await call("trust", { prompt, input: MAC_NEEDS_INPUT_MONITORING });
-  return { accessibility: res.accessibility === true, inputMonitoring: res.inputMonitoring === true };
+  return { accessibility: res.accessibility === true, inputMonitoring: res.inputMonitoring === true, screenRecording: res.screenRecording === true };
 }
 
 /** Titles by handle, so an approval card can name the window instead of showing a number. */
@@ -442,6 +757,92 @@ export async function readWindow(handle: number): Promise<string> {
   const lines = items.map((it) => `[${it.i}] ${it.type}${it.name ? ` "${it.name}"` : ""}${it.value ? ` = "${it.value}"` : ""}`);
   noteRead(handle, String(res.title ?? ""), lines); // what the voice risk judge may see
   return `${String(res.title ?? "")}\n\n${lines.length ? lines.join("\n") : "No readable controls found (some apps don't expose them)."}`;
+}
+
+/** A numbered control in a picture: `rect` relative to the window, physical px. Its number is its control number. */
+export type Mark = { i: number; name: string; type: string; rect: Rect };
+
+/**
+ * A picture of one window: base64 JPEG (quality 75), its long side at most `max`. `rect` is the window on screen
+ * (physical px), also when `region` (window-relative physical px) zooms into part of it. With `marks`, the controls
+ * are walked as computer_read does and their numbers replace the last read's, so box N is control [N].
+ */
+export async function captureWindow(
+  handle: number,
+  o: { max?: number; region?: Rect; marks?: boolean } = {},
+): Promise<{ data: string; width: number; height: number; rect: Rect; marks: Mark[] }> {
+  const args: Record<string, unknown> = { handle, max: o.max ?? 1280 };
+  if (o.region) args.region = o.region;
+  if (o.marks) args.marks = true;
+  const res = await call("capture", args, 40_000);
+  // every control the walk numbered comes back; one with no area on screen has rect null and gets no box
+  const walked = Array.isArray(res.marks) ? (res.marks as Record<string, unknown>[]) : null;
+  if (
+    typeof res.data !== "string" ||
+    !res.data ||
+    !isCount(res.width) ||
+    !isCount(res.height) ||
+    !isRect(res.rect) ||
+    !walked ||
+    !walked.every((m) => m && Number.isSafeInteger(m.i) && (m.rect === null || isRect(m.rect)))
+  )
+    throw unexpected("capture");
+  if (o.marks) {
+    controlNames.clear();
+    controls.clear();
+    for (const m of walked) controls.add(m.i as number);
+    for (const m of walked) if (m.name) controlNames.set(m.i as number, String(m.name));
+    target = lastRead = handle;
+  }
+  const marks = walked
+    .filter((m) => m.rect !== null)
+    .map((m) => ({ i: m.i as number, name: String(m.name ?? ""), type: String(m.type ?? ""), rect: m.rect as Rect }));
+  return { data: res.data, width: res.width as number, height: res.height as number, rect: res.rect as Rect, marks };
+}
+
+const isNum = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
+const isCount = (v: unknown): v is number => isNum(v) && v > 0;
+function isRect(v: unknown): v is Rect {
+  const r = v as Record<string, unknown> | null;
+  return typeof r === "object" && r !== null && isNum(r.x) && isNum(r.y) && isNum(r.w) && isNum(r.h);
+}
+const unexpected = (op: string) => new Error(`The computer-use helper gave an unexpected answer to ${op}. Try again.`);
+
+/** Where the window is on screen (physical px); null when it's closed or minimised. */
+export async function windowRect(handle: number): Promise<Rect | null> {
+  const r = (await call("rect", { handle })).rect;
+  if (r === null || r === undefined) return null;
+  if (!isRect(r)) throw unexpected("rect");
+  return r;
+}
+
+/**
+ * What is at this screen point: its window (`handle`, on Windows maybe a child control's), the top-level window it is
+ * in (`top`), that window's root owner (`root`) and process, and the control there.
+ */
+export async function hitTest(p: Pt): Promise<{ handle: number; top: number; root: number; pid: number; own: boolean; name?: string; type?: string }> {
+  const res = await call("hit", { at: p });
+  if (!isNum(res.handle) || !isNum(res.top) || !isNum(res.root) || !isNum(res.pid) || typeof res.own !== "boolean") throw unexpected("hit");
+  return {
+    handle: res.handle,
+    top: res.top,
+    root: res.root,
+    pid: res.pid,
+    own: res.own,
+    ...(res.name ? { name: String(res.name) } : {}),
+    ...(res.type ? { type: String(res.type) } : {}),
+  };
+}
+
+export type PointerAction =
+  | { kind: "click"; at: Pt; button: "left" | "right" | "middle"; count: 1 | 2 | 3 }
+  | { kind: "move"; at: Pt }
+  | { kind: "drag"; path: Pt[] }
+  | { kind: "scroll"; at: Pt; dx: number; dy: number };
+
+/** Mouse input at screen points (physical px), tagged as the agent's. Scroll `dx`/`dy` in notches; dy > 0 is down, dx > 0 right. */
+export async function pointer(o: PointerAction): Promise<void> {
+  await call("pointer", { ...o });
 }
 
 const OPEN_WAIT_MS = 12_000;

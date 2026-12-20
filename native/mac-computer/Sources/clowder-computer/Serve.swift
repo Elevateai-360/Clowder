@@ -49,7 +49,10 @@ func pause(ms: Int) {
     Thread.sleep(forTimeInterval: Double(ms) / 1000)
 }
 
-let knownOps: Set<String> = ["trust", "windows", "alive", "read", "focus", "click", "type", "forget", "apps", "launch"]
+let knownOps: Set<String> = [
+    "trust", "windows", "alive", "read", "focus", "click", "type", "forget", "apps", "launch",
+    "capture", "rect", "hit", "pointer",
+]
 
 final class Server {
     let clowderPid: pid_t
@@ -91,6 +94,10 @@ final class Server {
             return [:]
         case "apps": return ["apps": listApps().map { ["name": $0.name, "id": $0.id] }]
         case "launch": return try launch(req)
+        case "capture": return try capture(req)
+        case "rect": return windowRect(req)
+        case "hit": return try hit(req)
+        case "pointer": return try pointer(req)
         default: throw OpError("unknown op")
         }
     }
@@ -102,7 +109,10 @@ final class Server {
         let accessibility = AXIsProcessTrustedWithOptions([key: prompt] as CFDictionary)
         // Input Monitoring is only asked for when Clowder says the watcher needs it
         if prompt && input { _ = CGRequestListenEventAccess() }
-        return ["accessibility": accessibility, "inputMonitoring": CGPreflightListenEventAccess()]
+        return [
+            "accessibility": accessibility, "inputMonitoring": CGPreflightListenEventAccess(),
+            "screenRecording": CGPreflightScreenCaptureAccess(),
+        ]
     }
 
     /// Clowder itself (the pid passed in or any process with its bundle id) and this helper.

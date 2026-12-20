@@ -9,6 +9,9 @@ export const MAC_HELPER_MISSING = "The Mac helper isn't built. Run npm run mac-h
 /** The first words of the helper's answer when Accessibility isn't granted. */
 export const MAC_NO_ACCESS = "Clowder doesn't have Accessibility permission yet";
 
+/** The helper's answer to a capture when Screen Recording isn't granted (macOS is asked once per helper run). */
+export const MAC_NO_SCREEN_RECORDING = "Clowder needs Screen Recording permission to see this window.";
+
 /** Packaged: <resources>/bin/clowder-computer. Development: the local Swift build. */
 export function macHelperPath(o: { packaged: boolean; resourcesPath: string; appRoot: string }): string {
   return o.packaged

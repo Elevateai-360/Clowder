@@ -41,16 +41,64 @@ func sendText(_ s: String) throws {
     post(up)
 }
 
-/// A left click at a point in global top-left screen coordinates (the same ones AXPosition uses).
-func clickAt(_ p: CGPoint) throws {
-    var events: [CGEvent] = []
-    for kind in [CGEventType.mouseMoved, .leftMouseDown, .leftMouseUp] {
-        guard let e = CGEvent(mouseEventSource: eventSource, mouseType: kind, mouseCursorPosition: p, mouseButton: .left)
-        else { throw OpError(noEvents) }
-        if kind != .mouseMoved { e.setIntegerValueField(.mouseEventClickState, value: 1) }
-        events.append(e)
+private func mouseEvent(_ kind: CGEventType, at p: CGPoint, button: CGMouseButton) throws -> CGEvent {
+    guard let e = CGEvent(mouseEventSource: eventSource, mouseType: kind, mouseCursorPosition: p, mouseButton: button)
+    else { throw OpError(noEvents) }
+    return e
+}
+
+/// Moves the pointer there (global top-left points), marked.
+func moveTo(_ p: CGPoint) throws {
+    try post(mouseEvent(.mouseMoved, at: p, button: .left))
+}
+
+/// `count` clicks (1-3) of a button at a point in global top-left screen coordinates (the ones AXPosition uses); each press carries its click number so apps see a double or triple click.
+func clickAt(_ p: CGPoint, button: String, count: Int) throws {
+    let kinds: (CGEventType, CGEventType, CGMouseButton)
+    switch button {
+    case "left": kinds = (.leftMouseDown, .leftMouseUp, .left)
+    case "right": kinds = (.rightMouseDown, .rightMouseUp, .right)
+    case "middle": kinds = (.otherMouseDown, .otherMouseUp, .center)
+    default: throw OpError("Unknown mouse button '\(button)'.")
     }
-    for e in events { post(e) }
+    let n = max(1, min(3, count))
+    var events: [CGEvent] = []
+    for k in 1...n {
+        for kind in [kinds.0, kinds.1] {
+            let e = try mouseEvent(kind, at: p, button: kinds.2)
+            e.setIntegerValueField(.mouseEventClickState, value: Int64(k))
+            events.append(e)
+        }
+    }
+    try moveTo(p)
+    for (i, e) in events.enumerated() {
+        if i > 0 && i % 2 == 0 { Thread.sleep(forTimeInterval: 0.04) }
+        post(e)
+    }
+}
+
+/// Left button down at the first point, dragged through the rest 8 ms apart, up at the last (also when a step fails).
+func dragAlong(_ path: [CGPoint]) throws {
+    guard let first = path.first, let last = path.last else { return }
+    let up = try mouseEvent(.leftMouseUp, at: last, button: .left)
+    try moveTo(first)
+    try post(mouseEvent(.leftMouseDown, at: first, button: .left))
+    defer { post(up) }
+    for p in path.dropFirst() {
+        Thread.sleep(forTimeInterval: 0.008)
+        try post(mouseEvent(.leftMouseDragged, at: p, button: .left))
+    }
+}
+
+/// Scroll at a point in notches (lines): dy > 0 down, dx > 0 right.
+func scrollAt(_ p: CGPoint, dx: Int, dy: Int) throws {
+    try moveTo(p)
+    let w = scrollWheels(dx: dx, dy: dy)
+    if w.vertical == 0 && w.horizontal == 0 { return }
+    guard let e = CGEvent(scrollWheelEvent2Source: eventSource, units: .line, wheelCount: 2, wheel1: w.vertical, wheel2: w.horizontal, wheel3: 0)
+    else { throw OpError(noEvents) }
+    e.location = p
+    post(e)
 }
 
 func hasAction(_ el: AXUIElement, _ action: String) -> Bool {
@@ -71,6 +119,31 @@ func shownIndex(_ v: Any?) -> String {
 }
 
 extension Server {
+    /// Mouse input at points the agent gives in physical px, every event marked as the agent's.
+    func pointer(_ req: [String: Any]) throws -> [String: Any] {
+        switch req["kind"] as? String ?? "" {
+        case "click":
+            let p = try agentPoint(req["at"])
+            try aim(p)
+            try clickAt(p, button: req["button"] as? String ?? "left", count: intArg(req["count"]) ?? 1)
+        case "move":
+            try moveTo(agentPoint(req["at"]))
+        case "drag":
+            let raw = req["path"] as? [Any] ?? []
+            if raw.count < 2 { throw OpError("A drag needs at least two points. Nothing was done.") }
+            let path = try raw.map { try agentPoint($0) }
+            for p in path { try aim(p) }
+            try dragAlong(path)
+        case "scroll":
+            let p = try agentPoint(req["at"])
+            try aim(p)
+            try scrollAt(p, dx: intArg(req["dx"]) ?? 0, dy: intArg(req["dy"]) ?? 0)
+        default:
+            throw OpError("unknown pointer action")
+        }
+        return [:]
+    }
+
     func click(_ req: [String: Any]) throws -> [String: Any] {
         let index = intArg(req["index"]) ?? 0
         guard let el = cache[index] else {
@@ -116,7 +189,7 @@ extension Server {
         else {
             throw OpError("Another window is covering that control, so nothing was clicked. Bring its window to the front (computer_focus) and try again.")
         }
-        try clickAt(centre)
+        try clickAt(centre, button: "left", count: 1)
     }
 
     func typeInto(_ req: [String: Any]) throws -> [String: Any] {

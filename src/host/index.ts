@@ -171,6 +171,7 @@ export interface HostApi {
 const SETTINGS_URLS = {
   accessibility: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
   input: "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent",
+  screen: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
 } as const;
 
 export function registerHost(deps: HostDeps): HostApi {
@@ -769,7 +770,7 @@ export function registerHost(deps: HostDeps): HostApi {
   ipcMain.handle("computer:takeover-set", (_event, v: { resumeAfter?: unknown; watchKeys?: unknown }) => setTakeoverSettings(v ?? {}));
   ipcMain.handle("computer:trust-get", async () => ({ ...(await accessTrust()), needInput: process.platform === "darwin" && MAC_NEEDS_INPUT_MONITORING }));
   ipcMain.handle("computer:trust-open", async (_event, which: unknown) => {
-    const url = which === "accessibility" ? SETTINGS_URLS.accessibility : which === "input" ? SETTINGS_URLS.input : null;
+    const url = which === "accessibility" ? SETTINGS_URLS.accessibility : which === "input" ? SETTINGS_URLS.input : which === "screen" ? SETTINGS_URLS.screen : null;
     if (url) await (await import("electron")).shell.openExternal(url);
   });
   ipcMain.handle("browser:state", (_event, key: string) => browserState(browserKey(key)));
@@ -1094,7 +1095,7 @@ export function registerHost(deps: HostDeps): HostApi {
   ipcMain.handle("host:attach", () => attachRuns());
   ipcMain.handle("host:ack", (_event, runId: string) => ackRun(String(runId)));
   ipcMain.handle("host:cancel", (_event, runId: string) => cancelRun(String(runId)));
-  ipcMain.handle("host:approve", (_event, approvalId: string, ok: boolean) => resolveApproval(String(approvalId), ok === true));
+  ipcMain.handle("host:approve", (_event, approvalId: string, ok: boolean, scope?: unknown) => resolveApproval(String(approvalId), ok === true, scope === "window" ? "window" : undefined));
   // how much agents may do in one thread without asking (Full / Semi-governed / Ask each time / No access)
   ipcMain.handle("host:access", (_event, approvalId: unknown, level: unknown) => resolveAccess(String(approvalId), level));
   ipcMain.handle("host:thread-access", (_event, threadId: unknown) => threadAccess(String(threadId)) ?? null);

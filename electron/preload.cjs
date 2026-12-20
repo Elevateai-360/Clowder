@@ -272,7 +272,7 @@ try {
       attach: () => ipcRenderer.invoke("host:attach"),
       ack: (runId) => ipcRenderer.invoke("host:ack", runId),
       cancel: (runId) => ipcRenderer.invoke("host:cancel", runId),
-      approve: (approvalId, ok) => ipcRenderer.invoke("host:approve", approvalId, ok),
+      approve: (approvalId, ok, scope) => ipcRenderer.invoke("host:approve", approvalId, ok, scope === "window" ? "window" : undefined),
       access: (approvalId, level) => ipcRenderer.invoke("host:access", approvalId, level),
       threadAccess: (threadId) => ipcRenderer.invoke("host:thread-access", threadId),
       setThreadAccess: (threadId, level) => ipcRenderer.invoke("host:set-thread-access", threadId, level),

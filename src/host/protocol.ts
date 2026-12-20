@@ -169,6 +169,8 @@ export interface ApprovalRequest {
   access?: boolean;
   /** a voice run's always-confirm category: asked whatever the access level */
   confirm?: ConfirmCategory;
+  /** an acting screen_* step's working window: the card offers "Allow for this task in this window" */
+  window?: { handle: number; title: string };
 }
 
 /** How much an agent may do in one thread without asking, chosen once per thread. */
@@ -326,6 +328,9 @@ export function toolKeyFor(name: string, mcpServerId?: string): string {
       if (name.startsWith("memory_")) return "memory.write";
       if (BROWSER_ACT.has(name)) return "browser.act";
       if (COMPUTER_ACT.has(name)) return "computer.act";
+      // looking and zooming only capture the window
+      if (name === "screen_look" || name === "screen_zoom") return "computer.read";
+      if (name.startsWith("screen_")) return "computer.act";
       // a cloud computer is the agent's own sandbox: looking is free, acting asks
       if (name === "cloud_screenshot") return "cloud.read";
       if (name.startsWith("cloud_")) return "cloud.act";

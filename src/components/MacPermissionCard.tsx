@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 
-export type MacTrust = { accessibility: boolean; inputMonitoring: boolean };
-type Which = "accessibility" | "input";
+export type MacTrust = { accessibility: boolean; inputMonitoring: boolean; screenRecording: boolean };
+type Which = "accessibility" | "input" | "screen";
 
 const EXIT_MS = 180; // keep in step with --perm-card-dur in styles.css
 
@@ -43,7 +43,10 @@ export function MacPermissionCard({ trust, needInput, onOpen }: { trust: MacTrus
   return (
     <>
       <Reveal open={!trust.accessibility}>
-        <Card title="Allow Clowder to use your other apps" body="Clowder reads other apps' buttons and fields as text to click and type for you. No screenshots are taken." which="accessibility" onOpen={onOpen} />
+        <Card title="Allow Clowder to use your other apps" body="Clowder reads other apps' buttons and fields as text to click and type for you." which="accessibility" onOpen={onOpen} />
+      </Reveal>
+      <Reveal open={!trust.screenRecording}>
+        <Card title="Allow Clowder to see your screen" body="So Clowder can look at windows it can't read as text, like a game or a map." which="screen" onOpen={onOpen} />
       </Reveal>
       <Reveal open={needInput && !trust.inputMonitoring}>
         <Card title="Allow Esc twice to stop agents" body="So pressing Esc twice in any app stops what an agent is doing." which="input" onOpen={onOpen} />

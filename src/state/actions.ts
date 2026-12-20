@@ -20,6 +20,7 @@ import { isScheduled, nextAutomationRun, watchTaskStatusTriggers, type TaskStatu
 import { stripLinks } from "../lib/crewSetup";
 import { noteBotEdit } from "./crewAgents";
 import { buildTools } from "../lib/tools";
+import { canSeeImages, screenGuidance } from "../lib/vision";
 import { connectableApps } from "../lib/appConnections";
 import { removeKey } from "../lib/vault";
 import type { ApprovalRequest, RunRequest, RunResult, RunSnapshot } from "../host/protocol";
@@ -605,12 +606,15 @@ async function runAgentOnce(threadId: string, depth = 0, voiceMark?: string, mod
       : engine
         ? { ...hostToolConfig(s, bot), web: false }
         : hostToolConfig(s, bot);
-    system += engine ? cliToolsSection(hostToolNames(tools, "openai")) : toolsSection(hostToolNames(tools, protocol));
+    // a CLI engine has no model id here, so it is assumed able to see images
+    system += engine ? cliToolsSection(hostToolNames(tools, "openai", canSeeImages(connection.kind, ""))) : toolsSection(hostToolNames(tools, protocol, canSeeImages(connection.kind, model.id)));
     track(ctx);
     try {
-      // a voice run carries the fast model that judges unclear steps, with the user's own spoken request
+      // a voice run carries the fast model that judges unclear steps, with the user's own spoken request; a typed run
+      // carries it with the typed request, for screen steps after "Allow for this task in this window" (pay, delete)
       const spoken = voice && voiceFrom ? spokenRequest(getState().threads[voiceFrom]?.messages ?? []) : "";
-      const riskJudge = spoken ? riskJudgeFor(s.connections, spoken) : undefined;
+      const typed = voice ? "" : spokenRequest(getState().threads[threadId]?.messages ?? []);
+      const riskJudge = spoken || typed ? riskJudgeFor(s.connections, spoken || typed) : undefined;
       const snap = await host.run({
         runId: ctx.runId,
         ...(voice ? { voice } : {}),
@@ -1151,7 +1155,8 @@ function requestApproval(
   });
 }
 
-export function resolveApproval(messageId: string, ok: boolean, always = false): void {
+/** `scope: "window"`: "Allow for this task in this window" (the host's approvals only) */
+export function resolveApproval(messageId: string, ok: boolean, always = false, scope?: "window"): void {
   const hosted = hostApprovals.get(messageId);
   if (hosted) {
     hostApprovals.delete(messageId);
@@ -1161,7 +1166,7 @@ export function resolveApproval(messageId: string, ok: boolean, always = false):
     patchMessage(hosted.threadId, messageId, (m) =>
       m.body.kind === "approval" ? { ...m, body: { ...m.body, status: ok ? "approved" : "denied" } } : m,
     );
-    void window.desktop?.host?.approve(messageId, ok);
+    void window.desktop?.host?.approve(messageId, ok, ok ? scope : undefined);
     return;
   }
   const pending = approvals.get(messageId);
@@ -1230,6 +1235,7 @@ function showApproval(a: ApprovalRequest): void {
         status: "pending",
         ...(a.access ? { access: true } : {}),
         ...(a.confirm ? { confirm: a.confirm } : {}),
+        ...(a.window ? { window: a.window } : {}),
       },
     });
   }
@@ -1379,7 +1385,7 @@ function hostToolConfig(s: AppState, bot: Bot): RunRequest["tools"] {
   };
 }
 
-function hostToolNames(tools: RunRequest["tools"], protocol: string): string[] {
+function hostToolNames(tools: RunRequest["tools"], protocol: string, canSee: boolean): string[] {
   if (tools.disabled) return [];
   const names: string[] = [];
   if (tools.appConnections?.length) names.push("request_app_connection: offer an app sign-in card in this chat. Use it to connect apps; the user clicks to sign in. Never ask for credentials in a message or claim a connection before it is confirmed. Pause app-dependent work until the user continues.");
@@ -1401,7 +1407,7 @@ function hostToolNames(tools: RunRequest["tools"], protocol: string): string[] {
       "workspace_create_agent, workspace_update_agent, workspace_create_automation, workspace_update_automation, workspace_create_task, workspace_update_task and workspace_set_theme: as Chief of Staff you can add and change agents, automations (scheduled routines, e.g. daily reminders) and tasks, and restyle the app's look, yourself — do it directly when asked instead of giving the user steps; the user approves each change on a card",
     );
   if (tools.computer)
-    names.push("computer_windows, computer_read, computer_open, computer_media, computer_focus, computer_click, computer_type and computer_key: the user's other windows on this PC, read as text — list windows, read one, then act; each action may need the user's OK, so use as few as you can: focus the window and enter a whole value with one computer_type (e.g. \"12*8=\" in Calculator) rather than clicking button by button, and read the window again before each click because the numbers shift. To start an app use computer_open, which gives you a new window and reads it, so don't read it again: never start one by typing into a terminal. To check what you typed in the same reply, call computer_read without a window; never guess a window number. To pause or play a video or music use computer_media, never a key, whatever you did earlier in this chat; before saying whether something is playing or paused, check with its \"list\". After pressing a key or clicking, read the window before you say it worked; if you can't tell, say so. Unless the user asked for it, don't type into a terminal, or into a note or document that was already open: it's theirs");
+    names.push("computer_windows, computer_read, computer_open, computer_media, computer_focus, computer_click, computer_type and computer_key: the user's other windows on this PC, read as text — list windows, read one, then act; each action may need the user's OK, so use as few as you can: focus the window and enter a whole value with one computer_type (e.g. \"12*8=\" in Calculator) rather than clicking button by button, and read the window again before each click because the numbers shift. To start an app use computer_open, which gives you a new window and reads it, so don't read it again: never start one by typing into a terminal. To check what you typed in the same reply, call computer_read without a window; never guess a window number. To pause or play a video or music use computer_media, never a key, whatever you did earlier in this chat; before saying whether something is playing or paused, check with its \"list\". After pressing a key or clicking, read the window before you say it worked; if you can't tell, say so. Unless the user asked for it, don't type into a terminal, or into a note or document that was already open: it's theirs. " + screenGuidance(canSee));
   for (const server of tools.mcpServers) names.push(`${server.name} (MCP tools)`);
   const broker = getState().apps.find((a) => a.id === "composio")?.connected;
   if (tools.apps.length || broker) {

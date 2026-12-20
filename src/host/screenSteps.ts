@@ -100,3 +100,36 @@ export function inOrder<T>(runId: string, fn: () => Promise<T>): Promise<T> {
   tails.set(runId, tail);
   return next;
 }
+
+type Prepared = { input: Record<string, unknown> } | { refuse: ToolOutcome };
+
+/**
+ * A tool's `prepare` (the screen_* tools look up the control under their point), run before the approval card so the
+ * card, the risk check and the audit log name what is really there. A refusal answers in the tool's place: `refuse`
+ * audits it and nobody is asked about it. A prepare that throws is a refusal.
+ */
+export async function prepareStep(
+  tool: { prepare?: (input: Record<string, unknown>) => Promise<Prepared> },
+  input: Record<string, unknown>,
+  refuse: (why: string) => void,
+): Promise<Prepared> {
+  if (!tool.prepare) return { input };
+  let r: Prepared;
+  try {
+    r = await tool.prepare(input);
+  } catch (e) {
+    r = { refuse: { text: e instanceof Error ? e.message : String(e), isError: true } };
+  }
+  if ("refuse" in r) refuse(r.refuse.text);
+  return r;
+}
+
+/**
+ * The input without what only prepare may set (`_at`, the control under the point): a model that sends its own is
+ * never shown on a card or in the audit log, even on a path refused before prepare runs.
+ */
+export function unprepared(tool: { prepare?: unknown }, input: Record<string, unknown>): Record<string, unknown> {
+  if (!tool.prepare || !("_at" in input)) return input;
+  const { _at: _forged, ...rest } = input;
+  return rest;
+}

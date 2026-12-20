@@ -6,7 +6,12 @@ let package = Package(
     platforms: [.macOS(.v12)],
     targets: [
         .target(name: "ClowderComputerCore"),
-        .executableTarget(name: "clowder-computer", dependencies: ["ClowderComputerCore"]),
+        .executableTarget(
+            name: "clowder-computer",
+            dependencies: ["ClowderComputerCore"],
+            // ScreenCaptureKit is missing before macOS 12.3: link it weakly so the helper still starts there
+            linkerSettings: [.unsafeFlags(["-Xlinker", "-weak_framework", "-Xlinker", "ScreenCaptureKit"])]
+        ),
         .testTarget(name: "ClowderComputerCoreTests", dependencies: ["ClowderComputerCore"]),
     ]
 )

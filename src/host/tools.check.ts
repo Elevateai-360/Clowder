@@ -1,11 +1,11 @@
 /** Bundle (platform=node, format=cjs) and run. No actual services or user profile. */
 import assert from "node:assert/strict";
-import { buildHostTools, computerTools, type FileApi } from "./tools";
+import { buildHostTools, computerTools, screenTools, setVisionForTests, type FileApi } from "./tools";
 import { computerSupported } from "./computer";
 import { createHash } from "node:crypto";
 import { alwaysConfirm } from "../lib/voiceRisk";
 import { initComposio } from "./composio";
-import type { RunRequest } from "./protocol";
+import { toolKeyFor, type RunRequest } from "./protocol";
 
 async function main() {
   const originalFetch = globalThis.fetch;
@@ -67,6 +67,49 @@ async function main() {
     assert.equal(computerSupported("win32"), true);
     assert.equal(computerSupported("linux"), false);
     console.log("This PC platform checks passed");
+
+    // screen_* tools: only with a vision model on a supported PC
+    const SIX = ["screen_look", "screen_click", "screen_drag", "screen_move", "screen_scroll", "screen_zoom"];
+    const ask = (kind: string, modelId: string) => ({ ...request, connection: { kind }, modelId, tools: { ...request.tools, disabled: false, computer: true } }) as unknown as RunRequest;
+    const names = async (r: RunRequest) => (await buildHostTools(r, "openai", files, new AbortController().signal)).tools.map((t) => t.name);
+    const withVision = await names(ask("openai", "gpt-5.2"));
+    for (const n of SIX) assert.ok(withVision.includes(n), n + " offered to a vision model");
+    const without = await names(ask("openrouter", "deepseek-reasoner"));
+    for (const n of SIX) assert.ok(!without.includes(n), n + " hidden from a text-only model");
+    assert.ok(without.includes("computer_click"), "the control tools stay");
+    assert.equal(toolKeyFor("screen_look"), "computer.read");
+    assert.equal(toolKeyFor("screen_zoom"), "computer.read", "zoom only captures, like a look");
+    for (const n of SIX.slice(1, 5)) assert.equal(toolKeyFor(n), "computer.act", n);
+    const screens = screenTools();
+    const sclick = screens.find((t) => t.name === "screen_click")!;
+    assert.deepEqual((sclick.schema as { required: string[] }).required, ["target"]);
+    assert.match(sclick.describe({ x: 3, y: 4, target: "the Save button" }), /"the Save button".*3, 4/);
+    for (const t of screens.filter((t) => ["screen_drag", "screen_move", "screen_scroll"].includes(t.name))) assert.ok((t.schema as { required: string[] }).required.includes("target"), t.name);
+    for (const t of screens) assert.match(t.description, /computer_read first/, t.name);
+    // missing or non-finite points are refused and never reach the Vision
+    const calls: string[] = [];
+    const spy = new Proxy({}, { get: (_t, k) => async () => { calls.push(String(k)); return { text: "ok" }; } });
+    setVisionForTests(spy as never);
+    const run = (name: string, input: Record<string, unknown>) => screens.find((t) => t.name === name)!.run(input, { signal: new AbortController().signal } as never);
+    const refused = async (name: string, input: Record<string, unknown>, re: RegExp) => {
+      const out = await run(name, input);
+      assert.equal(out.isError, true, name + " " + JSON.stringify(input));
+      assert.match(out.text, re);
+    };
+    await refused("screen_click", { target: "x" }, /Give x and y, or a box number\./);
+    await refused("screen_click", { x: 5, target: "x" }, /Give x and y, or a box number\./);
+    await refused("screen_click", { x: NaN, y: 2, target: "x" }, /Give x and y/);
+    await refused("screen_drag", { from: { x: 1, y: 2 }, target: "x" }, /to/);
+    await refused("screen_drag", { from: { x: 1 }, to: { x: 1, y: 2 }, target: "x" }, /from/);
+    await refused("screen_move", { x: 1, target: "x" }, /x and y/);
+    await refused("screen_scroll", { y: 1, direction: "up", target: "x" }, /x and y/);
+    await refused("screen_zoom", { x: 1, y: 2, w: 3 }, /x, y, w and h/);
+    assert.deepEqual(calls, [], "no Vision call for a refused action");
+    await run("screen_click", { x: 1, y: 2, target: "x" });
+    await run("screen_click", { box: 4, target: "x" });
+    assert.deepEqual(calls, ["click", "click"]);
+    setVisionForTests(undefined);
+    console.log("screen tool checks passed");
   } finally { globalThis.fetch = originalFetch; }
 }
 void main().catch((error) => { console.error(error); process.exitCode = 1; });
