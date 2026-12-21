@@ -189,6 +189,8 @@ export interface TakeoverSettings {
   watchKeys: boolean;
   /** false when this PC couldn't set up the key watch */
   keysAvailable: boolean;
+  /** a ring on the control before each click, and the pointer gliding in vision mode; "off" acts at once */
+  followAlong: "off" | "normal" | "slow";
 }
 
 export interface NetResponseMeta {
@@ -301,9 +303,15 @@ declare global {
        * This PC: seconds of stillness before a waiting agent carries on (0 = only on Resume), and the key watch
        * (keysAvailable is false when this PC couldn't set it up)
        */
+      /** the quick box: a global shortcut (Ctrl+Alt+K) opens a small box over any app for a request to the Chief */
+      quickBox?: {
+        /** true when the shortcut is on (false also when another app already uses it) */
+        set: (on: boolean) => Promise<boolean>;
+        onSend: (cb: (m: { text: string }) => void) => () => void;
+      };
       takeover?: {
         get: () => Promise<TakeoverSettings>;
-        set: (v: { resumeAfter?: 0 | 3 | 5 | 10; watchKeys?: boolean }) => Promise<TakeoverSettings>;
+        set: (v: { resumeAfter?: 0 | 3 | 5 | 10; watchKeys?: boolean; followAlong?: "off" | "normal" | "slow" }) => Promise<TakeoverSettings>;
         /** Esc pressed twice stopped the agents using this PC */
         onEscStop?: (cb: (e: { stopped: number }) => void) => () => void;
       };

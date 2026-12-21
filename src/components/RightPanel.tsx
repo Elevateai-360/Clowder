@@ -236,6 +236,12 @@ const RESUME_OPTIONS: { value: 0 | 3 | 5 | 10; label: string }[] = [
   { value: 0, label: "When I resume" },
 ];
 
+const FOLLOW_OPTIONS: { value: TakeoverSettings["followAlong"]; label: string }[] = [
+  { value: "off", label: "Off" },
+  { value: "normal", label: "Normal" },
+  { value: "slow", label: "Slow" },
+];
+
 /**
  * This PC: how a waiting agent carries on after the user has used the computer, and the key watch.
  * Kept per computer, for every agent.
@@ -250,7 +256,7 @@ function TakeoverSetting() {
       live = false;
     };
   }, []);
-  const save = (patch: Partial<Pick<TakeoverSettings, "resumeAfter" | "watchKeys">>) => {
+  const save = (patch: Partial<Pick<TakeoverSettings, "resumeAfter" | "watchKeys" | "followAlong">>) => {
     setSettings((s) => (s ? { ...s, ...patch } : s));
     void window.desktop?.takeover?.set(patch).then(setSettings).catch(() => toast("Couldn't save that setting."));
   };
@@ -289,6 +295,28 @@ function TakeoverSetting() {
             )}
           </div>
           <Switch checked={settings.watchKeys} onChange={(on) => save({ watchKeys: on })} label="Watch the keyboard while agents use this PC or Hey Chief is active" />
+        </div>
+      )}
+      {settings && (
+        <div className="mt-3">
+          <p className="text-[12.5px] font-medium text-ink">Follow along</p>
+          <p className="mt-0.5 text-[11.5px] leading-[18px] text-ink-tertiary">
+            A blue ring marks each button just before the agent clicks it, and when it works from a picture the pointer glides there, so you can watch.
+          </p>
+          <div className="mt-2 inline-flex items-center gap-1 rounded-full bg-sunken p-0.5" role="radiogroup" aria-label="Follow along">
+            {FOLLOW_OPTIONS.map((o) => (
+              <button
+                key={o.value}
+                type="button"
+                role="radio"
+                aria-checked={settings.followAlong === o.value}
+                onClick={() => save({ followAlong: o.value })}
+                className={`h-6 rounded-full px-2.5 text-[11.5px] transition-colors duration-150 ${settings.followAlong === o.value ? "bg-white/[0.1] text-ink" : "text-ink-tertiary hover:text-ink"}`}
+              >
+                {o.label}
+              </button>
+            ))}
+          </div>
         </div>
       )}
     </div>

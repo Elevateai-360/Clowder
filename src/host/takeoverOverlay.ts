@@ -10,6 +10,7 @@ import { BrowserWindow, screen } from "electron";
 import type { TakeoverView } from "./takeover";
 import { isVoiceCaptureWindow } from "./voiceListen";
 import { isVoicePillWindow } from "./voicePill";
+import { isOverlayWindow } from "./overlayWindows";
 
 const WIDTH = 520;
 const HEIGHT = 84;
@@ -208,7 +209,7 @@ function create(): BrowserWindow {
     }
   });
   // closing Clowder's window takes the banner with it
-  for (const other of BrowserWindow.getAllWindows()) if (other !== w && !isVoiceCaptureWindow(other) && !isVoicePillWindow(other)) other.once("closed", destroyTakeoverOverlay);
+  for (const other of BrowserWindow.getAllWindows()) if (other !== w && !isVoiceCaptureWindow(other) && !isVoicePillWindow(other) && !isOverlayWindow(other)) other.once("closed", destroyTakeoverOverlay);
   ready = w.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(HTML)}`).catch(() => undefined);
   return w;
 }

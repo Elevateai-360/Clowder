@@ -521,6 +521,14 @@ while ($true) {
         Start-Sleep -Milliseconds 250
         Send @{ id = $req.id; ok = $true; what = $what }
       }
+      'crect' {
+        # where a numbered control is, for the follow-along ring; nothing is done to it
+        $e = $script:cache[[int]$req.index]
+        if ($null -eq $e) { throw "There's no control [$($req.index)]." }
+        $r = $e.Current.BoundingRectangle
+        if ($r.IsEmpty -or $r.Width -le 0) { throw "That control has no place on screen." }
+        Send @{ id = $req.id; ok = $true; rect = (RectOf $r) }
+      }
       'type' {
         $e = $null
         if ($req.index) {
@@ -916,7 +924,36 @@ export async function focusWindow(handle: number): Promise<string> {
   return `Brought window ${handle} to the front.`;
 }
 
+/**
+ * Follow along (followAlong.ts): shows the ring on the target and waits; false when the user took over meanwhile.
+ * Wired in index.ts; none in checks.
+ */
+type BeforeAct = (target: Rect | null) => Promise<boolean>;
+let beforeAct: BeforeAct | null = null;
+export function setBeforeAct(fn: BeforeAct | null): void {
+  beforeAct = fn;
+}
+
+/** Where a numbered control from the last read is on screen (physical px); null when unknown (e.g. on a Mac). */
+export async function controlRect(index: number): Promise<Rect | null> {
+  try {
+    const res = await call("crect", { index }, 3_000);
+    return isRect(res.rect) ? res.rect : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Show the follow-along ring on control [index] first; false when the user started using the computer meanwhile. */
+async function followFirst(index: number | undefined): Promise<boolean> {
+  if (!beforeAct || !index) return true;
+  return beforeAct(await controlRect(index));
+}
+
+const TOOK_OVER = "the user started using the computer just before it. Read the window again before you act.";
+
 export async function clickControl(index: number): Promise<string> {
+  if (!(await followFirst(index))) return `Didn't click [${index}]: ${TOOK_OVER}`;
   noteSpoiled(lastRead);
   const res = await call("click", { index });
   const what = String(res.what ?? "").trim();
@@ -995,6 +1032,7 @@ export async function typeText(text: string, index?: number, signal?: AbortSigna
       const rest = chunks.slice(i).join("");
       return `Stopped after ${typed} of ${Array.from(text).length} characters because the user started using the computer. The rest wasn't typed: "${rest.slice(0, 300)}${rest.length > 300 ? "…" : ""}". Read the window again before typing the rest.`;
     }
+    if (i === 0 && index && !(await followFirst(index))) return `Didn't type into [${index}]: ${TOOK_OVER}`;
     // only the first piece goes into the numbered control; the rest follows the caret
     const piece = mac() ? { text: chunks[i]! } : { keys: sendKeysLiteral(chunks[i]!) };
     const res = await call("type", { ...piece, index: i === 0 ? index : undefined }).catch((e: unknown) => {

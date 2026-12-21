@@ -18,6 +18,7 @@
  * Allow on its approval card must not pause it. Input of unknown origin during
  * the agent's own action is taken for the agent's.
  */
+import { DEFAULT_FOLLOW_ALONG, validFollowAlong, type FollowAlong } from "./followAlong";
 import { app } from "electron";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { noteSpoiled } from "./judgeView";
@@ -569,12 +570,19 @@ let keysAvailable = true;
 /** the key watch's watcher died before it was ready: don't try it again this session (until the setting is turned back on) */
 let rawBroken = false;
 let core: Takeover | null = null;
+/** follow along: the ring before each click and the pointer glide (followAlong.ts) */
+let followAlong: FollowAlong = DEFAULT_FOLLOW_ALONG;
 let onEscTwice: (() => void) | undefined;
 
 export interface TakeoverSettings {
   resumeAfter: ResumeAfter;
   watchKeys: boolean;
   keysAvailable: boolean;
+  followAlong: FollowAlong;
+}
+
+export function followAlongMode(): FollowAlong {
+  return followAlong;
 }
 
 export function initTakeover(o: {
@@ -587,9 +595,10 @@ export function initTakeover(o: {
   settingsFile = path.join(dir, "takeover.json");
   onEscTwice = o.onEscTwice;
   try {
-    const saved = JSON.parse(fs.readFileSync(settingsFile, "utf8")) as { resumeAfter?: unknown; watchKeys?: unknown };
+    const saved = JSON.parse(fs.readFileSync(settingsFile, "utf8")) as { resumeAfter?: unknown; watchKeys?: unknown; followAlong?: unknown };
     resumeAfter = validResumeAfter(saved.resumeAfter);
     watchKeys = saved.watchKeys !== false;
+    followAlong = validFollowAlong(saved.followAlong);
   } catch {
     /* first use */
   }
@@ -597,11 +606,12 @@ export function initTakeover(o: {
 }
 
 export function takeoverSettings(): TakeoverSettings {
-  return { resumeAfter, watchKeys, keysAvailable };
+  return { resumeAfter, watchKeys, keysAvailable, followAlong };
 }
 
-export function setTakeoverSettings(v: { resumeAfter?: unknown; watchKeys?: unknown }): TakeoverSettings {
+export function setTakeoverSettings(v: { resumeAfter?: unknown; watchKeys?: unknown; followAlong?: unknown }): TakeoverSettings {
   if (v?.resumeAfter !== undefined) resumeAfter = validResumeAfter(v.resumeAfter);
+  if (v?.followAlong !== undefined) followAlong = validFollowAlong(v.followAlong);
   if (typeof v?.watchKeys === "boolean" && v.watchKeys !== watchKeys) {
     watchKeys = v.watchKeys;
     if (watchKeys) rawBroken = false;
@@ -611,7 +621,7 @@ export function setTakeoverSettings(v: { resumeAfter?: unknown; watchKeys?: unkn
     syncWatcher(); // a voice conversation doesn't wait for a screen action
   }
   try {
-    fs.writeFileSync(settingsFile, JSON.stringify({ resumeAfter, watchKeys }), "utf8");
+    fs.writeFileSync(settingsFile, JSON.stringify({ resumeAfter, watchKeys, followAlong }), "utf8");
   } catch {
     /* kept for this session */
   }

@@ -70,7 +70,7 @@ import {
 } from "./mcpLocal";
 import { clearMcpCache, setRecall, setWorkspaceAction, setWorkspaceQuery, toolSizes } from "./tools";
 import { browserKey, browserState, go as browserGo, initBrowser, navigate as browserNavigate, setBounds as browserBounds, setUserControl } from "./browser";
-import { accessTrust, initComputer, startAppNames, stopComputer } from "./computer";
+import { accessTrust, initComputer, setBeforeAct, startAppNames, stopComputer } from "./computer";
 import { MAC_NEEDS_INPUT_MONITORING } from "./macHelper";
 import { muteValues, voiceControls, type VoiceAction } from "../lib/voiceControls";
 import { groqReady } from "../lib/voiceListen";
@@ -99,6 +99,10 @@ import {
   cancelEnroll,
   deleteVoiceprint,
 } from "./voiceListen";
+import { isOverlayWindow } from "./overlayWindows";
+import { destroySpotlight } from "./spotlightOverlay";
+import { destroyQuickBox, initQuickBox, setQuickBox } from "./quickBox";
+import { followControl } from "./visionDefault";
 import { destroyTakeoverOverlay, initTakeoverOverlay, isTakeoverWindow, showTakeover, takeoverBarVisible } from "./takeoverOverlay";
 import { destroyVoicePill, initVoicePill, isVoicePillWindow, pillActive, pillPage, placeVoicePill, validPillView } from "./voicePill";
 import * as memory from "./memory";
@@ -256,7 +260,7 @@ export function registerHost(deps: HostDeps): HostApi {
 
   const broadcast = (channel: string, ...args: unknown[]) => {
     for (const win of deps.BrowserWindow.getAllWindows()) {
-      if (!win.isDestroyed() && !isTakeoverWindow(win) && !isVoicePillWindow(win) && !isVoiceCaptureWindow(win)) win.webContents.send(channel, ...args);
+      if (!win.isDestroyed() && !isTakeoverWindow(win) && !isVoicePillWindow(win) && !isVoiceCaptureWindow(win) && !isOverlayWindow(win)) win.webContents.send(channel, ...args);
     }
   };
 
@@ -582,7 +586,7 @@ export function registerHost(deps: HostDeps): HostApi {
 
   /* ------------------------------------------------- browser and data */
 
-  const mainWindow = () => deps.BrowserWindow.getAllWindows().find((w) => !w.isDestroyed() && !isTakeoverWindow(w) && !isVoicePillWindow(w) && !isVoiceCaptureWindow(w));
+  const mainWindow = () => deps.BrowserWindow.getAllWindows().find((w) => !w.isDestroyed() && !isTakeoverWindow(w) && !isVoicePillWindow(w) && !isVoiceCaptureWindow(w) && !isOverlayWindow(w));
   initBrowser({ window: mainWindow, emit: (s) => broadcast("browser:state", s), log: deps.log });
 
   // SOCKS5 proxy for the agents' browser, kept per computer (not synced)
@@ -650,6 +654,20 @@ export function registerHost(deps: HostDeps): HostApi {
     throw new Error("Unknown cleanup.");
   });
   initComputer(dir);
+  // follow along: a ring on the control before each This PC click (src/host/followAlong.ts)
+  if (!worker) setBeforeAct(followControl);
+  // the quick box: Ctrl+Alt+K in any app types a request to the Chief of Staff (the renderer turns it on)
+  if (!worker) {
+    initQuickBox({
+      send: (text) => broadcast("quickbox:send", { text }),
+      chiefName: () => {
+        const bots = (loadSnapshot() as { bots?: { chief?: boolean; hidden?: boolean; name?: string }[] } | null)?.bots;
+        const name = bots?.find((b) => b.chief && !b.hidden)?.name;
+        return typeof name === "string" && name.trim() ? name.trim().slice(0, 40) : undefined;
+      },
+    });
+    ipcMain.handle("quickbox:set", (_event, on: unknown) => setQuickBox(on === true));
+  }
   // This PC: an agent waits while the user is using the computer (banner at the bottom of the screen)
   if (!worker) {
     initTakeoverOverlay({ command: takeoverCommand, onBar: placeVoicePill });
@@ -767,7 +785,7 @@ export function registerHost(deps: HostDeps): HostApi {
     if (t) recordVoiceTiming(t);
   });
   ipcMain.handle("computer:takeover-get", () => takeoverSettings());
-  ipcMain.handle("computer:takeover-set", (_event, v: { resumeAfter?: unknown; watchKeys?: unknown }) => setTakeoverSettings(v ?? {}));
+  ipcMain.handle("computer:takeover-set", (_event, v: { resumeAfter?: unknown; watchKeys?: unknown; followAlong?: unknown }) => setTakeoverSettings(v ?? {}));
   ipcMain.handle("computer:trust-get", async () => ({ ...(await accessTrust()), needInput: process.platform === "darwin" && MAC_NEEDS_INPUT_MONITORING }));
   ipcMain.handle("computer:trust-open", async (_event, which: unknown) => {
     const url = which === "accessibility" ? SETTINGS_URLS.accessibility : which === "input" ? SETTINGS_URLS.input : which === "screen" ? SETTINGS_URLS.screen : null;
@@ -1158,6 +1176,8 @@ export function registerHost(deps: HostDeps): HostApi {
     stopVoiceListen();
     destroyVoicePill();
     destroyTakeoverOverlay();
+    destroySpotlight();
+    destroyQuickBox();
     privateDesktop.stopPrivateDesktopNow();
     stopBotApi();
     mobile?.stop();
@@ -1184,6 +1204,9 @@ export function registerHost(deps: HostDeps): HostApi {
       if (worker) return;
       stopVoiceListen();
       destroyVoicePill();
+      // the main window closed: helper windows would keep the app alive
+      destroySpotlight();
+      destroyQuickBox();
     },
     resumeVoiceListen: () => (worker ? undefined : resumeVoiceListen()),
   };

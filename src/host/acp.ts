@@ -25,6 +25,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { app, dialog, BrowserWindow } from "electron";
 import { isVoiceCaptureWindow } from "./voiceListen";
+import { isOverlayWindow } from "./overlayWindows";
 import { isTakeoverWindow } from "./takeoverOverlay";
 import { isVoicePillWindow } from "./voicePill";
 import type { ToolOutcome } from "../lib/tools";
@@ -103,7 +104,7 @@ async function ensureApproved(engine: AcpEngine): Promise<string> {
   if (preset && preset.command === command) return command;
   const hash = createHash("sha256").update(command).digest("hex");
   if (approvedCommands().includes(hash)) return command;
-  const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows().find((w) => !isVoiceCaptureWindow(w) && !isTakeoverWindow(w) && !isVoicePillWindow(w));
+  const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows().find((w) => !isVoiceCaptureWindow(w) && !isTakeoverWindow(w) && !isVoicePillWindow(w) && !isOverlayWindow(w));
   const options = {
     type: "warning" as const,
     buttons: ["Run it", "Cancel"],

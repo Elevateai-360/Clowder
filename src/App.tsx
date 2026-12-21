@@ -10,6 +10,7 @@ import { answerWorkspaceActions } from "./state/workspaceActions";
 import { answerBotApi } from "./state/botApiBridge";
 import { answerMobile } from "./state/mobileBridge";
 import { answerVoice } from "./state/voiceBridge";
+import { startQuickBox } from "./state/quickBox";
 import { answerRecall } from "./state/learning";
 import { startCloudLoop } from "./state/cloud";
 import { WorkerScreen } from "./components/CloudDesktop";
@@ -194,6 +195,7 @@ export default function App() {
   useEffect(() => answerMobile(), []);
   // "Hey Chief": what the user says goes to the Chief of Staff, and its replies are read aloud
   useEffect(() => answerVoice(), []);
+  useEffect(() => startQuickBox(), []);
   // the natural voice: the Chief switches to it when it's downloaded, and back when it's removed
   useEffect(() => watchNaturalVoiceSwitch(), []);
   // the key watch: Esc pressed twice stopped the agents using this PC

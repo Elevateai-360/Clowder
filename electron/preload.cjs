@@ -316,6 +316,10 @@ try {
       open: (which) => ipcRenderer.invoke("computer:trust-open", which),
     },
     // This PC: how long an agent waits after the user stops using the computer, and the key watch
+    quickBox: {
+      set: (on) => ipcRenderer.invoke("quickbox:set", on === true),
+      onSend: (cb) => { const handler = (_event, m) => cb(m); ipcRenderer.on("quickbox:send", handler); return () => ipcRenderer.removeListener("quickbox:send", handler); },
+    },
     takeover: {
       get: () => ipcRenderer.invoke("computer:takeover-get"),
       set: (v) => ipcRenderer.invoke("computer:takeover-set", v),

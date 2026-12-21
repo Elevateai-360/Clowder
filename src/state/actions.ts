@@ -1062,9 +1062,9 @@ export function expandCommand(bot: Bot, text: string): string {
  * in the queue or steers the running turn (stops it and goes now), per
  * Settings; alternate (Ctrl+Enter) does the other one for this message.
  */
-export async function sendUserMessage(text: string, opts: { alternate?: boolean } = {}): Promise<void> {
+export async function sendUserMessage(text: string, opts: { alternate?: boolean; botId?: string } = {}): Promise<void> {
   const s = getState();
-  const bot = botById(s, s.activeBotId);
+  const bot = botById(s, opts.botId ?? s.activeBotId);
   if (!bot) return;
   const clean = expandCommand(bot, text.trim()).trim();
   if (!clean) return;

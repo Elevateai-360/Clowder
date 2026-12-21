@@ -665,6 +665,8 @@ function FeaturesSection() {
   const features = useApp((s) => s.prefs.features);
   const whileBusy = useApp((s) => s.prefs.whileBusy ?? "queue");
   const suggest = useApp((s) => s.prefs.suggestReplies !== false);
+  const quickBox = useApp((s) => s.prefs.quickBox !== false);
+  const quickKeys = window.desktop?.platform === "darwin" ? "⌘⌥K" : "Ctrl+Alt+K";
   return (
     <>
       <Title title="Features" sub="Switch the multi-agent behaviours on or off." />
@@ -686,6 +688,11 @@ function FeaturesSection() {
         <Row label="Suggested replies" hint="After a reply, suggest what you might say next. Uses the provider's smallest model — a little of your plan or credit.">
           <Switch label="Suggested replies" checked={suggest} onChange={(v) => setPrefs({ suggestReplies: v })} />
         </Row>
+        {window.desktop?.quickBox && (
+          <Row label="Quick box" hint={`Press ${quickKeys} in any app to type a request to your Chief of Staff without switching to Clowder.`}>
+            <Switch label="Quick box" checked={quickBox} onChange={(v) => setPrefs({ quickBox: v })} />
+          </Row>
+        )}
       </Group>
       <Group title="Other apps">
         <BotApiSettings Row={Row} />

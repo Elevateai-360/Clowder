@@ -652,6 +652,8 @@ export interface Prefs {
   whileBusy?: "queue" | "steer";
   /** suggest what you might say next after each reply */
   suggestReplies?: boolean;
+  /** the quick box: Ctrl+Alt+K in any app opens a box for a request to the Chief of Staff (on unless false) */
+  quickBox?: boolean;
   automationView?: "list" | "calendar";
   /** chat display on this computer: tool steps (failures always show), message width, interface font */
   chat?: { toolCalls: boolean; width: "standard" | "wide" | "full"; font: "default" | "system" | "serif" | "mono" };
