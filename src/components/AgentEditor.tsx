@@ -1,10 +1,13 @@
 import { useMemo, useState } from "react";
-import { Check, Crown, Share2, TerminalSquare, TriangleAlert, ChevronDown } from "lucide-react";
+import { Check, Crown, FolderInput, FolderOutput, Loader2, Share2, Sparkles, TerminalSquare, TriangleAlert, ChevronDown } from "lucide-react";
 import { ACP_PRESETS } from "../host/protocol";
-import { allConnections, modelRef } from "../lib/providers";
+import { allConnections, modelRef, resolveModel } from "../lib/providers";
 import { changedFields } from "../lib/agentForm";
-import { closeSheet, createBot, openSheet, setChief, toast, uid, updateBot } from "../state/actions";
-import { useApp } from "../state/store";
+import { closeSheet, createBot, openSheet, setChief, sideComplete, toast, uid, updateBot } from "../state/actions";
+import { getState, useApp } from "../state/store";
+import { chiefOf } from "../state/voiceBridge";
+import { exportAgentToFolder, importAgentFromFile } from "../state/sharing";
+import { DESCRIBE_MAX, DESCRIBE_MIN, DESCRIBE_SYSTEM, describePrompt, parseDescribed, ROLE_TEMPLATES, suggestedTemplates, type Described } from "../lib/roleTemplates";
 import { creditsAvailable } from "../lib/crew";
 import { useCrewPlan } from "../state/crew";
 import { CatAvatar } from "./CatAvatar";
@@ -27,12 +30,87 @@ const COLORS: [string, string][] = [
   ["#d9d9d9", "#7a7a7a"],
 ];
 
-const TEMPLATES = [
-  { name: "Researcher", role: "Research analyst", instructions: "Find facts, cite sources, and say plainly where the evidence is thin." },
-  { name: "Writer", role: "Writer & editor", instructions: "Draft clear, concise copy and tighten whatever you're given." },
-  { name: "Coder", role: "Software engineer", instructions: "Write correct, idiomatic code with short explanations. Ask before big refactors." },
-  { name: "Planner", role: "Project planner", instructions: "Turn goals into concrete steps with owners and dates." },
-];
+const CHIP = "lift rounded-full bg-white/[0.05] px-3 py-1 text-[12px] text-ink-secondary ring-1 ring-white/[0.07] hover:text-ink";
+
+/** New agent: start from a role template (apps you've connected suggest some), a job description, or an export. */
+function RoleStart({ onPick }: { onPick: (d: Described) => void }) {
+  const bots = useApp((s) => s.bots);
+  const appStatus = useApp((s) => s.appStatus);
+  const connected = (appStatus?.accounts ?? []).filter((a) => a.status === "ACTIVE").map((a) => a.appId);
+  const suggested = suggestedTemplates(connected, bots.map((b) => b.role ?? ""));
+  const others = ROLE_TEMPLATES.filter((t) => !suggested.includes(t));
+  const [describing, setDescribing] = useState(false);
+  const [job, setJob] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const write = async () => {
+    const s = getState();
+    const real = (b: Bot | undefined): b is Bot => !!b && !b.engine && resolveModel(b.modelId, s.connections).connection.kind !== "demo";
+    const writer = [chiefOf(s), ...s.bots].find(real);
+    if (!writer) return toast("Connect an AI account in Settings → AI providers to write it for you.");
+    setBusy(true);
+    const text = await sideComplete(writer, DESCRIBE_SYSTEM, describePrompt(job), "describe-agent", true).catch(() => null);
+    setBusy(false);
+    const d = text ? parseDescribed(text) : null;
+    if (!d) return toast(text === null ? "Couldn't reach the model. Try again in a moment." : "Couldn't make an agent from that. Try saying a bit more about the job.");
+    onPick(d);
+    setDescribing(false);
+    toast("Filled in from your description. Check it, then create the agent.");
+  };
+
+  const chip = (t: Described & { id: string }, accent = false) => (
+    <button key={t.id} type="button" onClick={() => onPick(t)} className={accent ? "lift rounded-full bg-accent/10 px-3 py-1 text-[12px] text-ink ring-1 ring-accent/40 hover:bg-accent/15" : CHIP}>
+      {t.name}
+    </button>
+  );
+
+  return (
+    <div className="space-y-2">
+      {suggested.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="mr-1 text-[11.5px] text-ink-tertiary">Suggested for your apps</span>
+          {suggested.map((t) => chip(t, true))}
+        </div>
+      )}
+      <div className="flex flex-wrap items-center gap-1.5">
+        {others.map((t) => chip(t))}
+        <button type="button" aria-expanded={describing} onClick={() => setDescribing((v) => !v)} className={`${CHIP} flex items-center gap-1`}>
+          <Sparkles size={12} /> Describe the job
+        </button>
+        <button type="button" onClick={() => void importAgentFromFile().then((id) => id && closeSheet())} className="ml-auto flex items-center gap-1.5 text-[12px] text-ink-tertiary hover:text-ink">
+          <FolderInput size={13} /> Import an agent
+        </button>
+      </div>
+      {describing && (
+        <div className="animate-pop-in space-y-2 rounded-[12px] bg-white/[0.03] p-3 ring-1 ring-white/[0.07]">
+          <textarea
+            autoFocus
+            value={job}
+            onChange={(e) => setJob(e.target.value)}
+            maxLength={DESCRIBE_MAX}
+            rows={3}
+            aria-label="Describe the job"
+            placeholder="e.g. Answer questions from our Shopify customers, flag refunds for me, and keep a list of common complaints."
+            className="w-full resize-y rounded-[9px] bg-white/[0.04] px-3 py-2 text-[13px] leading-5 text-ink ring-1 ring-white/[0.08] outline-none focus:ring-accent/60"
+          />
+          <div className="flex items-center justify-end gap-2">
+            <button type="button" onClick={() => setDescribing(false)} className="h-8 rounded-[8px] px-3 text-[12.5px] text-ink-secondary hover:bg-white/[0.06] hover:text-ink">
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={busy || job.trim().length < DESCRIBE_MIN}
+              onClick={() => void write()}
+              className="flex h-8 items-center gap-1.5 rounded-[8px] bg-accent px-3 text-[12.5px] font-medium text-accent-ink transition hover:brightness-110 disabled:bg-white/[0.07] disabled:text-ink-tertiary"
+            >
+              {busy ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />} {busy ? "Writing…" : "Write it for me"}
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
 
 interface FormValues {
   name: string;
@@ -198,22 +276,13 @@ export function AgentEditor() {
           </p>
         )}
         {!existing && (
-          <div className="flex flex-wrap gap-1.5">
-            {TEMPLATES.map((t) => (
-              <button
-                key={t.name}
-                type="button"
-                onClick={() => {
-                  setName(t.name);
-                  setRole(t.role);
-                  setInstructions(t.instructions);
-                }}
-                className="lift rounded-full bg-white/[0.05] px-3 py-1 text-[12px] text-ink-secondary ring-1 ring-white/[0.07] hover:text-ink"
-              >
-                {t.name}
-              </button>
-            ))}
-          </div>
+          <RoleStart
+            onPick={(t) => {
+              setName(t.name);
+              setRole(t.role);
+              setInstructions(t.instructions);
+            }}
+          />
         )}
 
         <div className="panel-feature flex items-start gap-4 rounded-2xl bg-card p-4 ring-1 ring-white/[0.08]">
@@ -506,6 +575,11 @@ export function AgentEditor() {
             {existing && (
               <button type="button" title="Saved changes go with it; unsaved ones don't" onClick={() => openSheet("share", { botId: existing.id })} className="flex items-center gap-1.5 text-[12px] text-ink-tertiary hover:text-ink">
                 <Share2 size={13} /> Share agent
+              </button>
+            )}
+            {existing && (
+              <button type="button" title="Saved changes go with it; unsaved ones don't" onClick={() => void exportAgentToFolder(existing.id)} className="flex items-center gap-1.5 text-[12px] text-ink-tertiary hover:text-ink">
+                <FolderOutput size={13} /> Export
               </button>
             )}
           </div>

@@ -1,8 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ArrowDown, ArrowUp, FolderOpen, Loader2, RotateCcw, Sparkles, X } from "lucide-react";
-import type { MemoryInfo } from "../desktop";
+import type { MemoryInfo, ReviewResult } from "../desktop";
+import { reviewHeadline } from "../lib/nightlyReview";
 import { formatAgo } from "../lib/schedule";
-import { runMemoryUpkeep, toast, updateBot } from "../state/actions";
+import { reviewAvailable, runNightlyReview, toast, updateBot } from "../state/actions";
 import { useApp } from "../state/store";
 import type { Bot, ProfileChange } from "../types";
 import { Switch } from "./Sheet";
@@ -76,16 +77,63 @@ export function MemorySection({
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
   const [showVersions, setShowVersions] = useState(false);
+  const [review, setReview] = useState<ReviewResult | null>(null);
+  const [confirmUndo, setConfirmUndo] = useState(false);
+  const [undoing, setUndoing] = useState(false);
+  const canReview = reviewAvailable(bot);
+  // the agent on screen now: answers that arrive for another agent are dropped
+  const shown = useRef(bot.id);
+  shown.current = bot.id;
 
-  const load = () =>
-    api
-      ?.info(bot.id)
-      .then((i) => {
-        setInfo(i);
-        setDraft(i.content);
+  const load = () => {
+    const id = bot.id;
+    return Promise.all([
+      api
+        ?.info(id)
+        .then((i) => {
+          if (shown.current !== id) return;
+          setInfo(i);
+          setDraft(i.content);
+        })
+        .catch(() => undefined),
+      api
+        ?.reviewLast(id)
+        .then((r) => {
+          if (shown.current === id) setReview(r);
+        })
+        .catch(() => undefined),
+    ]);
+  };
+  const undoNight = (force: boolean) => {
+    if (!api || undoing) return;
+    const id = bot.id;
+    setUndoing(true);
+    void api
+      .reviewUndo(id, force)
+      .then((r) => {
+        if (shown.current !== id) return;
+        if ("needsConfirm" in r) {
+          setConfirmUndo(true);
+          return;
+        }
+        setConfirmUndo(false);
+        if ("error" in r) {
+          toast(r.error);
+          return;
+        }
+        toast("Last night undone");
+        void load();
       })
-      .catch(() => undefined);
+      .catch((e: unknown) => toast(e instanceof Error ? e.message : String(e)))
+      .finally(() => {
+        if (shown.current === id) setUndoing(false);
+      });
+  };
   useEffect(() => {
+    // another agent: nothing from the last one's card carries over
+    setReview(null);
+    setConfirmUndo(false);
+    setUndoing(false);
     void load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bot.id]);
@@ -168,12 +216,12 @@ export function MemorySection({
 
           <label className="flex items-start justify-between gap-3 border-t border-white/[0.06] pt-3">
             <span>
-              <span className="block text-[12.5px] text-ink">Memory upkeep</span>
+              <span className="block text-[12.5px] text-ink">Nightly memory review</span>
               <span className="block text-[11.5px] leading-4 text-ink-tertiary">
-                Once a night it files lasting facts you mentioned and tidies its notes: duplicates merged, stale notes dropped. Every change can be undone below. Only runs after days you talked to it.
+                Once a night it reviews the day: saves lasting facts, tidies its notes and merges repeated lessons. You'll see what changed here and can undo the whole night.
               </span>
             </span>
-            <Switch label="Memory upkeep" checked={upkeep} onChange={onUpkeep} />
+            <Switch label="Nightly memory review" checked={upkeep} onChange={onUpkeep} />
           </label>
           <div className="flex flex-wrap items-center gap-2">
             <button
@@ -181,7 +229,7 @@ export function MemorySection({
               disabled={busy}
               onClick={() => {
                 setBusy(true);
-                void runMemoryUpkeep(bot.id, { manual: true })
+                void runNightlyReview(bot.id, { manual: true })
                   .then((r) => toast(r))
                   .finally(() => {
                     setBusy(false);
@@ -199,6 +247,55 @@ export function MemorySection({
               </button>
             )}
           </div>
+          {!canReview ? (
+            <p className="text-[11px] text-ink-tertiary">Not available for this agent</p>
+          ) : review?.failed && !review.snapshot ? (
+            <p className="text-[11px] text-ink-tertiary">Couldn't review last night: {review.failed}</p>
+          ) : (
+            review && (
+              <div className="animate-[rise-in_250ms_cubic-bezier(0.22,1,0.36,1)_both] space-y-1.5 rounded-[9px] bg-white/[0.03] px-3 py-2 ring-1 ring-white/[0.06]">
+                <p className="text-[12px] text-ink">
+                  Last night <span className="text-ink-tertiary">· {formatAgo(review.at)}</span>
+                </p>
+                {review.snapshotAt ? (
+                  // a failed night that kept an earlier night's snapshot to undo
+                  <p className="text-[11.5px] text-ink-secondary">
+                    Couldn't review last night: {review.failed?.replace(/\.?$/, ".")} Undo still puts back the review from {formatAgo(review.snapshotAt)}.
+                  </p>
+                ) : (
+                  <>
+                    <p className="text-[11.5px] text-ink-secondary">{reviewHeadline(review.counts)}</p>
+                    {review.summary && <p className="text-[11px] text-ink-tertiary">{review.summary}</p>}
+                    {review.failed && <p className="text-[11px] text-ink-tertiary">Part of it didn't apply: {review.failed}</p>}
+                  </>
+                )}
+                {review.changes.length > 0 && (
+                  <ul className="space-y-0.5 text-[11px] text-ink-tertiary">
+                    {review.changes.slice(0, 8).map((c, i) => (
+                      <li key={i}>{c}</li>
+                    ))}
+                    {review.changes.length > 8 && <li>+{review.changes.length - 8} more</li>}
+                  </ul>
+                )}
+                {review.snapshot &&
+                  (confirmUndo ? (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-[11px] text-ink-secondary">This also undoes edits made since.</span>
+                      <button type="button" disabled={undoing} onClick={() => undoNight(true)} className="h-7 rounded-[7px] bg-accent px-2.5 text-[11.5px] font-medium text-accent-ink disabled:opacity-60">
+                        Undo
+                      </button>
+                      <button type="button" disabled={undoing} onClick={() => setConfirmUndo(false)} className="h-7 rounded-[7px] px-2.5 text-[11.5px] text-ink-secondary hover:text-ink disabled:opacity-60">
+                        Cancel
+                      </button>
+                    </div>
+                  ) : (
+                    <button type="button" disabled={undoing} onClick={() => undoNight(false)} className="flex h-7 items-center gap-1.5 rounded-[7px] bg-white/[0.06] px-2.5 text-[11.5px] text-ink transition hover:bg-white/[0.1] disabled:opacity-60">
+                      {undoing ? <Loader2 size={12} className="animate-spin" /> : <RotateCcw size={12} />} Undo last night
+                    </button>
+                  ))}
+              </div>
+            )
+          )}
           {showVersions && info && (
             <ul className="space-y-1">
               {info.versions.map((v) => (

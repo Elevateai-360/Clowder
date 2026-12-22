@@ -16,6 +16,7 @@ import {
   Download,
   LayoutGrid,
   Lock,
+  MessageSquare,
   Mic,
   Network,
   Palette,
@@ -53,6 +54,7 @@ import { BotApiSettings } from "./VoiceAndApi";
 import { TailscaleSettings } from "./TailscaleSettings";
 import { DevicesSection, useDevices } from "./CloudDesktop";
 import { PairedPhonesSection } from "./PairedPhones";
+import { SlackSection } from "./SlackSection";
 import { BrandMark } from "./ModelPicker";
 import { Switch } from "./Sheet";
 import { AuditSection, DatabaseSection, PermissionsSection } from "./TrustPanels";
@@ -99,6 +101,7 @@ const GROUPS: Group[] = [
     items: [
       { id: "devices", label: "Devices", icon: Network },
       { id: "phones", label: "Paired phones", icon: Smartphone },
+      { id: "slack", label: "Slack", icon: MessageSquare },
       { id: "desktops", label: "Desktops & browser", icon: MonitorIcon },
       { id: "phone", label: "Phone & devices", icon: Smartphone, advanced: true },
       { id: "storage", label: "Storage", icon: HardDriveIcon },
@@ -221,6 +224,8 @@ function Section({ id }: { id: string }) {
       return <Devices />;
     case "phones":
       return <PairedPhones />;
+    case "slack":
+      return <SlackSection Title={Title} Group={Group} />;
     case "phone":
       return <Phone />;
     case "ai":

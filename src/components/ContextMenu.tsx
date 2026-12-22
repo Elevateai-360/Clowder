@@ -5,6 +5,7 @@ import {
   Crown,
   EyeOff,
   FolderInput,
+  FolderOutput,
   Pencil,
   Pin,
   Share2,
@@ -103,6 +104,7 @@ export function ContextMenu({ anchor, bot, onClose, onAction }: ContextMenuProps
 
       {item("Edit Profile", Pencil, "edit")}
       {item("Share agent", Share2, "share")}
+      {item("Export to a folder", FolderOutput, "export")}
       {item("Duplicate", Copy, "duplicate")}
       {item("Copy agent ID", SquareStack, "copyid")}
       {item("Hide from sidebar", EyeOff, "hide")}

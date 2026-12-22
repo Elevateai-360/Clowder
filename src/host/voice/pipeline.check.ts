@@ -634,3 +634,97 @@ const pushHeard = (evs: PipelineEvent[]) => evs.filter((e): e is Heard => e.kind
   assert.equal(pushHeard(t.events).length, 1);
 }
 console.log("pipeline push checks passed");
+
+// ---- talking over the Chief ----
+const heardOf = (events: PipelineEvent[]) => events.filter((e): e is Extract<PipelineEvent, { kind: "heard" }> => e.kind === "heard");
+// off (the default): speech while the Chief talks is ignored, as before
+{
+  const t = make(() => "wait, book the later one");
+  t.p.setSpeaking(true, "The cheapest flight leaves at nine.");
+  t.step({ seg: 10 });
+  t.quiet(20);
+  assert.deepEqual(t.events, []);
+}
+// on: the user cutting in stops the Chief and becomes a request, heard without a wake word
+{
+  const t = make(() => "wait, book the later one");
+  t.p.setBargeIn(true);
+  t.p.setSpeaking(true, "The cheapest flight leaves at nine.");
+  t.step({ seg: 10 });
+  assert.deepEqual(t.events, [{ kind: "barge" }]);
+  t.p.setSpeaking(false); // the page stops the line
+  t.quiet(9);
+  const h = heardOf(t.events);
+  assert.equal(h.length, 1);
+  assert.equal(h[0]!.text, "wait, book the later one");
+  assert.equal(h[0]!.barged, true);
+  assert.equal(h[0]!.wakeConfirmed, true);
+  assert.equal(h[0]!.followUp, false);
+}
+// the rest of the sentence after a pause is part of the same request
+{
+  let n = 0;
+  const t = make((a) => (n++ === 0 ? "hold on" : a.length / FRAME === 5 ? "hold on" : "hold on, make it two people"));
+  t.p.setBargeIn(true);
+  t.p.setSpeaking(true, "Booking one seat now.");
+  t.step({ seg: 5 });
+  t.p.setSpeaking(false);
+  t.quiet(3);
+  t.step({ seg: 10 });
+  t.quiet(9);
+  const h = heardOf(t.events);
+  assert.equal(h.length, 1);
+  assert.equal(h[0]!.seconds, 1.5, "both stretches joined");
+}
+// the Chief's own voice coming back through the speakers isn't a cut-in
+{
+  const t = make(() => "the cheapest flight leaves at nine");
+  t.p.setBargeIn(true);
+  t.p.setSpeaking(true, "The cheapest flight leaves at nine.");
+  t.step({ seg: 10 });
+  t.quiet(20);
+  assert.deepEqual(t.events, []);
+}
+// a cough or a stray word doesn't cut the Chief off
+{
+  const t = make(() => "uh");
+  t.p.setBargeIn(true);
+  t.p.setSpeaking(true, "Here is your summary.");
+  t.step({ seg: 2 }); // 0.2 s: too short to bother transcribing
+  t.step({ seg: 10 }); // "uh"
+  t.quiet(20);
+  assert.deepEqual(t.events, []);
+}
+// another voice (a clear voiceprint mismatch) isn't the owner cutting in
+{
+  const t = make(() => "wait, book the later one", { embed: () => new Float32Array([0, 1]) });
+  t.p.setVoiceprint(new Float32Array([1, 0]));
+  t.p.setBargeIn(true);
+  t.p.setSpeaking(true, "The cheapest flight leaves at nine.");
+  t.step({ seg: 20 });
+  t.quiet(20);
+  assert.deepEqual(t.events, []);
+}
+// the Chief starting another line meanwhile doesn't drop the cut-in
+{
+  const t = make(() => "stop");
+  t.p.setBargeIn(true);
+  t.p.setSpeaking(true, "Reading your inbox.");
+  t.step({ seg: 5 });
+  t.p.setSpeaking(true, "First email.");
+  t.p.setSpeaking(false);
+  t.quiet(10);
+  const h = heardOf(t.events);
+  assert.equal(h.length, 1);
+  assert.equal(h[0]!.text, "stop");
+}
+// in the echo tail too, just after the Chief stopped
+{
+  const t = make(() => "no, the other one");
+  t.p.setBargeIn(true);
+  t.p.setSpeaking(true, "Opening the report.");
+  t.p.setSpeaking(false);
+  t.step({ seg: 10 });
+  assert.deepEqual(t.events, [{ kind: "barge" }]);
+}
+console.log("pipeline barge checks passed");

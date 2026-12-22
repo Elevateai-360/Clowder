@@ -52,8 +52,10 @@ import * as credits from "./credits";
 import * as serviceKeys from "./serviceKeys";
 import * as share from "./share";
 import * as library from "./library";
+import * as agentFile from "./agentFile";
 import * as crewAgents from "./crewAgents";
 import * as orgo from "./orgo";
+import * as slack from "./slackChannel";
 import * as privateDesktop from "./privateDesktop";
 import * as tailscale from "./tailscale";
 import * as remoteComputer from "./remoteComputer";
@@ -107,10 +109,12 @@ import { destroyTakeoverOverlay, initTakeoverOverlay, isTakeoverWindow, showTake
 import { destroyVoicePill, initVoicePill, isVoicePillWindow, pillActive, pillPage, placeVoicePill, validPillView } from "./voicePill";
 import * as memory from "./memory";
 import * as learning from "./learning";
+import { parseReviewPlan } from "../lib/nightlyReview";
+import { applyReview, lastReview, recordReviewFailure, undoReview } from "./nightlyReview";
 import { initVoice, transcribe } from "./voice";
 import { apiStatus, applyShared, initBotApi, newHook, newKey, removeHooksFor, revokeKey, setEnabled as setApiEnabled, stopBotApi } from "./botapi";
 import * as devices from "./devices";
-import { Notification } from "electron";
+import { BrowserWindow, dialog, Notification } from "electron";
 import type { McpServer } from "../types";
 import { ackRun, activeRuns, attach as attachRuns, cancelAll, cancelRun, complete, initEngine, resolveAccess, resolveApproval, screenRunIds, setUnattended, startRun } from "./engine";
 import { escStop } from "./escStop";
@@ -130,7 +134,7 @@ import {
   testUrl,
 } from "./sync";
 import type { FileApi } from "./tools";
-import { setGuard, setSubstitute } from "./transport";
+import { proxyFetch, setGuard, setSubstitute } from "./transport";
 
 export interface HostDeps {
   ipcMain: IpcMain;
@@ -331,6 +335,32 @@ export function registerHost(deps: HostDeps): HostApi {
   // each user's own Orgo account; the key stays in the vault, bound to orgo.ai
   orgo.initOrgo({ dir, secretFor: deps.secretFor, hasSecret: deps.hasSecret, setSecret: deps.setSecret, removeSecret: deps.removeSecret, log: deps.log });
   ipcMain.handle("orgo:status", () => orgo.orgoStatus());
+
+  /* ------------------------------------------------------- Slack channel */
+
+  // DM the agent in Slack (or @mention it): Socket Mode from this PC, tokens in the vault bound to slack.com
+  if (!worker) {
+    slack.initSlack({
+      dir,
+      setSecret: deps.setSecret,
+      removeSecret: deps.removeSecret,
+      hasSecret: deps.hasSecret,
+      fetch: (url, init) => proxyFetch(url, init),
+      socket: (url) => new WebSocket(url) as never,
+      onRequest: (r) => broadcast("slack:request", r),
+      onStatus: (s) => broadcast("slack:status", s),
+      defaultBot: () => {
+        const bots = (loadSnapshot() as { bots?: { id?: string; chief?: boolean; hidden?: boolean }[] } | null)?.bots ?? [];
+        return (bots.find((b) => b.chief && !b.hidden) ?? bots.find((b) => !b.hidden))?.id ?? "";
+      },
+    });
+  }
+  ipcMain.handle("slack:status", () => slack.slackStatus());
+  ipcMain.handle("slack:set-tokens", (_event, bot: unknown, app: unknown, botId: unknown) => slack.setSlackTokens(bot, app, botId));
+  ipcMain.handle("slack:set-agent", (_event, botId: unknown) => slack.setSlackAgent(botId));
+  ipcMain.handle("slack:repair", () => slack.repairSlack());
+  ipcMain.handle("slack:remove", () => slack.removeSlack());
+  ipcMain.handle("slack:reply", (_event, channel: unknown, text: unknown, threadTs: unknown) => slack.slackReply(channel, text, threadTs));
   ipcMain.handle("orgo:set-key", (_event, key: unknown) => orgo.setOrgoKey(key));
   ipcMain.handle("orgo:remove-key", () => orgo.removeOrgoKey());
   ipcMain.handle("orgo:workspace", (_event, id: unknown) => orgo.setOrgoWorkspace(id));
@@ -395,6 +425,26 @@ export function registerHost(deps: HostDeps): HostApi {
   ipcMain.handle("crew:leave", () => crew.leave(crewDeps));
   ipcMain.handle("crew:delete", () => crew.deleteCrew(crewDeps));
   ipcMain.handle("share:write-local", (_event, id: unknown, botId: unknown) => share.writeLocal(shareDeps, id, botId));
+  // Export an agent to a readable folder / import one back: the same packing as shares, on disk
+  ipcMain.handle("agent-file:export", async (event, payload: share.SharePayload, parts: unknown) => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    const opts = { title: "Export the agent into which folder?", properties: ["openDirectory", "createDirectory"] as ("openDirectory" | "createDirectory")[] };
+    const pick = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts);
+    if (pick.canceled || !pick.filePaths[0]) return null;
+    return agentFile.exportAgent(shareDeps, payload, parts, pick.filePaths[0]);
+  });
+  ipcMain.handle("agent-file:open", async (event) => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    const opts = { title: "Import an agent", properties: ["openFile"] as "openFile"[], filters: [{ name: "Clowder agent", extensions: ["json"] }] };
+    const pick = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts);
+    if (pick.canceled || !pick.filePaths[0]) return null;
+    return agentFile.openExport(pick.filePaths[0]);
+  });
+  ipcMain.handle("agent-file:write-local", (_event, id: unknown, botId: unknown) => agentFile.writeLocal(shareDeps, id, botId));
+  ipcMain.handle("agent-file:reveal", (_event, folder: unknown) => {
+    const ok = agentFile.exportedFolder(folder);
+    if (ok) void import("electron").then(({ shell }) => shell.openPath(ok));
+  });
   // Crew library: the same packing as shares, on the crew's shelf
   ipcMain.handle("library:list", () => library.list(shareDeps));
   ipcMain.handle("library:publish", (_event, payload: share.SharePayload, parts: unknown, entryId: unknown) =>
@@ -708,6 +758,7 @@ export function registerHost(deps: HostDeps): HostApi {
         // as on a wake: the natural voice loads while the user talks
         if (chiefUsesNatural((loadSnapshot() as { bots?: { chief?: boolean; hidden?: boolean; voice?: string }[] } | null)?.bots)) warmNaturalVoice();
       },
+      onBarge: () => broadcast("voice-listen:barge"),
       onHeard: (h) => broadcast("voice-listen:heard", h),
       onMissed: (m) => broadcast("voice-listen:missed", m),
       onStop: () => broadcast("voice-listen:stop"),
@@ -741,6 +792,7 @@ export function registerHost(deps: HostDeps): HostApi {
       ...(typeof p.pushToTalk === "boolean" ? { pushToTalk: p.pushToTalk } : {}),
       ...(typeof p.pushToTalkKeys === "string" ? { pushToTalkKeys: p.pushToTalkKeys } : {}), // validated in nextVoiceSettings
       ...(typeof p.sayProgress === "boolean" ? { sayProgress: p.sayProgress } : {}),
+      ...(typeof p.talkOver === "boolean" ? { talkOver: p.talkOver } : {}),
     });
   });
   // the voice check: train (up to 40 s of speech), cancel training, forget the voiceprint
@@ -777,7 +829,7 @@ export function registerHost(deps: HostDeps): HostApi {
     if (Number.isInteger(id)) dropNatural(id as number);
   });
   // the page is reading a reply aloud (the wake word is ignored meanwhile), then opens the 8 s follow-up window
-  ipcMain.on("voice-listen:speaking", (_event, on: unknown) => setVoiceSpeaking(on === true));
+  ipcMain.on("voice-listen:speaking", (_event, on: unknown, text: unknown) => setVoiceSpeaking(on === true, typeof text === "string" ? text : undefined));
   ipcMain.on("voice-listen:follow-up", () => openVoiceFollowUp());
   ipcMain.on("voice-listen:pill", (_event, view: unknown) => pillPage(validPillView(view)));
   ipcMain.on("voice-listen:timing", (_event, raw: unknown) => {
@@ -868,6 +920,27 @@ export function registerHost(deps: HostDeps): HostApi {
   ipcMain.handle("memory:info", (_event, botId: string) => memory.info(botIdArg(botId)));
   ipcMain.handle("memory:set", (_event, botId: string, content: string) => memory.setCore(botIdArg(botId), String(content ?? "").slice(0, 100_000)));
   ipcMain.handle("memory:undo", (_event, botId: string, versionId: string) => memory.undo(botIdArg(botId), String(versionId ?? "")));
+  // nightly memory review: the renderer asks the model, the host applies the plan and keeps one night to undo
+  // memoryAfter is the host's own record for undo; the renderer never needs the file's text from it
+  const forCard = <T extends { memoryAfter?: string }>(r: T | null) => {
+    if (!r) return r;
+    const { memoryAfter: _after, ...rest } = r;
+    return rest;
+  };
+  ipcMain.handle("memory:review-apply", (_event, botId: string, plan: unknown, memoryRead: string) => {
+    const id = botIdArg(botId);
+    try {
+      const ids = new Set<string>(learning.isCrewBot(id) ? [] : learning.load(id).lessons.filter((l) => !l.crewId && !l.shared).map((l) => l.id));
+      const checked = parseReviewPlan(JSON.stringify(plan ?? null), ids);
+      if (!checked) return forCard(recordReviewFailure(id, "The review reply couldn't be read."));
+      return forCard(applyReview(id, checked, String(memoryRead ?? "")));
+    } catch (err) {
+      return forCard(recordReviewFailure(id, err instanceof Error ? err.message : String(err)));
+    }
+  });
+  ipcMain.handle("memory:review-failed", (_event, botId: string, reason: string) => forCard(recordReviewFailure(botIdArg(botId), String(reason ?? "").slice(0, 300) || "The review didn't finish.")));
+  ipcMain.handle("memory:review-last", (_event, botId: string) => forCard(lastReview(botIdArg(botId))));
+  ipcMain.handle("memory:review-undo", (_event, botId: string, force: unknown) => undoReview(botIdArg(botId), force === true));
   // what agents learned: lessons and playbooks, plus the team's shared ones
   const kindArg = (v: unknown) => (v === "playbook" ? "playbook" : "lesson") as "lesson" | "playbook";
   ipcMain.handle("learning:view", (_event, botId: string) => learning.view(botIdArg(botId)));

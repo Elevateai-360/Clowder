@@ -261,6 +261,12 @@ function store(botId: string, data: Learned, why: string, trim = true): void {
   writeKept(botId, file(botId), JSON.stringify({ lessons: rank(data.lessons, MAX_LESSONS), playbooks: rank(data.playbooks, MAX_PLAYBOOKS) }, null, 1), why);
 }
 
+/** Replace the lesson list as given (the nightly review and its undo); never trims, playbooks stay as they are. */
+export function replaceLessons(botId: string, lessons: Lesson[], why: string): void {
+  const data = load(botId);
+  store(botId, { lessons, playbooks: data.playbooks }, why, false);
+}
+
 const newId = (p: string) => `${p}-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 const clip = (s: unknown, n: number) => String(s ?? "").replace(/\r/g, "").trim().slice(0, n);
 

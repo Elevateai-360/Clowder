@@ -5,8 +5,9 @@
  */
 
 import { justAnOpening, looksFinished } from "../../lib/endOfSpeech";
+import { BARGE_MIN_SECONDS, bargeVerdict, rememberSpoken } from "../../lib/bargeIn";
 import { RELEASE_TAIL_MS } from "../../lib/pushToTalk";
-import { cosine, ENROLL_MIN_SECONDS, ENROLL_SECONDS, MIN_CHECK_SECONDS, voiceResult, type VoiceResult } from "../../lib/voiceCheck";
+import { cosine, ENROLL_MIN_SECONDS, ENROLL_SECONDS, MIN_CHECK_SECONDS, VOICE_MATCH, voiceResult, type VoiceResult } from "../../lib/voiceCheck";
 
 export const SAMPLE_RATE = 16000;
 export const FRAME = 1600; // 100 ms
@@ -45,9 +46,11 @@ export type PipelineEvent =
   | { kind: "wake" }
   /** the first audio frame after a push-to-talk press: it is really listening now */
   | { kind: "push-listening" }
-  | { kind: "heard"; text: string; seconds: number; followUp: boolean; voice: VoiceResult; score: number | null; endedMs: number; wakeConfirmed: boolean; /** the request audio, only while cloud recognition is on */ audio?: Float32Array; /** started by push-to-talk */ pushed?: true }
+  /** the user talked over the Chief: stop speaking, a request is being collected */
+  | { kind: "barge" }
+  | { kind: "heard"; text: string; seconds: number; followUp: boolean; voice: VoiceResult; score: number | null; endedMs: number; wakeConfirmed: boolean; /** the request audio, only while cloud recognition is on */ audio?: Float32Array; /** started by push-to-talk */ pushed?: true; /** started by talking over the Chief */ barged?: true }
   /** heard: the words after a wake, when there were any. Only ever the wake phrase itself: more would be a request */
-  | { kind: "nothing"; followUp: boolean; heard?: string; pushed?: true }
+  | { kind: "nothing"; followUp: boolean; heard?: string; pushed?: true; barged?: true }
   | { kind: "enrolled"; vector: number[]; seconds: number }
   | { kind: "enroll-failed"; message: string };
 
@@ -99,6 +102,8 @@ type State =
       early: { parts: number; text: string } | null;
       /** push-to-talk: started by a press; held while the keys are down; ends at releaseAt (audio ms) after a hold */
       push?: { held: boolean; releaseAt: number | null; announced: boolean };
+      /** started by talking over the Chief: its own voice starting again must not drop it */
+      barge?: true;
     };
 
 export class Pipeline {
@@ -111,6 +116,9 @@ export class Pipeline {
   private enrolling: { since: number; parts: Float32Array[] } | null = null;
   private sendAudio = false;
   private wakeWord = true;
+  private bargeIn = false;
+  /** the tail of what the Chief has been saying, so its own voice coming back isn't taken for the user */
+  private spoken = "";
 
   constructor(
     private readonly engines: Engines,
@@ -119,12 +127,14 @@ export class Pipeline {
     private readonly times: PipelineTimes = DEFAULT_TIMES,
   ) {}
 
-  /** Chief is talking (or has stopped): the wake word is not heard meanwhile. */
-  setSpeaking(on: boolean): void {
+  /** Chief is talking (or has stopped): the wake word is not heard meanwhile. `text`: what it is saying, for the echo check. */
+  setSpeaking(on: boolean, text?: string): void {
     this.speaking = on;
+    if (on && text) this.spoken = rememberSpoken(this.spoken, text);
     // a request or follow-up being collected now would pick up Clowder's own voice: drop it. Not a press: the
-    // user is holding the shortcut to be heard (a line already on its way is cut by the page; echo cancellation is on)
-    if (on && this.state.mode === "collecting" && !this.state.push) this.back();
+    // user is holding the shortcut to be heard (a line already on its way is cut by the page; echo cancellation is on).
+    // Not a talk-over either: the user already cut in, and the page stops that line.
+    if (on && this.state.mode === "collecting" && !this.state.push && !this.state.barge) this.back();
     if (!on) this.echoUntil = this.audioMs + this.times.echoTailMs;
     this.engines.spotter.reset();
   }
@@ -133,6 +143,11 @@ export class Pipeline {
   setWakeWord(on: boolean): void {
     this.wakeWord = on;
     this.engines.spotter.reset();
+  }
+
+  /** Talk over the Chief: speech heard while it talks (and isn't its own voice) stops it and becomes a request. */
+  setBargeIn(on: boolean): void {
+    this.bargeIn = on;
   }
 
   /** Push-to-talk pressed: collect a request now, without a wake word, until the release (a hold) or silence (a tap). */
@@ -212,8 +227,9 @@ export class Pipeline {
     const s = this.state;
 
     if (s.mode === "listening") {
+      if (this.speaking || t <= this.echoUntil) return this.bargeRules(segments, t);
       // segments here ended before the wake: not part of the request
-      if (this.speaking || t <= this.echoUntil || !this.wakeWord) return [];
+      if (!this.wakeWord) return [];
       if (!this.engines.spotter.accept(frame)) return [];
       this.start(false);
       return [{ kind: "wake" }];
@@ -242,6 +258,28 @@ export class Pipeline {
       if (s.push.held || s.push.releaseAt !== null) return out;
     }
     return [...out, ...this.quietRules(s, t, heard)];
+  }
+
+  /** While the Chief talks: is any finished stretch of speech the user cutting in? Then that speech starts a request. */
+  private bargeRules(segments: Float32Array[], t: number): PipelineEvent[] {
+    if (!this.bargeIn) return [];
+    for (const seg of segments) {
+      const seconds = seg.length / SAMPLE_RATE;
+      if (seconds < BARGE_MIN_SECONDS) continue;
+      // clearly another voice (the Chief's own, coming back through the speakers): not the owner cutting in
+      if (this.voiceprint && this.engines.speaker && seconds >= MIN_CHECK_SECONDS && cosine(this.engines.speaker.embed(seg), this.voiceprint) < VOICE_MATCH) continue;
+      const text = this.engines.transcriber.transcribe(seg);
+      if (bargeVerdict(text, this.spoken) !== "barge") continue;
+      this.start(false);
+      const c = this.state as Extract<State, { mode: "collecting" }>;
+      c.barge = true;
+      c.parts.push(seg);
+      c.lastSpeech = t - VAD_SILENCE_MS;
+      c.endedAt = this.now() - VAD_SILENCE_MS;
+      c.early = { parts: 1, text };
+      return [{ kind: "barge" }];
+    }
+    return [];
   }
 
   /** A request being collected ends when the user has stopped speaking long enough. */
@@ -296,9 +334,10 @@ export class Pipeline {
       voice: voiceResult(score, exact),
       score,
       endedMs: Math.max(0, Math.round(this.now() - s.endedAt)),
-      wakeConfirmed: !cut && (s.followUp || !!s.push || hasWake(said)),
+      wakeConfirmed: !cut && (s.followUp || !!s.push || !!s.barge || hasWake(said)),
       ...(this.sendAudio ? { audio } : {}),
       ...(s.push ? { pushed: true as const } : {}),
+      ...(s.barge ? { barged: true as const } : {}),
     };
   }
 
@@ -308,7 +347,13 @@ export class Pipeline {
   }
 
   private nothing(s: Extract<State, { mode: "collecting" }>, said?: string): PipelineEvent {
-    return { kind: "nothing", followUp: s.followUp, ...(said && !s.followUp && !s.push ? { heard: said } : {}), ...(s.push ? { pushed: true as const } : {}) };
+    return {
+      kind: "nothing",
+      followUp: s.followUp,
+      ...(said && !s.followUp && !s.push && !s.barge ? { heard: said } : {}),
+      ...(s.push ? { pushed: true as const } : {}),
+      ...(s.barge ? { barged: true as const } : {}),
+    };
   }
 }
 

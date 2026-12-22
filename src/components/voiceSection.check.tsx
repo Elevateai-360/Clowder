@@ -215,6 +215,7 @@ assert.equal(dotLabel(true, true), "Hey Chief is in use"); // muted while a requ
   assert.ok(sw(html, "Hey Chief").includes('aria-checked="true"'), "Hey Chief on by default");
   assert.ok(sw(html, "Push-to-talk").includes('aria-checked="false"'), "push-to-talk off by default");
   assert.ok(sw(html, "Say what it&#x27;s doing").includes('aria-checked="true"'), "say what it's doing on by default");
+  assert.ok(sw(html, "Talk over Chief").includes('aria-checked="true"'), "talk over Chief on by default");
   assert.ok(html.includes("Ctrl+Alt+Space") && html.includes(">Change<"), "the shortcut and Change");
   assert.ok(html.indexOf('aria-label="Hey Chief"') < html.indexOf("When to ask first"), "above Relaxed/Strict");
   assert.ok(render({ enabled: true, pushToTalk: true, pushToTalkKeys: "Alt+F9" }, ok).includes("Alt+F9"), "the chosen shortcut");
@@ -222,7 +223,7 @@ assert.equal(dotLabel(true, true), "Hey Chief is in use"); // muted while a requ
   assert.ok(render({ enabled: true, pushToTalk: true }, { ...ok, pushError: err }).includes(err), "registration failed");
   assert.ok(render({ enabled: true, pushToTalk: true }, { ...ok, holdUnavailable: true }).includes("Hold isn&#x27;t available; tap to talk."), "no release helper");
   const off = render({ enabled: false }, { phase: "off", message: "", voiceprint: false });
-  for (const label of ["Hey Chief", "Push-to-talk", "Say what it&#x27;s doing"]) assert.equal(sw(off, label), "", `${label} hidden while off`);
+  for (const label of ["Hey Chief", "Push-to-talk", "Say what it&#x27;s doing", "Talk over Chief"]) assert.equal(sw(off, label), "", `${label} hidden while off`);
   const idle = render({ enabled: true, wakeWord: false }, { phase: "idle", message: "Voice is on, but nothing starts it", voiceprint: false });
   assert.ok(idle.includes("Voice is on, but nothing starts it") && idle.includes("Turn on &quot;Hey Chief&quot; or Push-to-talk below."), "idle points at the toggles");
   assert.ok(render({ enabled: true, wakeWord: false, pushToTalk: true }, { phase: "push-only", message: "Push-to-talk only", voiceprint: false }).includes("Push-to-talk only"));
@@ -247,7 +248,8 @@ assert.equal(dotLabel(true, true), "Hey Chief is in use"); // muted while a requ
   find(rows, "Push-to-talk")!.onChange(true);
   find(rows, "Hey Chief")!.onChange(false);
   find(rows, "Say what it's doing")!.onChange(false);
-  assert.deepEqual(patches, [{ pushToTalk: true }, { wakeWord: false }, { sayProgress: false }]);
+  find(rows, "Talk over Chief")!.onChange(false);
+  assert.deepEqual(patches, [{ pushToTalk: true }, { wakeWord: false }, { sayProgress: false }, { talkOver: false }]);
 
   // Change: the next combination pressed becomes the shortcut; a refused one says why and sends nothing; Esc cancels
   const key = (k: Partial<Parameters<typeof onRecordKey>[0]>) => ({ key: "", code: "", ctrlKey: false, altKey: false, shiftKey: false, metaKey: false, ...k });

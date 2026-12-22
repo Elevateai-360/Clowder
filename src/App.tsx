@@ -8,6 +8,7 @@ import { resetLook } from "./components/ThemesSection";
 import { applyTheme, findTheme } from "./lib/themes";
 import { answerWorkspaceActions } from "./state/workspaceActions";
 import { answerBotApi } from "./state/botApiBridge";
+import { answerSlack } from "./state/slackBridge";
 import { answerMobile } from "./state/mobileBridge";
 import { answerVoice } from "./state/voiceBridge";
 import { startQuickBox } from "./state/quickBox";
@@ -42,7 +43,7 @@ import { SkillsPanel } from "./components/SkillsPanel";
 import { TeamMap } from "./components/TeamMap";
 import { ShareAgent } from "./components/ShareAgent";
 import { CrewLibrary } from "./components/CrewLibrary";
-import { startShareWatch } from "./state/sharing";
+import { exportAgentToFolder, startShareWatch } from "./state/sharing";
 import { UpdateModal } from "./components/UpdateModal";
 
 // Excalidraw is large: load the canvas window only when one is opened
@@ -191,6 +192,7 @@ export default function App() {
   useEffect(() => answerWorkspaceQueries(), []);
   useEffect(() => answerWorkspaceActions(), []);
   useEffect(() => answerBotApi(), []);
+  useEffect(() => answerSlack(), []);
   // a paired phone follows this desktop and sends decisions back
   useEffect(() => answerMobile(), []);
   // "Hey Chief": what the user says goes to the Chief of Staff, and its replies are read aloud
@@ -289,6 +291,9 @@ export default function App() {
         break;
       case "share":
         openSheet("share", { botId });
+        break;
+      case "export":
+        void exportAgentToFolder(botId);
         break;
       case "duplicate":
         duplicateBot(botId);

@@ -28,6 +28,8 @@ let playing = null as { text: string; voice?: { name: string }; onstart?: () => 
 const says: { text: string; sid: number; resolve: (a: { samples: Float32Array; sampleRate: number }) => void; reject: (e: Error) => void }[] = [];
 const sources: { end: () => void }[] = [];
 const speakingFlags: boolean[] = [];
+/** what the page said it was speaking, for the engine's echo check */
+const speakingTexts: string[] = [];
 let naturalStops = 0;
 const spoken: string[] = [];
 /** the host's side of the pill, as voiceListen.ts drives it */
@@ -118,7 +120,8 @@ g.window = Object.assign(globalThis, {
       onMissed: on("missed"),
       onStop: on("stop"),
       onPush: on("push"),
-      speaking: (on: boolean) => void speakingFlags.push(on),
+      onBarge: on("barge"),
+      speaking: (on: boolean, text?: string) => void (speakingFlags.push(on), on && text !== undefined && speakingTexts.push(text)),
       followUp: () => {
         followUps++;
         // what openVoiceFollowUp does when the engine is off
@@ -518,6 +521,25 @@ async function main(): Promise<void> {
   await settle();
   assert.equal(runs.length, beforePush + 1, "a new request");
   assert.equal(followUps, newsUps, "no reply window for the cut reply");
+  // talking over Chief: the line stops at once like a press, and what was said is a new request
+  const story = run();
+  event("text", { delta: "First story. Second story. And" }, story);
+  await settle();
+  assert.equal(spoken.at(-1), "First story.");
+  assert.equal(speakingTexts.at(-1), "First story.", "the engine is told what is being said");
+  const storySaid = spoken.length;
+  emit("barge");
+  assert.equal(playing, null, "stopped at once");
+  assert.equal(speakingFlags.at(-1), false);
+  event("done", { result: { text: "First story. Second story. And the weather.", usage: { input: 1, output: 1 } } }, story);
+  await settle();
+  assert.equal(spoken.length, storySaid, "the rest of the cut reply is never said");
+  const beforeBarge = runs.length;
+  emit("heard", { text: "skip the sports", seconds: 1, followUp: false, at: Date.now(), voice: "unknown", score: null, endedMs: 200, wakeConfirmed: true, barged: true });
+  await settle();
+  assert.equal(runs.length, beforeBarge + 1, "a new request");
+  finish();
+  await settle();
   // a press while work goes on: a sentence that is ready meanwhile waits for the press; nothing heard lets it through
   const clock = run();
   const auditsBefore = audits.length;

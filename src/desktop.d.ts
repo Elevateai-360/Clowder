@@ -16,6 +16,7 @@ import type { AgentPayload, SharePart, ShareSummary } from "./lib/agentSnapshot"
 import type { LocalWriteResult, OpenedShare, ReceivedShare } from "./host/share";
 import type { LibraryEntry } from "./host/library";
 import type { OrgoComputer, OrgoSize, OrgoStatus } from "./host/orgo";
+import type { SlackRequest, SlackStatus } from "./host/slackChannel";
 import type { PrivateStatus } from "./host/privateDesktop";
 import type { TailnetPeer, TailscaleStatus } from "./host/tailscale";
 import type { CrewAgentPoll, McpServer, ModelEntry, ProviderConnection } from "./types";
@@ -73,6 +74,18 @@ export interface LearnedLesson {
   source: string;
   uses: number;
   shared?: boolean;
+  crewId?: string;
+}
+
+/** What the last nightly memory review did (mirrors src/host/nightlyReview.ts, without the host-only memoryAfter). */
+export interface ReviewResult {
+  at: number;
+  summary: string;
+  counts: { facts: number; merged: number; removed: number; promoted: number; rewrote: boolean };
+  changes: string[];
+  failed?: string;
+  snapshot?: boolean;
+  snapshotAt?: number;
 }
 
 export interface LearnedPlaybook {
@@ -320,7 +333,7 @@ declare global {
         action: (action: import("./lib/voiceControls").VoiceAction) => Promise<void>;
         onOpenSettings: (cb: () => void) => () => void;
         get: () => Promise<{ settings: VoiceListenSettings; status: VoiceListenStatus }>;
-        set: (patch: { enabled?: boolean; deviceId?: string; deviceLabel?: string; strictness?: VoiceListenSettings["strictness"]; repeatBack?: VoiceListenSettings["repeatBack"]; showPill?: boolean; sounds?: boolean; recognition?: VoiceListenSettings["recognition"]; wakeWord?: boolean; pushToTalk?: boolean; pushToTalkKeys?: string; sayProgress?: boolean }) => Promise<VoiceListenStatus>;
+        set: (patch: { enabled?: boolean; deviceId?: string; deviceLabel?: string; strictness?: VoiceListenSettings["strictness"]; repeatBack?: VoiceListenSettings["repeatBack"]; showPill?: boolean; sounds?: boolean; recognition?: VoiceListenSettings["recognition"]; wakeWord?: boolean; pushToTalk?: boolean; pushToTalkKeys?: string; sayProgress?: boolean; talkOver?: boolean }) => Promise<VoiceListenStatus>;
         mute: (v: number | "forever" | "unmute") => Promise<void>;
         cancelDownload: () => Promise<void>;
         /** "Try again" after the model download failed */
@@ -341,8 +354,10 @@ declare global {
         onPush: (cb: () => void) => () => void;
         /** Esc twice in any app, or Stop on the pill: end the conversation and everything it started */
         onStop: (cb: () => void) => () => void;
-        /** tell the listener Clowder is speaking, so it ignores its own voice */
-        speaking: (on: boolean) => void;
+        /** the user talked over Chief: stop speaking; onHeard or onMissed follows (with `barged`) */
+        onBarge: (cb: () => void) => () => void;
+        /** tell the listener Clowder is speaking (and what), so it ignores its own voice */
+        speaking: (on: boolean, text?: string) => void;
         /** open the 8 s window for an answer without "Hey Chief" */
         followUp: () => void;
         /** how long a request took, stage by stage (times only) */
@@ -435,6 +450,14 @@ declare global {
         respond: (id: string, answer: "accepted" | "declined") => Promise<void>;
         writeLocal: (id: string, botId: string) => Promise<LocalWriteResult>;
       };
+      /** export an agent to a readable folder; import one back (null: the picker was cancelled) */
+      agentFile?: {
+        export: (payload: AgentPayload, parts: SharePart[]) => Promise<{ folder: string; summary: ShareSummary } | null>;
+        open: () => Promise<(OpenedShare & { id: string }) | null>;
+        writeLocal: (id: string, botId: string) => Promise<LocalWriteResult>;
+        /** open the exported folder in Explorer / Finder */
+        reveal: (folder: string) => Promise<void>;
+      };
       library?: {
         list: () => Promise<LibraryEntry[]>;
         /** a new entry (entryId null) or a new version; returns the entry to stamp on the agent */
@@ -475,6 +498,10 @@ declare global {
         set: (botId: string, content: string) => Promise<MemoryInfo>;
         undo: (botId: string, versionId: string) => Promise<MemoryInfo>;
         open: (botId: string) => Promise<void>;
+        reviewApply: (botId: string, plan: unknown, memoryRead: string) => Promise<ReviewResult>;
+        reviewFailed: (botId: string, reason: string) => Promise<ReviewResult>;
+        reviewLast: (botId: string) => Promise<ReviewResult | null>;
+        reviewUndo: (botId: string, force: boolean) => Promise<{ ok: true } | { needsConfirm: true } | { error: string }>;
       };
       learning?: {
         view: (botId: string) => Promise<LearnedView>;
@@ -489,6 +516,19 @@ declare global {
       };
       voice?: {
         transcribe: (connection: ProviderConnection, audioBase64: string, mime: string, lang: string) => Promise<string>;
+      };
+      /** Slack: DM the agent, or @mention it in a channel */
+      slack?: {
+        status: () => Promise<SlackStatus>;
+        /** checks the tokens with Slack, saves them in the vault and connects */
+        setTokens: (botToken: string, appToken: string, botId: string) => Promise<SlackStatus>;
+        setAgent: (botId: string) => Promise<SlackStatus>;
+        /** forget the paired Slack user and show a new code */
+        repair: () => Promise<SlackStatus>;
+        remove: () => Promise<SlackStatus>;
+        reply: (channel: string, text: string, threadTs?: string) => Promise<void>;
+        onStatus: (fn: (s: SlackStatus) => void) => () => void;
+        onRequest: (fn: (r: SlackRequest) => void) => () => void;
       };
       botApi?: {
         status: () => Promise<BotApiStatus>;

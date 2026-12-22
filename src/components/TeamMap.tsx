@@ -674,7 +674,7 @@ function Inspector({ bot, handoffs, bots, onSelect }: { bot: Bot; handoffs: Hand
                 ))}
               </div>
             )}
-            <Row k="Tidied" v={bot.memoryUpkeep === false ? "nightly upkeep off" : bot.lastUpkeep ? `${ago(bot.lastUpkeep)} ago` : "not yet"} />
+            <Row k="Memory review" v={bot.memoryUpkeep === false ? "nightly review off" : bot.lastUpkeep ? `${ago(bot.lastUpkeep)} ago` : "not yet"} />
           </>
         ) : (
           <p className="text-[11.5px] text-ink-tertiary">Loading…</p>

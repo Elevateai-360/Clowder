@@ -8,6 +8,7 @@
  * the agent in the app and write its memory, lessons and files to disk.
  */
 import { useSyncExternalStore } from "react";
+import { buildAgentPayload, SHARE_PARTS } from "../lib/agentSnapshot";
 import { planImport } from "../lib/agentImport";
 import { setCreditsMarkup } from "../lib/pricing";
 import type { AccountStatus, ReceivedShare } from "../desktop";
@@ -132,6 +133,57 @@ export function startShareWatch(): () => void {
     offAccount?.();
     offMarkup?.();
   };
+}
+
+const cleanError = (e: unknown) => (e instanceof Error ? e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, "") : "Something went wrong.");
+
+/** Export an agent, everything included, to a readable folder the user picks. */
+export async function exportAgentToFolder(botId: string): Promise<void> {
+  const api = window.desktop?.agentFile;
+  if (!api) return toast("Exporting agents needs the desktop app.");
+  const bot = getState().bots.find((b) => b.id === botId);
+  if (!bot) return;
+  try {
+    const done = await api.export(buildAgentPayload(getState(), botId, SHARE_PARTS), SHARE_PARTS);
+    if (!done) return; // picker cancelled
+    const skipped = done.summary.skippedFiles ? ` ${done.summary.skippedFiles} file${done.summary.skippedFiles === 1 ? " was" : "s were"} left out (too big or missing).` : "";
+    void api.reveal(done.folder).catch(() => undefined);
+    toast(`Exported ${bot.name}.${skipped}`);
+  } catch (e) {
+    toast(`Couldn't export ${bot.name}: ${cleanError(e)}`);
+  }
+}
+
+/** Import an agent from an exported folder. Resolves to the new agent's id, or null when cancelled. */
+export async function importAgentFromFile(): Promise<string | null> {
+  const api = window.desktop?.agentFile;
+  if (!api) {
+    toast("Importing agents needs the desktop app.");
+    return null;
+  }
+  let opened: Awaited<ReturnType<typeof api.open>>;
+  try {
+    opened = await api.open();
+  } catch (e) {
+    toast(cleanError(e));
+    return null;
+  }
+  if (!opened) return null;
+  const { id, snapshot } = opened;
+  const plan = planImport(getState(), snapshot, uid);
+  return installPlannedAgent({
+    plan,
+    fileCount: snapshot.files?.length ?? 0,
+    writeLocal: (botId) => api.writeLocal(id, botId),
+    welcome: {
+      title: "Imported",
+      intro: (bot) => [
+        `${bot.name} was imported from an exported folder${snapshot.createdAt ? ` (exported ${new Date(snapshot.createdAt).toLocaleDateString()})` : ""}.`,
+        "",
+        "Its settings, instructions, skills and past work came with it. Its automations are off until you switch them on.",
+      ],
+    },
+  });
 }
 
 export async function declineShare(share: ReceivedShare): Promise<void> {

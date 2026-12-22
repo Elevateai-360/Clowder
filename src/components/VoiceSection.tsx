@@ -120,6 +120,12 @@ export function PushToTalkRows({
         onChange={(sayProgress) => onChange({ sayProgress })}
       />
       <SwitchRow
+        title="Talk over Chief"
+        hint="Start talking while your Chief speaks and it stops to listen. Say “wait” or “actually…” while it works to change course. Works best with headphones."
+        checked={settings.talkOver}
+        onChange={(talkOver) => onChange({ talkOver })}
+      />
+      <SwitchRow
         title="Check unclear steps with a fast model"
         hint={
           judgeLabel

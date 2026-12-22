@@ -140,6 +140,10 @@ try {
       set: (botId, content) => ipcRenderer.invoke("memory:set", botId, content),
       undo: (botId, versionId) => ipcRenderer.invoke("memory:undo", botId, versionId),
       open: (botId) => ipcRenderer.invoke("memory:open", botId),
+      reviewApply: (botId, plan, memoryRead) => ipcRenderer.invoke("memory:review-apply", botId, plan, memoryRead),
+      reviewFailed: (botId, reason) => ipcRenderer.invoke("memory:review-failed", botId, reason),
+      reviewLast: (botId) => ipcRenderer.invoke("memory:review-last", botId),
+      reviewUndo: (botId, force) => ipcRenderer.invoke("memory:review-undo", botId, force === true),
     },
     learning: {
       view: (botId) => ipcRenderer.invoke("learning:view", botId),
@@ -158,6 +162,25 @@ try {
     },
     voice: {
       transcribe: (connection, audio, mime, lang) => ipcRenderer.invoke("voice:transcribe", connection, audio, mime, lang),
+    },
+    // Slack: DM the agent, or @mention it in a channel (Socket Mode from this PC)
+    slack: {
+      status: () => ipcRenderer.invoke("slack:status"),
+      setTokens: (bot, app, botId) => ipcRenderer.invoke("slack:set-tokens", bot, app, botId),
+      setAgent: (botId) => ipcRenderer.invoke("slack:set-agent", botId),
+      repair: () => ipcRenderer.invoke("slack:repair"),
+      remove: () => ipcRenderer.invoke("slack:remove"),
+      reply: (channel, text, threadTs) => ipcRenderer.invoke("slack:reply", channel, text, threadTs),
+      onStatus: (fn) => {
+        const listener = (_event, s) => fn(s);
+        ipcRenderer.on("slack:status", listener);
+        return () => ipcRenderer.removeListener("slack:status", listener);
+      },
+      onRequest: (fn) => {
+        const listener = (_event, r) => fn(r);
+        ipcRenderer.on("slack:request", listener);
+        return () => ipcRenderer.removeListener("slack:request", listener);
+      },
     },
     // the local Bot API / webhook server, and the page's side of its requests
     botApi: {
@@ -349,7 +372,8 @@ try {
       onMissed: (cb) => { const handler = (_event, m) => cb(m); ipcRenderer.on("voice-listen:missed", handler); return () => ipcRenderer.removeListener("voice-listen:missed", handler); },
       onStop: (cb) => { const handler = () => cb(); ipcRenderer.on("voice-listen:stop", handler); return () => ipcRenderer.removeListener("voice-listen:stop", handler); },
       onPush: (cb) => { const handler = () => cb(); ipcRenderer.on("voice-listen:push", handler); return () => ipcRenderer.removeListener("voice-listen:push", handler); },
-      speaking: (on) => ipcRenderer.send("voice-listen:speaking", on === true),
+      onBarge: (cb) => { const handler = () => cb(); ipcRenderer.on("voice-listen:barge", handler); return () => ipcRenderer.removeListener("voice-listen:barge", handler); },
+      speaking: (on, text) => ipcRenderer.send("voice-listen:speaking", on === true, typeof text === "string" ? text : undefined),
       followUp: () => ipcRenderer.send("voice-listen:follow-up"),
       timing: (t) => ipcRenderer.send("voice-listen:timing", t),
       pill: (view) => ipcRenderer.send("voice-listen:pill", view),
@@ -446,6 +470,13 @@ try {
       open: (id) => ipcRenderer.invoke("share:open", id),
       respond: (id, answer) => ipcRenderer.invoke("share:respond", id, answer),
       writeLocal: (id, botId) => ipcRenderer.invoke("share:write-local", id, botId),
+    },
+    // Export an agent to a readable folder, or import one back
+    agentFile: {
+      export: (payload, parts) => ipcRenderer.invoke("agent-file:export", payload, parts),
+      open: () => ipcRenderer.invoke("agent-file:open"),
+      writeLocal: (id, botId) => ipcRenderer.invoke("agent-file:write-local", id, botId),
+      reveal: (folder) => ipcRenderer.invoke("agent-file:reveal", folder),
     },
     // Crew library: a paid crew's shelf of agents
     library: {

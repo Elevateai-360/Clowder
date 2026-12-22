@@ -52,6 +52,7 @@ export function validVoiceSettings(raw: unknown): VoiceListenSettings {
     pushToTalkKeys: typeof o.pushToTalkKeys === "string" && o.pushToTalkKeys.length <= 60 && !pushKeysProblem(o.pushToTalkKeys) ? o.pushToTalkKeys : DEFAULT_PUSH_KEYS,
     sayProgress: o.sayProgress !== false,
     riskJudge: o.riskJudge !== false,
+    talkOver: o.talkOver !== false,
   };
 }
 
@@ -281,6 +282,8 @@ interface Deps {
   groq?: () => ProviderConnection | undefined;
   /** the push-to-talk shortcut started a request (before any audio is collected) */
   onPush?: () => void;
+  /** the user talked over Chief: stop speaking, a request is being collected */
+  onBarge?: () => void;
 }
 
 const SHORTCUT = "CommandOrControl+Alt+M";
@@ -692,6 +695,7 @@ function launch(d: Deps): void {
       sendWords();
       sendAudioSetting();
       toWorker({ type: "wake-word", on: settings.wakeWord });
+      toWorker({ type: "barge-in", on: settings.talkOver });
       refreshStartApps();
       if (speaking) toWorker({ type: "speaking", on: true });
       armWatchdog();
@@ -706,6 +710,11 @@ function launch(d: Deps): void {
       refreshStartApps();
       playChime("wake");
       deps?.onWake();
+    } else if (m.type === "barge") {
+      // no chime: Chief going quiet is the sign it is listening (a chime would talk over the user)
+      pillWake();
+      sendWords();
+      deps?.onBarge?.();
     } else if (m.type === "push-listening") {
       // the press is being heard: the same chime and pill as a wake (the page was told at the press)
       pillWake();
@@ -727,7 +736,7 @@ function launch(d: Deps): void {
           devLog("recognition", r.cloud.fellBack ? `this PC (${r.cloud.why ?? "?"})` : `cloud ${r.cloud.ms} ms`);
         }
         pillEnded();
-        deps?.onHeard({ text: r.text, seconds: m.seconds, followUp: m.followUp, at, voice: m.voice, score: m.score, endedMs: m.endedMs, wakeConfirmed: m.wakeConfirmed, ...(m.pushed ? { pushed: true as const } : {}) });
+        deps?.onHeard({ text: r.text, seconds: m.seconds, followUp: m.followUp, at, voice: m.voice, score: m.score, endedMs: m.endedMs, wakeConfirmed: m.wakeConfirmed, ...(m.pushed ? { pushed: true as const } : {}), ...(m.barged ? { barged: true as const } : {}) });
       };
       if (!m.audio) {
         heardOrder.add<Got>({ text: m.text }, deliver);
@@ -757,7 +766,7 @@ function launch(d: Deps): void {
         push.heardOrNothing();
       }
       pillEnded();
-      deps?.onMissed({ followUp: m.followUp, at: Date.now(), heard: m.heard, ...(m.pushed ? { pushed: true as const } : {}) });
+      deps?.onMissed({ followUp: m.followUp, at: Date.now(), heard: m.heard, ...(m.pushed ? { pushed: true as const } : {}), ...(m.barged ? { barged: true as const } : {}) });
     } else if (m.type === "error") {
       lastWorkerMessage = m.message;
       if (m.message === AUDIO_FORMAT_ERROR) audioFormatError = true;
@@ -1122,6 +1131,7 @@ export async function setVoiceListenSettings(patch: Partial<VoiceListenSettings>
   save();
   if (settings.recognition !== before.recognition) sendAudioSetting();
   if (settings.wakeWord !== before.wakeWord && workerReady) toWorker({ type: "wake-word", on: settings.wakeWord });
+  if (settings.talkOver !== before.talkOver && workerReady) toWorker({ type: "barge-in", on: settings.talkOver });
   // turned off mid-press: the request is dropped and the mic closes
   if (!settings.enabled || !settings.pushToTalk || (before.wakeWord && !settings.wakeWord) || settings.pushToTalkKeys !== before.pushToTalkKeys) cancelPush(true);
   if (deviceChanged && worker) stopEngine();
@@ -1165,7 +1175,8 @@ export function cancelVoiceDownload(): void {
 const SPEAKING_MAX_MS = 5 * 60_000;
 let speakingTimer: NodeJS.Timeout | undefined;
 
-export function setVoiceSpeaking(on: boolean): void {
+/** `text`: what is being said, so the engine can tell its own voice from the user talking over it. */
+export function setVoiceSpeaking(on: boolean, text?: string): void {
   devLog("speaking", String(on));
   speaking = on;
   if (speakingTimer) clearTimeout(speakingTimer);
@@ -1175,7 +1186,7 @@ export function setVoiceSpeaking(on: boolean): void {
     speakingTimer = setTimeout(() => setVoiceSpeaking(false), SPEAKING_MAX_MS);
     speakingTimer.unref?.();
   }
-  if (workerReady) toWorker({ type: "speaking", on });
+  if (workerReady) toWorker({ type: "speaking", on, ...(on && text ? { text: text.slice(0, 4000) } : {}) });
 }
 
 export function openVoiceFollowUp(): void {

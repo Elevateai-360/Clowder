@@ -8,7 +8,8 @@ import type { VoiceResult } from "../../lib/voiceCheck";
 
 export type ToWorker =
   | { type: "init"; dirs: EngineDirs; scratch: string; voiceprint?: number[] } // with the audio MessagePort in ports[0]
-  | { type: "speaking"; on: boolean }
+  /** text: what Chief is saying, so its own voice coming back isn't taken for the user talking over it */
+  | { type: "speaking"; on: boolean; text?: string }
   | { type: "follow-up" }
   | { type: "cancel" }
   | { type: "set-voiceprint"; vector: number[] | null }
@@ -19,6 +20,8 @@ export type ToWorker =
   | { type: "send-audio"; on: boolean }
   /** "Hey Chief" off: only push-to-talk starts a request */
   | { type: "wake-word"; on: boolean }
+  /** talk over Chief: speech while it talks stops it and becomes a request */
+  | { type: "barge-in"; on: boolean }
   | { type: "push-start" }
   | { type: "push-end"; hold: boolean };
 export type FromWorker =
@@ -26,8 +29,9 @@ export type FromWorker =
   | { type: "audio" } // once, on the first well-formed audio frame
   | { type: "wake" }
   | { type: "push-listening" }
-  | { type: "heard"; text: string; seconds: number; followUp: boolean; voice: VoiceResult; score: number | null; endedMs: number; wakeConfirmed: boolean; audio?: Float32Array; pushed?: true }
-  | { type: "nothing"; followUp: boolean; heard?: string; pushed?: true }
+  | { type: "barge" }
+  | { type: "heard"; text: string; seconds: number; followUp: boolean; voice: VoiceResult; score: number | null; endedMs: number; wakeConfirmed: boolean; audio?: Float32Array; pushed?: true; barged?: true }
+  | { type: "nothing"; followUp: boolean; heard?: string; pushed?: true; barged?: true }
   | { type: "enrolled"; vector: number[]; seconds: number }
   | { type: "enroll-failed"; message: string }
   | { type: "error"; message: string };
@@ -48,10 +52,11 @@ const describe = (e: unknown) => (e instanceof Error ? e.message : String(e));
 function toMessage(ev: PipelineEvent): FromWorker {
   if (ev.kind === "wake") return { type: "wake" };
   if (ev.kind === "push-listening") return { type: "push-listening" };
-  if (ev.kind === "heard") return { type: "heard", text: ev.text, seconds: ev.seconds, followUp: ev.followUp, voice: ev.voice, score: ev.score, endedMs: ev.endedMs, wakeConfirmed: ev.wakeConfirmed, ...(ev.audio ? { audio: ev.audio } : {}), ...(ev.pushed ? { pushed: true as const } : {}) };
+  if (ev.kind === "barge") return { type: "barge" };
+  if (ev.kind === "heard") return { type: "heard", text: ev.text, seconds: ev.seconds, followUp: ev.followUp, voice: ev.voice, score: ev.score, endedMs: ev.endedMs, wakeConfirmed: ev.wakeConfirmed, ...(ev.audio ? { audio: ev.audio } : {}), ...(ev.pushed ? { pushed: true as const } : {}), ...(ev.barged ? { barged: true as const } : {}) };
   if (ev.kind === "enrolled") return { type: "enrolled", vector: ev.vector, seconds: ev.seconds };
   if (ev.kind === "enroll-failed") return { type: "enroll-failed", message: ev.message };
-  return { type: "nothing", followUp: ev.followUp, heard: ev.heard, ...(ev.pushed ? { pushed: true as const } : {}) };
+  return { type: "nothing", followUp: ev.followUp, heard: ev.heard, ...(ev.pushed ? { pushed: true as const } : {}), ...(ev.barged ? { barged: true as const } : {}) };
 }
 
 let pipeline: Pipeline | null = null;
@@ -99,12 +104,13 @@ parent.on("message", (e) => {
     });
     port.start();
     send({ type: "ready" });
-  } else if (msg.type === "speaking") pipeline?.setSpeaking(msg.on);
+  } else if (msg.type === "speaking") pipeline?.setSpeaking(msg.on, msg.text);
   else if (msg.type === "follow-up") pipeline?.openFollowUp();
   else if (msg.type === "cancel") pipeline?.cancel();
   else if (msg.type === "hotwords") engines?.transcriber.setHotwords?.(msg.list);
   else if (msg.type === "send-audio") pipeline?.setSendAudio(msg.on);
   else if (msg.type === "wake-word") pipeline?.setWakeWord(msg.on);
+  else if (msg.type === "barge-in") pipeline?.setBargeIn(msg.on);
   else if (msg.type === "push-start") pipeline?.startPush();
   else if (msg.type === "push-end") pipeline?.endPush(msg.hold);
   else if (msg.type === "set-voiceprint") pipeline?.setVoiceprint(msg.vector ? Float32Array.from(msg.vector) : null);

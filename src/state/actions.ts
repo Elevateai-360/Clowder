@@ -1,3 +1,6 @@
+import { reviewHeadline, reviewPrompt, parseReviewPlan, planIsEmpty } from "../lib/nightlyReview";
+import { steersTask } from "../lib/bargeIn";
+import type { ReviewResult } from "../desktop";
 import { notify, summary as summarize } from "../lib/notify";
 import type { ExternalBatch } from "../lib/externalEvents";
 import { noteThreadAccess } from "./threadAccess";
@@ -1010,11 +1013,31 @@ export async function sendVoiceMessage(threadId: string, text: string, o: { busy
   if (!thread || !clean || !botById(s, thread.botId)) return;
   const turn: VoiceTurn = { stage: "act", mode: o.mode, ...(o.busyWith?.length ? { busyWith: o.busyWith } : {}) };
   if (o.fresh) auditVoiceRequest(threadId, clean, o.note);
+  // "wait, make it two people" / "actually, the later one" while it works: change course now, not after
+  if (isRunning(s, threadId) && steersTask(clean)) {
+    await steerVoice(threadId, clean, turn);
+    return;
+  }
   if (isRunning(s, threadId) || (thread.queue?.length && !thread.queuePaused)) {
     enqueue(threadId, { id: uid("q"), kind: "user", text: clean, at: Date.now(), depth: 0, voiceTurn: turn });
     return;
   }
   await dispatchVoice(threadId, clean, turn);
+}
+
+/** Talked over mid-task with a change of plan: what the voice requests started stops, then the new words go in. */
+async function steerVoice(threadId: string, text: string, turn: VoiceTurn): Promise<void> {
+  cancelVoiceWork(threadId);
+  // held while the old run winds down, so nothing queued earlier jumps ahead of the change
+  updateThread(threadId, (t) => ({ ...t, queuePaused: true }));
+  for (let i = 0; i < 50 && isRunning(getState(), threadId); i++) await new Promise((r) => window.setTimeout(r, 100));
+  updateThread(threadId, (t) => ({ ...t, queuePaused: false }));
+  if (isRunning(getState(), threadId)) {
+    // didn't stop in time: queued, like before
+    enqueue(threadId, { id: uid("q"), kind: "user", text, at: Date.now(), depth: 0, voiceTurn: turn });
+    return;
+  }
+  await dispatchVoice(threadId, text, turn);
 }
 
 /**
@@ -1632,7 +1655,6 @@ export function startScheduler(): () => void {
 
 /* --------------------------------------------------------- memory upkeep */
 
-const UPKEEP_TITLE = "🧠 Memory upkeep";
 const UPKEEP_HOUR = 3;
 let upkeepBusy = false;
 
@@ -1649,40 +1671,88 @@ function conversationSince(s: AppState, botId: string, since: number): string {
   return lines.slice(-60).join("\n").slice(0, 9000);
 }
 
+/** Can this agent's memory be reviewed? Not on its own engine, a demo connection, or a cloud desktop. */
+export function reviewAvailable(bot: Bot): boolean {
+  if (bot.engine || window.desktop?.worker || !window.desktop?.memory) return false;
+  return resolveModel(bot.modelId, getState().connections).connection.kind !== "demo";
+}
+
+// agents being reviewed on this device right now (the nightly run and "Tidy up now" share it)
+const reviewing = new Set<string>();
+
+const localDay = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+
 /**
- * The memory upkeep pass: the agent files lasting facts from recent
- * conversations and tidies MEMORY.md. Every change it makes is kept as a
- * version you can undo from the agent's Memory section.
+ * The nightly memory review: one model call reads recent talk, MEMORY.md and
+ * the lessons, and the host applies the plan as a night that can be undone.
  */
-export async function runMemoryUpkeep(botId: string, opts: { manual?: boolean } = {}): Promise<string> {
+export async function runNightlyReview(botId: string, opts: { manual?: boolean } = {}): Promise<string> {
+  if (reviewing.has(botId)) return "Already reviewing.";
+  reviewing.add(botId);
+  try {
+    return await reviewOnce(botId, opts);
+  } finally {
+    reviewing.delete(botId);
+  }
+}
+
+async function reviewOnce(botId: string, opts: { manual?: boolean }): Promise<string> {
   const s = getState();
   const bot = botById(s, botId);
-  if (!bot || bot.memory === false || !window.desktop?.memory) return "Memory is off for this agent.";
+  const mem = window.desktop?.memory;
+  if (bot?.memory === false) return "Memory is off for this agent.";
+  if (!bot || !mem || !reviewAvailable(bot)) return "Not available for this agent.";
   const since = bot.lastUpkeep ?? Date.now() - 7 * 24 * 3_600_000;
+  const view = await window.desktop?.learning?.view(botId).catch(() => null);
+  const lessons = view?.lessons ?? [];
   const talk = conversationSince(s, botId, since);
+  if (!talk && !lessons.some((l) => l.at > since) && !opts.manual) {
+    updateBot(botId, { lastUpkeep: Date.now() });
+    return "Nothing new to review.";
+  }
+  // the nightly run: one device per agent per day (a paid call, and a second run would replace the first's undo)
+  if (!opts.manual && !(await claimJob(`review:${botId}:${localDay(new Date())}`, 24 * 3600))) {
+    updateBot(botId, { lastUpkeep: Date.now() });
+    return "Reviewed on another device.";
+  }
+  const editable = lessons.filter((l) => !l.crewId && !l.shared);
+  const locked = [...(view?.team.lessons ?? []), ...lessons.filter((l) => l.crewId || l.shared)].map((l) => l.text).slice(0, 40);
+  let result: ReviewResult;
+  try {
+    const memoryRead = (await mem.info(botId)).content;
+    const { system, prompt } = reviewPrompt({
+      botName: bot.name,
+      talk,
+      memory: memoryRead,
+      lessons: editable.map((l) => ({ id: l.id, text: l.text, tags: l.tags, at: l.at, uses: l.uses })),
+      locked,
+    });
+    const reply = await sideComplete(bot, system, prompt, "nightly memory review");
+    const plan = reply === null ? null : parseReviewPlan(reply, new Set(editable.map((l) => l.id)));
+    if (plan && planIsEmpty(plan)) {
+      // nothing to do: last night's record and snapshot stay as they were
+      updateBot(botId, { lastUpkeep: Date.now() });
+      return "Nothing to tidy.";
+    }
+    result = plan
+      ? await mem.reviewApply(botId, plan, memoryRead)
+      : await mem.reviewFailed(botId, reply === null ? "The model didn't answer." : "The review reply couldn't be read.");
+    if (reviewApplied(result)) {
+      // the headline says what the host applied; the model's summary can claim things that were skipped
+      notify("routine", `${bot.name} tidied its memory`, reviewHeadline(result.counts), undefined, { quiet: true });
+    }
+  } catch (err) {
+    result = await mem.reviewFailed(botId, err instanceof Error ? err.message : String(err)).catch(() => ({ failed: "The review didn't finish.", changes: [] }) as unknown as ReviewResult);
+  }
   updateBot(botId, { lastUpkeep: Date.now() });
-  if (!talk && !opts.manual) return "Nothing new to file.";
-  let threadId = Object.values(s.threads).find((t) => t.botId === botId && t.title === UPKEEP_TITLE)?.id;
-  threadId ??= newThread(botId, { title: UPKEEP_TITLE, open: false });
-  append(threadId, {
-    id: uid("m"),
-    author: "user",
-    at: Date.now(),
-    body: {
-      kind: "text",
-      text: [
-        "Memory upkeep. Keep your notes useful:",
-        "1. From the conversation lines below, save lasting facts with memory_save — about the user, their people, projects, preferences and decisions. Skip what's already in your memory, small talk and things that will be stale soon.",
-        "2. If MEMORY.md has duplicates, contradictions or stale notes, rewrite it once with memory_rewrite: merge duplicates, keep the newest of conflicting notes, move long detail into topics, keep it under about 100 lines.",
-        "3. Reply with one line: what you saved and what you tidied, or 'Nothing to tidy.'",
-        "",
-        talk ? `What the user said since ${new Date(since).toLocaleString()}:\n${talk}` : "There are no new conversations; just tidy.",
-      ].join("\n"),
-    },
-  });
-  const outcome = await runAgent(threadId, MAX_DEPTH);
-  setThreadStatus(threadId, "finished");
-  return outcome.ok ? outcome.text.split("\n")[0]!.slice(0, 200) : "The tidy-up didn't finish.";
+  if (result.failed) return reviewApplied(result) ? `${reviewHeadline(result.counts)}. Part of it didn't apply.` : `Couldn't review: ${result.failed}`;
+  return reviewHeadline(result.counts ?? { facts: 0, merged: 0, removed: 0, promoted: 0, rewrote: false });
+}
+
+/** Did the review change anything? (counted by the host, so a refused rewrite doesn't count) */
+export function reviewApplied(r: Pick<ReviewResult, "counts">): boolean {
+  const c = r.counts;
+  return !!c && (c.rewrote || c.facts + c.merged + c.removed + c.promoted > 0);
 }
 
 /** Once a day after 3 AM: upkeep for every agent that talked since its last one. */
@@ -1704,11 +1774,11 @@ async function nightlyUpkeep(): Promise<void> {
   upkeepBusy = true;
   try {
     for (const bot of due) {
-      if (!conversationSince(getState(), bot.id, bot.lastUpkeep ?? 0)) {
+      if (!reviewAvailable(bot)) {
         updateBot(bot.id, { lastUpkeep: Date.now() });
         continue;
       }
-      await runMemoryUpkeep(bot.id);
+      await runNightlyReview(bot.id);
     }
   } finally {
     upkeepBusy = false;

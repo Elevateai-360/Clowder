@@ -303,6 +303,8 @@ export interface Thread {
   firstTask?: boolean;
   /** Teaching conversations stay separate from ordinary chat learning. */
   teaching?: "draft" | "test";
+  /** a Slack conversation (src/state/slackBridge.ts): replies also go back to Slack */
+  slackKey?: string;
   /** the Chief's "Hey Chief" thread: replies are spoken; a restate turn runs without tools */
   voice?: true;
   /** opened for a "Hey Chief" request, directly or by another teammate: the voice thread's id */

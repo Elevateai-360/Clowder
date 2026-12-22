@@ -47,6 +47,11 @@ function fileFor(botId: string, topic?: string): string {
   return topic ? path.join(dir, "topics", `${safeTopic(topic)}.md`) : path.join(dir, "MEMORY.md");
 }
 
+/** The file a note goes to: MEMORY.md, or a topic's file (throws on a bad topic name). */
+export function noteFile(botId: string, topic?: string): string {
+  return fileFor(botId, topic);
+}
+
 function read(file: string): string {
   try {
     return fs.readFileSync(file, "utf8");

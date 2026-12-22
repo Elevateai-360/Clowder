@@ -39,7 +39,7 @@ function watching(threadId?: string): boolean {
   return !!threadId && s.activeThreadByBot[s.activeBotId] === threadId;
 }
 
-export function notify(kind: Notice["kind"], title: string, body: string, threadId?: string): void {
+export function notify(kind: Notice["kind"], title: string, body: string, threadId?: string, opts?: { quiet?: boolean }): void {
   // a cloud desktop has nobody to tell; this computer hears about its work through sync
   if (window.desktop?.worker) return;
   const s = getState();
@@ -48,7 +48,7 @@ export function notify(kind: Notice["kind"], title: string, body: string, thread
   const looking = watching(threadId);
   const notice: Notice = { id: `n-${Date.now().toString(36)}${(++seq).toString(36)}`, at: Date.now(), title, body: body.slice(0, 300), threadId, kind, read: looking };
   setState((st) => ({ notices: [...st.notices, notice].slice(-500) }));
-  if (looking) return;
+  if (looking || opts?.quiet) return;
   if (prefs.sounds) chime(kind);
   if (prefs.desktop) void window.desktop?.notify?.show({ title, body: notice.body, threadId, silent: true }).catch(() => undefined);
 }

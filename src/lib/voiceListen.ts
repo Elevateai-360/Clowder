@@ -31,8 +31,10 @@ export interface VoiceListenSettings {
   sayProgress: boolean;
   /** a fast model decides the unclear approval steps (src/lib/riskJudge.ts); on by default */
   riskJudge: boolean;
+  /** talk over Chief: speaking while it talks stops it and is heard as a request; on by default */
+  talkOver: boolean;
 }
-export const DEFAULT_VOICE_SETTINGS: VoiceListenSettings = { enabled: false, deviceId: "", deviceLabel: "", muteUntil: 0, strictness: "normal", repeatBack: "relaxed", showPill: true, sounds: true, recognition: "local", wakeWord: true, pushToTalk: false, pushToTalkKeys: "Control+Alt+Space", sayProgress: true, riskJudge: true };
+export const DEFAULT_VOICE_SETTINGS: VoiceListenSettings = { enabled: false, deviceId: "", deviceLabel: "", muteUntil: 0, strictness: "normal", repeatBack: "relaxed", showPill: true, sounds: true, recognition: "local", wakeWord: true, pushToTalk: false, pushToTalkKeys: "Control+Alt+Space", sayProgress: true, riskJudge: true, talkOver: true };
 
 /** The Groq account that cloud recognition uses: switched on and with a key. */
 export function groqReady(connections: ProviderConnection[]): ProviderConnection | undefined {
@@ -72,6 +74,8 @@ export interface VoiceHeard {
   wakeConfirmed: boolean;
   /** started by the push-to-talk shortcut */
   pushed?: true;
+  /** started by talking over Chief */
+  barged?: true;
 }
 /** A wake (or a follow-up window) that gave no words. */
 export interface VoiceMissed {
@@ -81,6 +85,8 @@ export interface VoiceMissed {
   heard?: string;
   /** a push-to-talk press that gave no words */
   pushed?: true;
+  /** talking over Chief that gave no words */
+  barged?: true;
 }
 /** The status message while listening normally (anything else while listening is a notice worth showing). */
 export const LISTENING_MESSAGE = 'Listening for "Hey Chief".';

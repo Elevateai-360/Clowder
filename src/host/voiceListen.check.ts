@@ -27,9 +27,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-assert.deepEqual(validVoiceSettings({}), { enabled: false, deviceId: "", deviceLabel: "", muteUntil: 0, strictness: "normal", repeatBack: "relaxed", showPill: true, sounds: true, recognition: "local", wakeWord: true, pushToTalk: false, pushToTalkKeys: "Control+Alt+Space", sayProgress: true, riskJudge: true });
-assert.deepEqual(validVoiceSettings(null), { enabled: false, deviceId: "", deviceLabel: "", muteUntil: 0, strictness: "normal", repeatBack: "relaxed", showPill: true, sounds: true, recognition: "local", wakeWord: true, pushToTalk: false, pushToTalkKeys: "Control+Alt+Space", sayProgress: true, riskJudge: true });
-assert.deepEqual(validVoiceSettings({ enabled: "yes", deviceId: 5, muteUntil: "x" }), { enabled: false, deviceId: "", deviceLabel: "", muteUntil: 0, strictness: "normal", repeatBack: "relaxed", showPill: true, sounds: true, recognition: "local", wakeWord: true, pushToTalk: false, pushToTalkKeys: "Control+Alt+Space", sayProgress: true, riskJudge: true });
+assert.deepEqual(validVoiceSettings({}), { enabled: false, deviceId: "", deviceLabel: "", muteUntil: 0, strictness: "normal", repeatBack: "relaxed", showPill: true, sounds: true, recognition: "local", wakeWord: true, pushToTalk: false, pushToTalkKeys: "Control+Alt+Space", sayProgress: true, riskJudge: true, talkOver: true });
+assert.deepEqual(validVoiceSettings(null), { enabled: false, deviceId: "", deviceLabel: "", muteUntil: 0, strictness: "normal", repeatBack: "relaxed", showPill: true, sounds: true, recognition: "local", wakeWord: true, pushToTalk: false, pushToTalkKeys: "Control+Alt+Space", sayProgress: true, riskJudge: true, talkOver: true });
+assert.deepEqual(validVoiceSettings({ enabled: "yes", deviceId: 5, muteUntil: "x" }), { enabled: false, deviceId: "", deviceLabel: "", muteUntil: 0, strictness: "normal", repeatBack: "relaxed", showPill: true, sounds: true, recognition: "local", wakeWord: true, pushToTalk: false, pushToTalkKeys: "Control+Alt+Space", sayProgress: true, riskJudge: true, talkOver: true });
 assert.equal(validVoiceSettings({ recognition: "cloud" }).recognition, "cloud");
 assert.equal(validVoiceSettings({ riskJudge: false }).riskJudge, false, "the risk judge switch");
 assert.equal(validVoiceSettings({ recognition: "x" }).recognition, "local", "unknown reads as on this PC");
@@ -45,7 +45,7 @@ assert.equal(validVoiceSettings({ recognition: "x" }).recognition, "local", "unk
 assert.equal(validVoiceSettings({ muteUntil: -5 }).muteUntil, 0);
 assert.equal(validVoiceSettings({ muteUntil: -1 }).muteUntil, -1);
 assert.equal(validVoiceSettings({ muteUntil: 12345 }).muteUntil, 12345);
-assert.deepEqual(validVoiceSettings({ enabled: true, deviceId: "abc" }), { enabled: true, deviceId: "abc", deviceLabel: "", muteUntil: 0, strictness: "normal", repeatBack: "relaxed", showPill: true, sounds: true, recognition: "local", wakeWord: true, pushToTalk: false, pushToTalkKeys: "Control+Alt+Space", sayProgress: true, riskJudge: true });
+assert.deepEqual(validVoiceSettings({ enabled: true, deviceId: "abc" }), { enabled: true, deviceId: "abc", deviceLabel: "", muteUntil: 0, strictness: "normal", repeatBack: "relaxed", showPill: true, sounds: true, recognition: "local", wakeWord: true, pushToTalk: false, pushToTalkKeys: "Control+Alt+Space", sayProgress: true, riskJudge: true, talkOver: true });
 
 {
   // 19 Dec: a press during voice training waited out the 25 s backstop; the helper started for a shortcut another app holds
@@ -58,7 +58,7 @@ assert.deepEqual(validVoiceSettings({ enabled: true, deviceId: "abc" }), { enabl
   assert.equal(pushHelperWanted("Control+Alt+Space", false), false, "the shortcut isn't ours: no helper");
   assert.equal(pushHelperWanted("", true), false);
 }
-const on = { enabled: true, deviceId: "", deviceLabel: "", muteUntil: 0, strictness: "normal" as const, repeatBack: "relaxed" as const, showPill: true, sounds: true, recognition: "local" as const, wakeWord: true, pushToTalk: false, pushToTalkKeys: "Control+Alt+Space", sayProgress: true, riskJudge: true };
+const on = { enabled: true, deviceId: "", deviceLabel: "", muteUntil: 0, strictness: "normal" as const, repeatBack: "relaxed" as const, showPill: true, sounds: true, recognition: "local" as const, wakeWord: true, pushToTalk: false, pushToTalkKeys: "Control+Alt+Space", sayProgress: true, riskJudge: true, talkOver: true };
 const env = { windows: true, modelsReady: true, downloading: false, screenLocked: false, asleep: false, failed: null as string | null, running: false, now: 1000 };
 assert.equal(listenPhase({ ...on, enabled: false }, env), "off");
 assert.equal(listenPhase({ ...on, enabled: false }, { ...env, failed: "x", downloading: true }), "off");
@@ -153,7 +153,7 @@ assert.equal(progressStep(-1), 0);
 
 // enabling clears a leftover mute (m2)
 {
-  const off = { enabled: false, deviceId: "", deviceLabel: "", muteUntil: -1, strictness: "normal" as const, repeatBack: "relaxed" as const, showPill: true, sounds: true, recognition: "local" as const, wakeWord: true, pushToTalk: false, pushToTalkKeys: "Control+Alt+Space", sayProgress: true, riskJudge: true };
+  const off = { enabled: false, deviceId: "", deviceLabel: "", muteUntil: -1, strictness: "normal" as const, repeatBack: "relaxed" as const, showPill: true, sounds: true, recognition: "local" as const, wakeWord: true, pushToTalk: false, pushToTalkKeys: "Control+Alt+Space", sayProgress: true, riskJudge: true, talkOver: true };
   assert.equal(nextVoiceSettings(off, { enabled: true }).muteUntil, 0);
   assert.equal(nextVoiceSettings({ ...off, muteUntil: 99999 }, { enabled: true }).muteUntil, 0);
   // already on: other changes keep the mute

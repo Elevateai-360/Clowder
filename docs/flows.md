@@ -90,7 +90,7 @@ flowchart TD
 - `runOn`: `pc` (desktop only), `cloud` (cloud desktop only), `any` (desktop, or
   cloud when no desktop was seen for 2 minutes).
 - Time budget: `maxMinutes` (default 180), enforced with `stopThread`.
-- The same 30-second tick also runs the nightly memory upkeep and keep-awake.
+- The same 30-second tick also runs the nightly memory review (one model call per agent: facts, notes tidy-up, merged lessons; undoable from the agent's Memory section) and keep-awake.
 
 ## Tasks and goals
 
@@ -134,7 +134,8 @@ flowchart LR
     MM --> RUN
     LJ --> RUN
     TOOLS["Agent tools: memory_save / forget / rewrite,<br/>lesson_save, playbook_save, share_with_team"] --> Disk
-    NU["nightlyUpkeep after 3 AM:<br/>🧠 Memory upkeep thread"] --> MM
+    NU["nightly review after 3 AM:<br/>one model call, no thread,<br/>undo snapshot in .night/"] --> MM
+    NU --> LJ
     LF["learnFromJob: task done/sent back,<br/>review changes, routine, your correction"] -->|"smallest model, ≤ 40/day"| LJ
 ```
 

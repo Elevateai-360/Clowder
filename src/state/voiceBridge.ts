@@ -305,7 +305,7 @@ export function answerVoice(): () => void {
     current = token;
     const t0 = Date.now();
     trace("say start", token, text.slice(0, 70));
-    voiceApi.speaking(true);
+    voiceApi.speaking(true, text);
     pill.speaking = text;
     pill.replyWindow = pill.collecting = false; // the engine drops what it was hearing when speech starts
     pillBusy();
@@ -711,7 +711,7 @@ export function answerVoice(): () => void {
     mode = check.repeatBack;
     const said = isStopCommand(h.text) ? "stop" : classifyAnswer(h.text);
     // a press while an answer is awaited is that answer, like a reply said in the window
-    const followUp = h.followUp || (h.pushed === true && !quiet());
+    const followUp = h.followUp || ((h.pushed === true || h.barged === true) && !quiet());
     // a short yes/no in a reply window with no card follows the request's voice
     const voice = judgedVoice({ said, voice: h.voice, score: h.score, seconds: h.seconds, replyWindow: followUp && conv.awaiting !== "approval" });
     const answering = conv.awaiting === "approval" && followUp;
@@ -759,20 +759,23 @@ export function answerVoice(): () => void {
   });
   // push-to-talk: like a wake, but told before any audio is collected. A reply being spoken stops and the rest
   // of it is dropped; anything else waits until the press is heard (or nothing was said). Work carries on.
-  const offPush = api.onPush(() => {
+  // Talking over Chief is the same: the engine heard the user cut in and is collecting the rest of it.
+  const cutIn = (why: string) => {
     clearTimeout(flashTimer);
     pill.flash = null;
     if (current) {
       sends++;
       if (asking) cutByPush = asking;
-      interrupt("push-to-talk");
+      interrupt(why);
     }
     pressHeld = true;
     pill.collecting = true;
     pill.replyWindow = false;
     pillBusy();
     showPill(true);
-  });
+  };
+  const offPush = api.onPush(() => cutIn("push-to-talk"));
+  const offBarge = api.onBarge?.(() => cutIn("talk-over")) ?? (() => undefined);
   // muted, locked or restarting: nothing is being heard any more, and no heard or missed will come
   let statusSeen = false;
   const offStatus = api.onStatus((s) => {
@@ -827,16 +830,16 @@ export function answerVoice(): () => void {
       })
       .finally(() => {
         pill.deciding = false;
-        if (h.pushed) pressHeld = false; // decided: a new request has been sent by now (lines before it are dropped)
+        if (h.pushed || h.barged) pressHeld = false; // decided: a new request has been sent by now (lines before it are dropped)
         nextCard(); // a card held while this was being heard
         showPillSoon();
       });
   });
   const offMissed = api.onMissed((m) => {
-    if (m.pushed) pressHeld = false;
+    if (m.pushed || m.barged) pressHeld = false;
     pillHeard();
     if (!m.followUp) flash("missed"); // a reply window that passes unused is not a miss
-    if (!m.pushed && missAudited(m.followUp)) {
+    if (!m.pushed && !m.barged && missAudited(m.followUp)) {
       // counted by scripts/voice-report.mjs as a possible false wake
       const s = getState();
       const chief = chiefOf(s);
@@ -870,6 +873,7 @@ export function answerVoice(): () => void {
     voiceApi.pill(null);
     offWake();
     offPush();
+    offBarge();
     offStatus();
     offStop();
     window.removeEventListener("keydown", onKey);
