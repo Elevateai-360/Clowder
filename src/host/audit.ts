@@ -8,6 +8,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { AuditEvent } from "./protocol";
+import { redact as redactSecrets } from "../lib/redact";
 
 let file = "";
 let device = "local";
@@ -16,10 +17,9 @@ let lastHash = "genesis";
 let recent: AuditEvent[] = [];
 const listeners = new Set<(e: AuditEvent) => void>();
 
-const SECRET = /(sk-[A-Za-z0-9_-]{8,}|vault:[A-Za-z0-9_-]+|postgres(ql)?:\/\/\S+|Bearer\s+\S+)/gi;
-
+/** A summary as it is kept: keys masked by the one shared helper, then cut short. */
 export function redact(text: string): string {
-  return text.replace(SECRET, "[redacted]").slice(0, 400);
+  return redactSecrets(text).slice(0, 400);
 }
 
 export function initAudit(dir: string, deviceId: string): void {

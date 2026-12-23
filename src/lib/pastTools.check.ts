@@ -7,7 +7,8 @@ import type { Message, ProviderConnection, Thread, ToolActivity } from "../types
 import { buildTurns } from "./agents";
 import { buildAgentPayload } from "./agentSnapshot";
 import { runClientTool, streamChat, type ChatTurn } from "./llm";
-import { keptInput, withCalls } from "./pastTools";
+import { keptInput, pastCalls, withCalls } from "./pastTools";
+import { unwrapOutside, wrapOutside } from "./outsideData";
 
 const state = { bots: [{ id: "a", name: "Ann" }, { id: "b", name: "Bo" }], prefs: {} } as unknown as AppState;
 let n = 0;
@@ -177,6 +178,13 @@ async function sending(): Promise<void> {
 building();
 
 trimming();
+// a replayed result from outside is cut inside its wrapper: the closing tag survives
+{
+  const long = wrapOutside("page text ".repeat(200), "abcdefghij", "web page");
+  const [call] = pastCalls([{ id: "1", name: "fetch_url", status: "done", result: long } as ToolActivity]);
+  assert.ok(call!.result.endsWith('\n</outside-data id="abcdefghij">'), call!.result);
+  assert.match(unwrapOutside(call!.result)!.text, /^page text .*…$/);
+}
 keeping().then(sending).then(
   () => console.log("pastTools checks passed"),
   (e) => {

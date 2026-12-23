@@ -25,6 +25,13 @@ export class WindowGrants {
   clear(runId: string): void {
     this.granted.delete(runId);
   }
+
+  /** the user tightened a rule: every run's grant ends (spec 2026-12-22-outbound-check-design, goal 3) */
+  clearAll(): number {
+    const n = this.granted.size;
+    this.granted.clear();
+    return n;
+  }
 }
 
 /**

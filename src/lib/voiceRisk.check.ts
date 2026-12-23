@@ -1,6 +1,6 @@
 // Run: npx esbuild src/lib/voiceRisk.check.ts --bundle --platform=node --outfile=node_modules/.cache/voiceRisk.cjs && node node_modules/.cache/voiceRisk.cjs
 import assert from "node:assert/strict";
-import { CONFIRM_VERB, alwaysConfirm, asksInMode, unclearCase } from "./voiceRisk";
+import { CLI_LOCAL_TOOL, CLI_SHELL_TOOL, CONFIRM_VERB, alwaysConfirm, asksInMode, unclearCase } from "./voiceRisk";
 
 assert.equal(
   alwaysConfirm(
@@ -143,3 +143,11 @@ assert.equal(alwaysConfirm("cloud.act", 'cloud_type "rm -rf ~/x"', "rm -rf ~/x\n
 assert.equal(asksInMode(alwaysConfirm("cli.claude-code", "Bash rm -rf reports/", ""), "relaxed"), true, "relaxed: rm -rf asks");
 assert.equal(asksInMode(alwaysConfirm("cli.claude-code", "Bash npm test", ""), "relaxed"), false, "relaxed: other commands run");
 console.log("voiceRisk command checks passed");
+
+// coding agents' tool names are whole names (outbound check fix round 3, F2)
+for (const t of ["Edit", "MultiEdit", "Write", "NotebookEdit", "Read", "Glob", "Grep", "LS", "TodoWrite", "apply_patch"]) assert.ok(CLI_LOCAL_TOOL.test(t), t);
+for (const t of ["create_draft", "create_issue", "edit_message", "write_post", "view_inbox", "todo_add", "readme-sync"]) assert.ok(!CLI_LOCAL_TOOL.test(t), t);
+for (const t of ["Bash", "shell", "exec_command", "local_shell", "pwsh"]) assert.ok(CLI_SHELL_TOOL.test(t), t);
+for (const t of ["runner", "run_report", "bash-like", "commander"]) assert.ok(!CLI_SHELL_TOOL.test(t), t);
+// a request with a command field is read for its words, whatever the tool is called
+assert.equal(alwaysConfirm("cli.codex", "Run the cleanup", '{"command":["bash","-lc","rm -rf reports/"]}'), "delete");

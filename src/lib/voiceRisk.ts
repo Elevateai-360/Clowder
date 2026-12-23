@@ -174,15 +174,21 @@ export function commandRisk(text: string): ConfirmCategory {
   return "command";
 }
 
-/** A coding agent's tools that run shell commands (the others edit or read files). */
-const CLI_SHELL_TOOL = /^(bash|shell|powershell|pwsh|exec|run|command|terminal|local_shell)/i;
+/** A coding agent's tools that run shell commands (the others edit or read files): whole names only, so "runner_x" isn't one. */
+export const CLI_SHELL_TOOL = /^(?:bash|shell|powershell|pwsh|exec|run|command|terminal|local_shell)(?:_command)?(?![\w-])/i;
+/**
+ * A coding agent's tools that only edit or read files on this computer: Claude Code's and Codex's exact names, so an
+ * app tool like create_draft, edit_message or write_post isn't taken for a file edit (fix round 3, F2).
+ */
+export const CLI_LOCAL_TOOL = /^(?:edit|multiedit|write|notebookedit|read|glob|grep|ls|todowrite|apply_patch|str_replace_editor|str_replace_based_edit_tool)(?![\w-])/i;
 
 export function alwaysConfirm(key: string, what: string, preview?: string): ConfirmCategory | null {
   if (key === "web.fetch" || key.endsWith(".read")) return null;
   const tool = what.trim().split(/\s+/)[0] ?? "";
   const rest = what.trim().slice(tool.length).trim();
   // a coding agent (Claude Code, Codex…) asking to run or edit something: a command, unless it deletes or pays
-  if (key.startsWith("cli.")) return CLI_SHELL_TOOL.test(tool) ? commandRisk(`${rest} ${preview ?? ""}`) : "command";
+  // (a request with a "command" field runs one, whatever its tool is called)
+  if (key.startsWith("cli.")) return CLI_SHELL_TOOL.test(tool) || /"command"\s*:/.test(preview ?? "") ? commandRisk(`${rest} ${preview ?? ""}`) : "command";
   /** typed text with a line break runs or sends it: a command that deletes or pays is that, the rest sends */
   const typedRisk = (): ConfirmCategory | null => {
     if (!/[\r\n]/.test(preview ?? "")) return null;

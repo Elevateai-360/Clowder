@@ -44,7 +44,7 @@ import { accountClient, accountStatus, accountUrl, accountUser, cancelSignIn, in
 import { createRelay, type MobileRelay, type RelayClient } from "./mobileRelay";
 import type { CommandResult, MobileEvent, MobileSnapshot } from "../lib/mobileTypes";
 import { cancelChatGPT, chatgptStatus, ensureFresh as ensureChatGPTFresh, initChatGPT, signInChatGPT, signOutChatGPT, stopChatGPT } from "./chatgpt";
-import { listModels } from "../lib/llm";
+import { listModels, setPlanObserver } from "../lib/llm";
 import { CHATGPT_BASE_URL, CHATGPT_VAULT_ID, CREDITS_VAULT_ID, OPENROUTER_BASE_URL } from "../lib/providers";
 import * as crew from "./crew";
 import * as billing from "./billing";
@@ -112,14 +112,18 @@ import * as learning from "./learning";
 import { parseReviewPlan } from "../lib/nightlyReview";
 import { applyReview, lastReview, recordReviewFailure, undoReview } from "./nightlyReview";
 import { initVoice, transcribe } from "./voice";
-import { apiStatus, applyShared, initBotApi, newHook, newKey, removeHooksFor, revokeKey, setEnabled as setApiEnabled, stopBotApi } from "./botapi";
+import { OutgoingEvents } from "./outgoingEvents";
+import { OutsideAgents } from "./outsideAgents";
+import { INSTALL_TARGETS, applyInstall, findClaudeOnPath, planInstall, type InstallDeps, type InstallTarget } from "./outsideInstall";
+import { apiStatus, applyShared, BotApiWait, initBotApi, newHook, newKey, removeHooksFor, revokeKey, setEnabled as setApiEnabled, stopBotApi } from "./botapi";
 import * as devices from "./devices";
 import { BrowserWindow, dialog, Notification } from "electron";
 import type { McpServer } from "../types";
-import { ackRun, activeRuns, attach as attachRuns, cancelAll, cancelRun, complete, initEngine, resolveAccess, resolveApproval, screenRunIds, setUnattended, startRun } from "./engine";
+import { ackRun, activeRuns, attach as attachRuns, cancelAll, cancelRun, complete, forgetRun, initEngine, releaseHold, resolveAccess, resolveApproval, screenRunIds, setUnattended, startRun } from "./engine";
 import { escStop } from "./escStop";
 import { validTiming } from "../lib/voiceTiming";
 import { initPermissions, listRules, setHostAllows, setRule, setThreadAccess, threadAccess } from "./permissions";
+import { initOutboundMine, outboundMineLines, setAccountMine, setOutboundMine } from "./outboundMine";
 import type { Decision, HostEvent, RunRequest } from "./protocol";
 import {
   confirmDeletes,
@@ -135,6 +139,7 @@ import {
 } from "./sync";
 import type { FileApi } from "./tools";
 import { proxyFetch, setGuard, setSubstitute } from "./transport";
+import { redactConsole, redactingIpc } from "./redactOutput";
 
 export interface HostDeps {
   ipcMain: IpcMain;
@@ -183,7 +188,10 @@ const SETTINGS_URLS = {
 } as const;
 
 export function registerHost(deps: HostDeps): HostApi {
-  const { ipcMain, app } = deps;
+  // keys out of logs and out of error text sent to the page
+  redactConsole();
+  const ipcMain = redactingIpc(deps.ipcMain);
+  const { app } = deps;
   const dir = app.getPath("userData");
   const worker = deps.worker === true;
   const local = loadDevice(dir);
@@ -194,6 +202,7 @@ export function registerHost(deps: HostDeps): HostApi {
 
   initAudit(dir, device.id);
   initPermissions(dir);
+  initOutboundMine(dir);
   // `vault:credits` is never in the vault: the key is fetched into memory and only goes to openrouter.ai
   setSubstitute((value, url) =>
     value.replace(/vault:([A-Za-z0-9_-]+)/g, (_m, id: string) => (id === CREDITS_VAULT_ID ? credits.secretFor(url) : deps.secretFor(id, url))),
@@ -281,12 +290,17 @@ export function registerHost(deps: HostDeps): HostApi {
       decrypt: deps.decrypt,
       openExternal: deps.openExternal,
       log: deps.log,
-      onChange: (s) => broadcast("account:changed", s),
+      onChange: (s) => {
+        setAccountMine([s.user?.email]);
+        broadcast("account:changed", s);
+      },
       onUserChange: () => {
         credits.clear();
         mobile?.refresh();
       },
     });
+    // the saved session's address counts as yours from the start (the outbound check)
+    setAccountMine([accountUser()?.email]);
   }
   ipcMain.handle("account:status", () => (worker ? { configured: false, user: null, signingIn: false } : accountStatus()));
   ipcMain.handle("account:sign-in", () => signIn());
@@ -314,6 +328,8 @@ export function registerHost(deps: HostDeps): HostApi {
       log: deps.log,
       onChange: (s) => broadcast("chatgpt:changed", s),
     });
+    // what the plan's replies say about its usage goes to the page, which keeps background work under its share
+    setPlanObserver((connectionId, signal) => broadcast("chatgpt:plan", connectionId, signal));
   }
   const noPlanHere = "A ChatGPT plan can only be used in the desktop app on your own computer.";
   ipcMain.handle("chatgpt:status", () => (worker ? { connected: false, signingIn: false, error: noPlanHere } : chatgptStatus()));
@@ -759,6 +775,7 @@ export function registerHost(deps: HostDeps): HostApi {
         if (chiefUsesNatural((loadSnapshot() as { bots?: { chief?: boolean; hidden?: boolean; voice?: string }[] } | null)?.bots)) warmNaturalVoice();
       },
       onBarge: () => broadcast("voice-listen:barge"),
+      onPartial: (p) => broadcast("voice-listen:partial", p),
       onHeard: (h) => broadcast("voice-listen:heard", h),
       onMissed: (m) => broadcast("voice-listen:missed", m),
       onStop: () => broadcast("voice-listen:stop"),
@@ -793,6 +810,7 @@ export function registerHost(deps: HostDeps): HostApi {
       ...(typeof p.pushToTalkKeys === "string" ? { pushToTalkKeys: p.pushToTalkKeys } : {}), // validated in nextVoiceSettings
       ...(typeof p.sayProgress === "boolean" ? { sayProgress: p.sayProgress } : {}),
       ...(typeof p.talkOver === "boolean" ? { talkOver: p.talkOver } : {}),
+      ...(typeof p.headStart === "boolean" ? { headStart: p.headStart } : {}),
     });
   });
   // the voice check: train (up to 40 s of speech), cancel training, forget the voiceprint
@@ -1047,15 +1065,16 @@ export function registerHost(deps: HostDeps): HostApi {
   /* --------------------------------------------- bot api and webhooks */
 
   // the page answers: an agent replies to an API message, an automation runs for a hook
-  const pageCalls = new Map<string, (res: { ok: boolean; text: string }) => void>();
-  ipcMain.on("botapi:answer", (_event, id: string, res: { ok?: boolean; text?: string }) => {
+  const pageCalls = new Map<string, (res: { ok: boolean; text: string; retryAfter?: number }) => void>();
+  ipcMain.on("botapi:answer", (_event, id: string, res: { ok?: boolean; text?: string; retryAfter?: number }) => {
     const done = pageCalls.get(String(id));
     if (!done) return;
     pageCalls.delete(String(id));
-    done({ ok: res?.ok === true, text: typeof res?.text === "string" ? res.text.slice(0, 100_000) : "" });
+    const retryAfter = typeof res?.retryAfter === "number" && Number.isFinite(res.retryAfter) && res.retryAfter > 0 ? Math.ceil(res.retryAfter) : undefined;
+    done({ ok: res?.ok === true, text: typeof res?.text === "string" ? res.text.slice(0, 100_000) : "", ...(retryAfter ? { retryAfter } : {}) });
   });
   const askPage = (channel: string, args: unknown[], timeoutMs: number) =>
-    new Promise<{ ok: boolean; text: string }>((resolve) => {
+    new Promise<{ ok: boolean; text: string; retryAfter?: number }>((resolve) => {
       const win = mainWindow();
       if (!win) return resolve({ ok: false, text: "Clowder's window isn't open." });
       const id = randomUUID();
@@ -1073,6 +1092,7 @@ export function registerHost(deps: HostDeps): HostApi {
     dir,
     ask: async (botId, text) => {
       const r = await askPage("botapi:ask", [botId, text], 180_000);
+      if (!r.ok && r.retryAfter) throw new BotApiWait(r.text, r.retryAfter);
       if (!r.ok) throw new Error(r.text || "The agent couldn't answer.");
       return r.text;
     },
@@ -1080,9 +1100,153 @@ export function registerHost(deps: HostDeps): HostApi {
     audit: (summary) => record({ kind: "policy", decidedBy: "system", summary }),
     log: deps.log,
     publicPort: worker ? Number(process.env.PORT) || 8080 : undefined,
+    publicHost: worker ? publicHostName(process.env.CLOWDER_PUBLIC_URL) : undefined,
     onShare: (shared) => devices.putKv("botapi", shared),
   });
   ipcMain.handle("botapi:status", () => apiStatus());
+
+  // outgoing events: signed POSTs to other apps when something happens here (desktops only:
+  // a cloud desktop has no vault to keep the signing secrets in)
+  let outgoing: OutgoingEvents | null = null;
+  if (!worker) {
+    try {
+      outgoing = new OutgoingEvents({ dir, setSecret: deps.setSecret, removeSecret: deps.removeSecret, secretFor: deps.secretFor, log: deps.log });
+    } catch (error) {
+      deps.log(`outgoing events: couldn't start: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  const needOutgoing = () => {
+    if (!outgoing) throw new Error("Outgoing events work in the desktop app.");
+    return outgoing;
+  };
+  ipcMain.handle("outgoing:list", () => outgoing?.list() ?? []);
+  ipcMain.handle("outgoing:add", (_event, input: unknown) => {
+    const added = needOutgoing().add((input && typeof input === "object" ? input : {}) as Record<string, unknown>);
+    record({ kind: "policy", decidedBy: "user", summary: `Outgoing events endpoint added for ${added.endpoint.display}` });
+    return added;
+  });
+  ipcMain.handle("outgoing:update", (_event, id: unknown, patch: unknown) => needOutgoing().update(String(id ?? ""), (patch && typeof patch === "object" ? patch : {}) as Record<string, unknown>));
+  ipcMain.handle("outgoing:remove", (_event, id: unknown) => {
+    const gone = outgoing?.list().find((e) => e.id === String(id ?? ""));
+    const list = needOutgoing().remove(String(id ?? ""));
+    if (gone) record({ kind: "policy", decidedBy: "user", summary: `Outgoing events endpoint removed for ${gone.display}` });
+    return list;
+  });
+  ipcMain.handle("outgoing:test", (_event, id: unknown) => needOutgoing().sendTest(String(id ?? "")));
+  /* ------------------------------------------- outside agents (MCP) */
+
+  // Claude Code, Claude desktop or Codex reach the running app through `Clowder --mcp-server`.
+  // The page runs each allowed tool against its state (the data lives there), like the Bot API.
+  const outsideCalls = new Map<string, (r: { ok: boolean; text: string; data?: unknown }) => void>();
+  ipcMain.on("outside:answer", (_event, id: unknown, r: { ok?: unknown; text?: unknown; data?: unknown }) => {
+    const done = outsideCalls.get(String(id));
+    if (!done) return;
+    outsideCalls.delete(String(id));
+    let data: unknown;
+    try {
+      // plain data only, and not too much of it
+      data = r?.data === undefined ? undefined : JSON.parse(JSON.stringify(r.data).slice(0, 200_000));
+    } catch {
+      data = undefined;
+    }
+    done({ ok: r?.ok === true, text: typeof r?.text === "string" ? r.text.slice(0, 100_000) : "", ...(data !== undefined ? { data } : {}) });
+  });
+  const outside = worker
+    ? null
+    : new OutsideAgents({
+        dir,
+        log: deps.log,
+        audit: (summary) => record({ kind: "policy", decidedBy: "user", summary }),
+        onActivity: (entry) => broadcast("outside:activity", entry),
+        askPage: (tool, args, client) =>
+          new Promise((resolve) => {
+            const win = mainWindow();
+            if (!win) return resolve({ ok: false, text: "Clowder's window isn't open." });
+            const id = randomUUID();
+            const timer = setTimeout(() => {
+              outsideCalls.delete(id);
+              resolve({ ok: false, text: "Clowder didn't answer in time." });
+            }, 20_000);
+            outsideCalls.set(id, (r) => {
+              clearTimeout(timer);
+              resolve(r);
+            });
+            win.webContents.send("outside:call", id, tool, args, client);
+          }),
+      });
+  void outside?.init();
+  const needOutside = () => {
+    if (!outside) throw new Error("Outside agents work in the desktop app.");
+    return outside;
+  };
+  ipcMain.handle("outside:status", () => outside?.status() ?? { enabled: false, running: false, port: 0 });
+  ipcMain.handle("outside:enable", (_event, on: unknown) => needOutside().setEnabled(on === true));
+  ipcMain.handle("outside:rotate", () => needOutside().rotate());
+  ipcMain.handle("outside:activity", () => outside?.activity() ?? []);
+  // The stdio server is copied out of the app into userData (like the ACP bridge), so Clowder's own
+  // executable can run it as plain Node with ELECTRON_RUN_AS_NODE, packaged or not, and an update
+  // refreshes it. (Electron's main process has no usable stdin on Windows, so a bare
+  // `Clowder --mcp-server` can't serve stdio there; the entries don't rely on it.)
+  const outsideScript = (): string => {
+    const target = path.join(dir, "outside-mcp.cjs");
+    const source = fs.readFileSync(path.join(app.getAppPath?.() ?? process.cwd(), "electron", "outside-mcp.cjs"), "utf8");
+    let current = "";
+    try {
+      current = fs.readFileSync(target, "utf8");
+    } catch {
+      /* not written yet */
+    }
+    if (current !== source) fs.writeFileSync(target, source, { encoding: "utf8", mode: 0o600 });
+    // owner-only even if it was already there (the mode above only applies to a new file);
+    // on Windows the %APPDATA% folder's ACL is what keeps it private
+    try {
+      fs.chmodSync(target, 0o600);
+    } catch {
+      /* Windows */
+    }
+    return target;
+  };
+  if (!worker) {
+    try {
+      outsideScript();
+    } catch (error) {
+      deps.log(`outside agents: couldn't write the MCP server script: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  // the entry other apps get: how to start our stdio server, never a token
+  const installDeps = (): InstallDeps => ({
+    home: os.homedir(),
+    platform: process.platform,
+    appData: process.env.APPDATA,
+    localAppData: process.env.LOCALAPPDATA,
+    entry: { command: process.execPath, args: [outsideScript(), `--user-data=${dir}`], env: { ELECTRON_RUN_AS_NODE: "1", CLOWDER_MCP_ENTRY: "1" } },
+    findClaude: () => findClaudeOnPath(),
+  });
+  const targetArg = (v: unknown): InstallTarget => {
+    if (!INSTALL_TARGETS.includes(v as InstallTarget)) throw new Error("Unknown app.");
+    return v as InstallTarget;
+  };
+  ipcMain.handle("outside:install-preview", (_event, target: unknown) => {
+    needOutside();
+    return planInstall(targetArg(target), installDeps());
+  });
+  ipcMain.handle("outside:install-apply", async (_event, target: unknown, fingerprint: unknown) => {
+    needOutside();
+    const t = targetArg(target);
+    const r = await applyInstall(t, String(fingerprint ?? ""), installDeps());
+    record({ kind: "policy", decidedBy: "user", summary: r.state === "added" ? `Clowder's MCP server added to ${t}` : `Clowder's MCP server was already in ${t}; nothing changed` });
+    return r;
+  });
+
+  // the page raises events where they happen; a failure here never reaches the run
+  ipcMain.on("outgoing:raise", (_event, type: unknown, data: unknown) => {
+    try {
+      if (typeof type !== "string" || !data || typeof data !== "object" || Array.isArray(data)) return;
+      outgoing?.raise(type, data as Record<string, unknown>);
+    } catch (error) {
+      deps.log(`outgoing events: couldn't queue ${String(type).slice(0, 40)}: ${error instanceof Error ? error.message : "error"}`);
+    }
+  });
 
   /* ------------------------------------------- phone monitoring relay */
 
@@ -1186,7 +1350,11 @@ export function registerHost(deps: HostDeps): HostApi {
   ipcMain.handle("host:attach", () => attachRuns());
   ipcMain.handle("host:ack", (_event, runId: string) => ackRun(String(runId)));
   ipcMain.handle("host:cancel", (_event, runId: string) => cancelRun(String(runId)));
-  ipcMain.handle("host:approve", (_event, approvalId: string, ok: boolean, scope?: unknown) => resolveApproval(String(approvalId), ok === true, scope === "window" ? "window" : undefined));
+  // a run the page forced off after it ignored Stop: aborted, its CLI session ended, and dropped from the saved runs
+  ipcMain.handle("host:forget", (_event, runId: string) => forgetRun(String(runId)));
+  // voice head start: the words are final, so a held run may act
+  ipcMain.handle("host:release", (_event, runId: string) => releaseHold(String(runId)));
+  ipcMain.handle("host:approve", (_event, approvalId: string, ok: boolean, scope?: unknown) => resolveApproval(String(approvalId), ok === true, scope === "window" || scope === "mine" ? scope : undefined));
   // how much agents may do in one thread without asking (Full / Semi-governed / Ask each time / No access)
   ipcMain.handle("host:access", (_event, approvalId: unknown, level: unknown) => resolveAccess(String(approvalId), level));
   ipcMain.handle("host:thread-access", (_event, threadId: unknown) => threadAccess(String(threadId)) ?? null);
@@ -1201,6 +1369,9 @@ export function registerHost(deps: HostDeps): HostApi {
     if (decision !== null && !DECISIONS.has(decision)) throw new Error("invalid decision");
     return setRule(String(agentId).slice(0, 80), String(tool).slice(0, 120), decision);
   });
+  // Your domains and numbers: the outbound check never holds a step for these (src/host/outboundMine.ts)
+  ipcMain.handle("perm:mine", () => outboundMineLines());
+  ipcMain.handle("perm:set-mine", (_event, lines: unknown) => setOutboundMine(lines));
 
   /* -------------------------------------------------------------- audit */
 
@@ -1253,6 +1424,8 @@ export function registerHost(deps: HostDeps): HostApi {
     destroyQuickBox();
     privateDesktop.stopPrivateDesktopNow();
     stopBotApi();
+    outgoing?.stop();
+    outside?.stop();
     mobile?.stop();
     devices.stopDevices();
     void stopSync();
@@ -1283,6 +1456,15 @@ export function registerHost(deps: HostDeps): HostApi {
     },
     resumeVoiceListen: () => (worker ? undefined : resumeVoiceListen()),
   };
+}
+
+/** The host name of a cloud desktop's public address (CLOWDER_PUBLIC_URL), for the Bot API's Host check. */
+function publicHostName(url: string | undefined): string | undefined {
+  try {
+    return url?.trim() ? new URL(url.trim()).hostname.toLowerCase() : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function loadDevice(dir: string): { id: string; name: string } {

@@ -4,7 +4,7 @@
  * need nothing extra — the scheduler already asks where each one runs.
  */
 import { isCloud, shouldRunHere } from "../lib/devices";
-import { openBlockers } from "../lib/tasks";
+import { openBlockers, waitingOnAgent } from "../lib/tasks";
 import { getState } from "./store";
 import { isTaskWorking, wakeTask } from "./tasks";
 
@@ -16,7 +16,7 @@ async function pickUp(): Promise<void> {
   const s = getState();
   const now = Date.now();
   for (const t of s.tasks) {
-    if (t.ownerId === "user" || (t.status !== "todo" && t.status !== "in_progress" && !(t.status === "in_review" && t.reviewStage === "agent"))) continue;
+    if (!waitingOnAgent(t)) continue;
     if (isTaskWorking(t.id) || openBlockers(t, s.tasks).length) continue;
     const runOn = t.runOn ?? "any";
     if (runOn === "pc") continue;

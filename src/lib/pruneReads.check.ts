@@ -1,6 +1,7 @@
 /** Run: npx esbuild src/lib/pruneReads.check.ts --bundle --platform=node --format=cjs --outfile=node_modules/.cache/pruneReads.cjs && node node_modules/.cache/pruneReads.cjs. Not part of the app bundle. */
 import assert from "node:assert/strict";
 import { pruneWindowReads } from "./pruneReads";
+import { wrapOutside } from "./outsideData";
 
 const READ_A1 = "Untitled - Notepad\n\n[1] Edit \"Text editor\"\n[2] Button \"Close\"";
 const READ_A2 = "Untitled - Notepad\n\n[1] Edit \"Text editor\" = \"hello\"\n[2] Button \"Close\"";
@@ -82,6 +83,18 @@ const GONE_A = '[An older read of window 5 ("Untitled - Notepad") was removed to
   ];
   pruneWindowReads(messages);
   assert.equal(messages[1]!.output, "[An older read of window 9 was removed to save space. A newer read of the same window comes later: use that one.]");
+}
+
+// a read wrapped in <outside-data>: the note names the window's real title, with no leftover tag
+{
+  const messages: Record<string, unknown>[] = [
+    { type: "function_call", call_id: "a", name: "computer_read", arguments: '{"window":5}' },
+    { type: "function_call_output", call_id: "a", output: wrapOutside(READ_A1, "abcdefghij", "screen") },
+    { type: "function_call", call_id: "b", name: "computer_read", arguments: '{"window":5}' },
+    { type: "function_call_output", call_id: "b", output: wrapOutside(READ_A2, "klmnopqrst", "screen") },
+  ];
+  pruneWindowReads(messages);
+  assert.equal(messages[1]!.output, GONE_A);
 }
 
 console.log("pruneReads: all checks passed");

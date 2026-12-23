@@ -5,7 +5,7 @@ import { formatUsd } from "../lib/pricing";
 import { BOARD_COLUMNS, STATUS_LABEL, STATUS_ORDER, STATUS_TONE, goalOf, goalTasks, openBlockers, rollup, taskCost } from "../lib/tasks";
 import { agentSpend, closeSheet } from "../state/actions";
 import { useApp } from "../state/store";
-import { createGoal, deleteGoal, setBudget, setPaused, setTaskStatus, updateGoal } from "../state/tasks";
+import { acceptProposedTask, createGoal, deleteGoal, dismissProposedTask, setBudget, setPaused, setTaskStatus, updateGoal } from "../state/tasks";
 import type { Bot, Task, TaskStatus } from "../types";
 import { CatAvatar } from "./CatAvatar";
 import { NewTaskDialog, PlanDialog, TaskDetail } from "./TaskDialogs";
@@ -14,7 +14,10 @@ type View = "list" | "board" | "goals";
 
 /** Tasks: owned work, its review, the plans that create it and the goals it serves. */
 export function TasksPage() {
-  const tasks = useApp((s) => s.tasks);
+  const allTasks = useApp((s) => s.tasks);
+  // proposed tasks (from an outside agent) wait in their own strip until you accept them
+  const proposed = allTasks.filter((t) => t.proposed);
+  const tasks = proposed.length ? allTasks.filter((t) => !t.proposed) : allTasks;
   const goals = useApp((s) => s.goals);
   const [view, setView] = useState<View>("list");
   const [openId, setOpenId] = useState<string | null>(null);
@@ -72,6 +75,8 @@ export function TasksPage() {
           </summary>
           <AgentStrip />
         </details>
+
+        {proposed.length > 0 && <ProposedStrip tasks={proposed} />}
 
         {(yours.length > 0 || blocked.length > 0) && view !== "goals" && (
           <div className="flex flex-wrap gap-2">
@@ -135,6 +140,37 @@ export function TasksPage() {
 }
 
 /* ------------------------------------------------------------- pieces */
+
+/** Tasks an outside agent suggested: nothing happens to them until you accept. */
+function ProposedStrip({ tasks }: { tasks: Task[] }) {
+  return (
+    <section aria-label="Proposed tasks" className="shrink-0 space-y-1.5 rounded-[14px] bg-rail p-3 ring-1 ring-white/[0.07]">
+      <p className="text-[12.5px] font-medium text-ink">
+        Proposed <span className="font-normal text-ink-tertiary">· suggested from outside Clowder, waiting for you</span>
+      </p>
+      {tasks.map((t) => (
+        <div key={t.id} className="flex animate-rise-in items-center gap-3 rounded-[11px] bg-card px-3 py-2 ring-1 ring-white/[0.05]">
+          <span className="min-w-0 flex-1">
+            <span className="block truncate text-[13px] text-ink">{t.title}</span>
+            <span className="block truncate text-[11.5px] text-ink-tertiary">
+              From {t.proposed!.by}
+              {t.description ? ` · ${t.description}` : ""}
+            </span>
+          </span>
+          <span className="hidden w-[110px] shrink-0 text-[12px] text-ink-secondary sm:block">
+            <Owner id={t.proposed?.ownerId ?? "user"} />
+          </span>
+          <button type="button" onClick={() => acceptProposedTask(t.id)} className="h-7 rounded-[8px] bg-accent px-2.5 text-[12px] font-medium text-accent-ink transition hover:brightness-110">
+            Accept
+          </button>
+          <button type="button" onClick={() => dismissProposedTask(t.id)} className="h-7 rounded-[8px] px-2.5 text-[12px] text-ink-secondary ring-1 ring-white/[0.1] transition hover:bg-white/[0.06] hover:text-ink">
+            Dismiss
+          </button>
+        </div>
+      ))}
+    </section>
+  );
+}
 
 export function StatusPill({ status, stage }: { status: TaskStatus; stage?: Task["reviewStage"] }) {
   const tone = STATUS_TONE[status];

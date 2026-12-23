@@ -14,7 +14,7 @@ import {
   RotateCcw,
   Split,
   Users,
-  X, ShieldCheck, Volume2, VolumeX, History, Clock, Play, Pause } from "lucide-react";
+  X, ShieldAlert, ShieldCheck, Volume2, VolumeX, History, Clock, Play, Pause } from "lucide-react";
 import { isSpeaking, speak, stopSpeaking } from "../lib/voice";
 import { formatUsd } from "../lib/pricing";
 import { resolveModel } from "../lib/providers";
@@ -43,6 +43,7 @@ import { ResultCard } from "./ResultCard";
 import { resultCardFor } from "../lib/resultCard";
 import { connectionOffers } from "../lib/appConnections";
 import { AppConnectionCard } from "./AppConnectionCard";
+import { withoutWrappers } from "../lib/outsideData";
 
 const GAP_MS = 30 * 60 * 1000;
 
@@ -301,7 +302,8 @@ function Row({ message, thread, bot, grouped }: { message: Message; thread: Thre
     return (
       <div className="group flex animate-msg-in flex-col items-end" data-author="user">
         <div className="max-w-[min(620px,85%)] rounded-[20px] rounded-br-[6px] bg-bubble-user px-4 py-2.5 text-[15px] leading-[1.6] text-ink">
-          <Markdown text={body.text} className="md-compact" />
+          {/* a trigger's payload is wrapped for the model; the user sees it without the wrapper tags */}
+          <Markdown text={withoutWrappers(body.text)} className="md-compact" />
         </div>
         {!message.streaming && <MessageActions message={message} thread={thread} mine />}
       </div>
@@ -363,7 +365,8 @@ function Row({ message, thread, bot, grouped }: { message: Message; thread: Thre
 function MessageActions({ message, thread, mine }: { message: Message; thread: Thread; mine: boolean }) {
   const connections = useApp((s) => s.connections);
   const subThreads = useApp((s) => s.prefs.features.subThreadContext);
-  const text = message.body.kind === "text" ? message.body.text : "";
+  // copied as the user sees it, without <outside-data> wrapper tags
+  const text = message.body.kind === "text" ? withoutWrappers(message.body.text) : "";
   const model = message.model ? resolveModel(message.model, connections).model.label : null;
   return (
     <div className={`mt-0.5 flex h-6 items-center gap-0.5 opacity-0 transition-opacity duration-150 group-hover:opacity-100 focus-within:opacity-100 ${mine ? "pr-1" : "pl-1"}`}>
@@ -580,7 +583,7 @@ function ToolResults({ tools }: { tools: ToolActivity[] }) {
                 {i + 1}. {TOOL_LABELS[t.name] ?? t.name}
                 {t.detail && <span className="ml-1.5 font-mono text-[11px] text-ink-tertiary">{t.detail}</span>}
               </p>
-              <pre className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap break-words font-mono text-[11px] leading-4 text-ink-tertiary">{t.result}</pre>
+              <pre className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap break-words font-mono text-[11px] leading-4 text-ink-tertiary">{withoutWrappers(t.result ?? "")}</pre>
             </li>
           ))}
         </ol>
@@ -663,6 +666,12 @@ function ApprovalCard({ message }: { message: Message }) {
             </div>
           </>
         )}
+        {body.held && (
+          <p className="mt-1.5 flex items-start gap-1.5 text-[12px] leading-[17px] text-[#fcd38a]">
+            <ShieldAlert size={13} className="mt-0.5 shrink-0" />
+            <span className="min-w-0 break-words">Held because: {body.held.reasons.join(" · ")}</span>
+          </p>
+        )}
         {live && body.access && <AccessChoices onPick={(level) => resolveAccess(message.id, level)} />}
         {live && !body.access && (
           <div className="mt-2.5 flex flex-wrap gap-2">
@@ -679,7 +688,17 @@ function ApprovalCard({ message }: { message: Message }) {
                 Allow for this task in this window
               </button>
             )}
-            {canAlwaysAllow(message.id) && (
+            {!!body.held?.allow?.length && (
+              <button
+                type="button"
+                onClick={() => resolveApproval(message.id, true, false, "mine")}
+                title={`Adds ${body.held.allow.join(", ")} to Settings → Permissions → Your domains and numbers, and allows this step`}
+                className="h-8 max-w-full truncate rounded-[8px] px-3 text-[12.5px] text-ink-secondary ring-1 ring-white/[0.08] hover:bg-white/[0.06] hover:text-ink"
+              >
+                Always allow {body.held.allow.join(", ")}
+              </button>
+            )}
+            {canAlwaysAllow(message.id) && !body.held && (
               <button
                 type="button"
                 onClick={() => resolveApproval(message.id, true, true)}

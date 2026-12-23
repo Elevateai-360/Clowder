@@ -13,12 +13,15 @@
  * and the Responses API (function_call / function_call_output).
  */
 
+import { withoutWrappers } from "./outsideData";
+
 const READ_TOOL = "computer_read";
 
 type Result = { window: number; get: () => string; set: (text: string) => void };
 
 function gone(window: number, text: string): string {
-  const title = text.split("\n", 1)[0]!.trim();
+  // the read is wrapped in <outside-data> (src/lib/outsideData.ts): the title is its first line inside
+  const title = withoutWrappers(text).split("\n", 1)[0]!.trim();
   return `[An older read of window ${window}${title ? ` ("${title}")` : ""} was removed to save space. A newer read of the same window comes later: use that one.]`;
 }
 

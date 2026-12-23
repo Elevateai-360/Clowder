@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, Bell, Bug, ChevronDown, ChevronUp, Clipboard, Download, MoreHorizontal, RotateCcw, Search, Star, Timer, X } from "lucide-react";
 import { clearNotices, markNoticesRead } from "../lib/notify";
 import { formatAgo } from "../lib/schedule";
+import { withoutWrappers } from "../lib/outsideData";
 import { newThread, selectThread, toast, updateBot } from "../state/actions";
 import { getState, setUi, useApp } from "../state/store";
 import type { Bot, Message, Thread } from "../types";
@@ -27,7 +28,8 @@ function messageMarkdown(m: Message, thread: Thread): string | null {
               ? `Approval (${b.status}): ${b.summary}`
               : null;
   if (!text?.trim()) return null;
-  return `**${who}** · ${new Date(m.at).toLocaleString()}\n\n${text.trim()}`;
+  // copied and downloaded as the user sees it, without <outside-data> wrapper tags
+  return `**${who}** · ${new Date(m.at).toLocaleString()}\n\n${withoutWrappers(text).trim()}`;
 }
 
 export function threadMarkdown(thread: Thread): string {

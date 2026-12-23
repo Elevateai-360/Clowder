@@ -23,6 +23,10 @@ export interface VoiceTiming {
   /** cloud recognition: how long Groq took, and whether this PC's words were used instead */
   cloudMs?: number;
   cloudFellBack?: boolean;
+  /** voice head start: the request's held run was committed (same words) or dropped */
+  headStart?: "commit" | "drop";
+  /** a committed held run: how long before the text was ready it started */
+  headLeadMs?: number;
 }
 
 const OPTIONAL = ["firstTextMs", "firstWordMs", "firstToolMs", "doneMs", "pillMs"] as const;
@@ -42,6 +46,13 @@ export class TimingRun {
     this.t[`${stage}Ms`] ??= this.now() - this.t.at + this.t.textMs;
   }
 
+  /** The head start's outcome for this request; a committed run also gives how far ahead it started. */
+  head(outcome: "commit" | "drop", leadMs?: number): void {
+    this.t.headStart = outcome;
+    if (outcome === "commit" && leadMs !== undefined) this.t.headLeadMs = leadMs;
+    else delete this.t.headLeadMs;
+  }
+
   result(): VoiceTiming {
     return { ...this.t };
   }
@@ -58,5 +69,7 @@ export function validTiming(raw: unknown): VoiceTiming | null {
   if (o.stage !== "restate" && o.stage !== "act") return null;
   const t: VoiceTiming = { at: o.at, mode: o.mode, model: o.model.slice(0, 120), stage: o.stage, textMs: Math.round(o.textMs) };
   for (const k of OPTIONAL) if (ms(o[k])) t[k] = Math.round(o[k]);
+  if (o.headStart === "commit" || o.headStart === "drop") t.headStart = o.headStart;
+  if (o.headStart === "commit" && ms(o.headLeadMs)) t.headLeadMs = Math.round(o.headLeadMs);
   return t;
 }

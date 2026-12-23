@@ -12,12 +12,13 @@
  * - the endpoint listens on 127.0.0.1 only, on a random port
  * - each ACP session gets its own random token; a request without a known
  *   token is refused, and the token only reaches the bridge through its env
- * - requests from a browser page (an Origin header, or a Host that isn't the
- *   loopback address) are refused, so a website can't reach it
+ * - requests from a browser page (an Origin header, Sec-Fetch-Site saying
+ *   another site, or a Host that isn't the loopback address) are refused, so a
+ *   website can't reach it (src/host/localGuard.ts)
  * - tool calls run through the same permission engine and audit log as a
  *   model agent's (the engine hands this module guarded tools)
  */
-import { randomBytes, timingSafeEqual } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
@@ -25,6 +26,7 @@ import path from "node:path";
 import { app } from "electron";
 import type { ToolOutcome } from "../lib/tools";
 import type { HostTool } from "./tools";
+import { bearerToken, crossSite, loopbackHost, sameToken } from "./localGuard";
 
 const MAX_BODY = 5 * 1024 * 1024;
 
@@ -141,13 +143,15 @@ async function answer(s: McpSessionTools, msg: Rpc): Promise<unknown | null> {
 
 /* ----------------------------------------------------------------- http */
 
+/** Only the bridge script: the loopback address on our port, and nothing a browser page sent. */
+export function bridgeRequest(headers: http.IncomingHttpHeaders, at: number): boolean {
+  return loopbackHost(headers.host, at) && String(headers.host).startsWith("127.0.0.1:") && !crossSite(headers);
+}
+
 function tokenFor(req: http.IncomingMessage): McpSessionTools | undefined {
-  const header = String(req.headers.authorization ?? "");
-  const given = Buffer.from(header.startsWith("Bearer ") ? header.slice(7) : "");
-  for (const [token, s] of sessions) {
-    const known = Buffer.from(token);
-    if (given.length === known.length && timingSafeEqual(given, known)) return s;
-  }
+  const given = bearerToken(req.headers);
+  if (!given) return undefined;
+  for (const [token, s] of sessions) if (sameToken(given, token)) return s;
   return undefined;
 }
 
@@ -157,7 +161,7 @@ function handle(req: http.IncomingMessage, res: http.ServerResponse): void {
     res.end(body === undefined ? undefined : JSON.stringify(body));
   };
   // only the bridge talks to us: no browsers, no other hosts
-  if (req.headers.origin || req.headers.host !== `127.0.0.1:${port}`) return reply(403);
+  if (!bridgeRequest(req.headers, port)) return reply(403);
   if (req.method !== "POST" || req.url !== "/mcp") return reply(405);
   const s = tokenFor(req);
   if (!s) return reply(401);

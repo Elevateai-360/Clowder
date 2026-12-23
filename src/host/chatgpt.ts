@@ -19,9 +19,9 @@
  */
 import crypto from "node:crypto";
 import fs from "node:fs";
-import http from "node:http";
 import path from "node:path";
 import { CHATGPT_BASE_URL, CHATGPT_VAULT_ID } from "../lib/providers";
+import { serveCallback } from "./localGuard";
 
 const ISSUER = "https://auth.openai.com";
 const AUTHORIZE = `${ISSUER}/api/accounts/authorize`;
@@ -349,21 +349,21 @@ export async function signInChatGPT(): Promise<ChatGPTStatus> {
       deps?.log(`chatgpt: signed in${planGranted() ? "" : " (plan usage not granted)"}`);
       return undefined;
     };
-    const server = http.createServer((req, res) => {
-      const at = new URL(req.url ?? "/", REDIRECT);
-      if (at.pathname !== CALLBACK_PATH) {
-        res.writeHead(404, { connection: "close" }).end();
-        return;
-      }
-      res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", connection: "close" });
-      finish(at)
-        .catch((e: unknown) => (e instanceof Error ? e.message : String(e)))
-        .then((message) => {
-          if (message) res.end(page("Sign-in didn't finish", `${escape(message)} You can close this tab and try again in Clowder.`), () => settle(message));
-          else if (!planGranted())
-            res.end(page("Signed in, without your plan", "Clowder wasn't allowed to use your ChatGPT plan. Go back to Clowder to try again or pick another provider."), () => settle());
-          else res.end(page("You're using your ChatGPT plan", "You can close this tab and go back to Clowder."), () => settle());
-        });
+    // replies come from the browser's redirect to this computer and must carry this attempt's state: anything else is
+    // refused without ending the attempt, so a web page can't cancel or hijack it. A reply with the state is the real
+    // one (only the authorize page knows it), so whatever it says ends the attempt.
+    const server = serveCallback({
+      port: CHATGPT_CALLBACK_PORT,
+      path: CALLBACK_PATH,
+      state,
+      refused: (why) => page("Sign-in didn't finish", `${escape(why)} You can close this tab.`),
+      onDone: (message) => settle(message),
+      handle: async (at) => {
+        const message = await finish(at).catch((e: unknown) => (e instanceof Error ? e.message : String(e)));
+        if (message) return { done: true, message, page: page("Sign-in didn't finish", `${escape(message)} You can close this tab and try again in Clowder.`) };
+        if (!planGranted()) return { done: true, page: page("Signed in, without your plan", "Clowder wasn't allowed to use your ChatGPT plan. Go back to Clowder to try again or pick another provider.") };
+        return { done: true, page: page("You're using your ChatGPT plan", "You can close this tab and go back to Clowder.") };
+      },
     });
     const timeout = setTimeout(() => settle("Sign-in timed out. Try again."), SIGN_IN_TIMEOUT);
     pending = { settle };

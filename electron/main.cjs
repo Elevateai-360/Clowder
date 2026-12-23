@@ -2,6 +2,8 @@ const { app, BrowserWindow, clipboard, desktopCapturer, dialog, ipcMain, Menu, n
 const fs = require("node:fs");
 const path = require("node:path");
 const { assertProfileWritable } = require("./profile-storage.cjs");
+// keys out of the startup log (and the crash box): the same helper the host uses
+const { redact } = require("./redact.cjs");
 
 const DEV_URL = process.env.ELECTRON_START_URL ?? "http://127.0.0.1:5211";
 
@@ -13,6 +15,18 @@ if (WORKER) app.disableHardwareAcceleration();
 
 // QA runs can point the app at a throwaway profile so real data is never touched
 if (process.env.TOMBOT_USER_DATA) app.setPath("userData", process.env.TOMBOT_USER_DATA);
+
+// `Clowder --mcp-server`: an outside agent (Claude Code, Claude desktop, Codex) started us as
+// its stdio MCP server. Only that runs: no window, no host, no data move, no tray, and
+// nothing that could stop the real app from starting. It talks to the running app.
+// The entries Settings → Outside agents writes run the same script with ELECTRON_RUN_AS_NODE
+// instead, because Electron's main process gets no usable stdin on Windows; this switch is
+// for hand-made configs on macOS and Linux.
+if (process.argv.includes("--mcp-server")) {
+  if (app.dock) app.dock.hide();
+  require("./outside-mcp.cjs").run({ dir: app.getPath("userData"), version: app.getVersion(), onEnd: () => app.exit(0) });
+  return;
+}
 
 // Tombot was renamed Clowder, which moves the data folder (%APPDATA%\Tombot ->
 // %APPDATA%\Clowder). On first launch, copy agents, chats, settings and the
@@ -55,7 +69,7 @@ try {
 }
 
 function log(message) {
-  const line = `${new Date().toISOString()}  ${message}\n`;
+  const line = `${new Date().toISOString()}  ${redact(message)}\n`;
   try {
     fs.appendFileSync(logFile, line, "utf8");
   } catch {
@@ -65,7 +79,7 @@ function log(message) {
 }
 
 function fatal(error) {
-  const text = error && error.stack ? error.stack : String(error);
+  const text = redact(error && error.stack ? error.stack : String(error));
   log(`FATAL ${text}`);
   try {
     dialog.showErrorBox(
@@ -1094,6 +1108,9 @@ app.on("will-quit", () => {
 // "keep this computer awake for scheduled automations": the page asks while
 // an automation is on and the setting is set; released when it is not
 let awakeBlocker = null;
+// how long nobody has touched the keyboard or mouse (background work vs. someone at the PC)
+ipcMain.handle("power:idle-seconds", () => powerMonitor.getSystemIdleTime());
+
 ipcMain.handle("power:keep-awake", (_event, on) => {
   if (on === true && awakeBlocker === null) awakeBlocker = powerSaveBlocker.start("prevent-app-suspension");
   if (on !== true && awakeBlocker !== null) {

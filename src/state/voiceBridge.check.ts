@@ -7,12 +7,21 @@ import { PillState } from "../host/voicePill";
 type Cb = (x?: never) => void;
 const engine: Record<string, Cb> = {};
 const pills: (PillView | null)[] = [];
-const runs: { runId: string; threadId: string; botId: string; messageId: string; voice?: string }[] = [];
+const runs: { runId: string; threadId: string; botId: string; messageId: string; voice?: string; held?: true; turns?: unknown[] }[] = [];
 const cancelled: string[] = [];
+/** head start: runs the page let go of, runs it acked, timings sent, and what a reload finds in the host */
+const released: string[] = [];
+const acks: string[] = [];
+const timings: Record<string, unknown>[] = [];
+let attachSnaps: unknown[] = [];
+let abortSeq = 1_000_000;
+/** how long the host takes to end a cancelled held run */
+let abortDelay = 5;
 const audits: string[] = [];
 let followUps = 0;
 let hostEvent: (e: object) => void = () => undefined;
 let repeatBack = "relaxed";
+let recognition = "local";
 let sayProgress = true;
 let hasPrint = false;
 let statusPhase = "listening";
@@ -96,10 +105,17 @@ g.window = Object.assign(globalThis, {
     host: {
       onEvent: (cb: typeof hostEvent) => ((hostEvent = cb), () => undefined),
       run: (r: (typeof runs)[number]) => (runs.push(r), Promise.resolve({ status: "accepted" })),
-      cancel: (id: string) => (cancelled.push(id), Promise.resolve()),
+      cancel: (id: string) => {
+        cancelled.push(id);
+        // the host ends a held run it was told to cancel (the other cases send their own "Stopped")
+        const r = runs.find((x) => x.runId === id);
+        if (r?.held) setTimeout(() => hostEvent({ type: "error", aborted: true, message: "Stopped", runId: r.runId, threadId: r.threadId, botId: r.botId, messageId: r.messageId, seq: ++abortSeq }), abortDelay);
+        return Promise.resolve();
+      },
+      release: (id: string) => (released.push(id), Promise.resolve(true)),
       approve: () => Promise.resolve(),
-      ack: () => Promise.resolve(),
-      attach: () => Promise.resolve([]),
+      ack: (id: string) => (acks.push(id), Promise.resolve()),
+      attach: () => Promise.resolve(attachSnaps),
       complete: () => writing.then(() => ({ text: "Shall I do that?", input: 1, output: 1 })),
     },
     naturalVoice: {
@@ -113,7 +129,7 @@ g.window = Object.assign(globalThis, {
       remove: () => Promise.resolve(),
     },
     voiceListen: {
-      get: () => gate.then(() => ({ settings: { strictness: "normal", repeatBack, sayProgress }, status: { voiceprint: hasPrint, phase: statusPhase } })),
+      get: () => gate.then(() => ({ settings: { strictness: "normal", repeatBack, sayProgress, recognition }, status: { voiceprint: hasPrint, phase: statusPhase } })),
       onStatus: on("status"),
       onWake: on("wake"),
       onHeard: on("heard"),
@@ -121,13 +137,14 @@ g.window = Object.assign(globalThis, {
       onStop: on("stop"),
       onPush: on("push"),
       onBarge: on("barge"),
+      onPartial: on("partial"),
       speaking: (on: boolean, text?: string) => void (speakingFlags.push(on), on && text !== undefined && speakingTexts.push(text)),
       followUp: () => {
         followUps++;
         // what openVoiceFollowUp does when the engine is off
         if (muted) setTimeout(() => emit("missed", { followUp: true, at: Date.now() }), 1);
       },
-      timing: () => undefined,
+      timing: (t: Record<string, unknown>) => void timings.push(t),
       pill: (v: PillView | null) => void (pills.push(v), host.page(v)),
     },
   },
@@ -872,6 +889,308 @@ async function main(): Promise<void> {
   await settle();
   repeatBack = "relaxed";
   statusPhase = "listening";
+
+  /* ---- head start: a held run starts at a pause, out of sight; the same words commit it, anything else drops it ---- */
+  const { reattachRuns } = await import("./actions");
+  emit("status", { phase: "listening" });
+  event("error", { aborted: true, message: "Stopped" }); // the request stopped just above
+  await wait(1100);
+  const voiceId = run().threadId;
+  const chiefBot = run().botId;
+  const vt = () => getState().threads[voiceId]!;
+  assert.ok(!getState().running[voiceId], "nothing runs on the voice thread");
+  let pseq = 0;
+  const partial = (text: string) => emit("partial", { text, seq: ++pseq });
+  const mark = () => ({ runs: runs.length, msgs: vt().messages.length, said: spoken.length, usage: getState().usage.length });
+  const textOf = (m: { body: { kind: string; text?: string } }) => (m.body.kind === "text" ? (m.body.text ?? "") : "");
+
+  // partial "open my calendar." → one held run, nothing in the thread, nothing said, not running
+  let b = mark();
+  emit("wake");
+  partial("open my calendar.");
+  await settle();
+  assert.equal(runs.length, b.runs + 1, "one held run");
+  const held1 = run();
+  assert.equal(held1.held, true, "started held");
+  assert.equal(held1.threadId, voiceId);
+  assert.match(JSON.stringify(held1.turns?.at(-1)), /open my calendar/, "the held words are the request");
+  assert.equal(vt().messages.length, b.msgs, "the voice thread is unchanged");
+  assert.ok(!getState().running[voiceId], "a held run isn't shown as running");
+  assert.equal(spoken.length, b.said, "nothing spoken");
+  // heard "open my calendar, thanks" → released, both messages now in the thread, no second run
+  hear("open my calendar, thanks");
+  await settle();
+  assert.deepEqual(released, [held1.runId], "the held run is let go");
+  assert.equal(runs.length, b.runs + 1, "sendVoiceMessage not used: one run in all");
+  const added = vt().messages.slice(b.msgs);
+  assert.deepEqual(added.map((m) => m.author), ["user", "bot"]);
+  assert.equal(textOf(added[0]!), "open my calendar, thanks", "the user's final words");
+  assert.equal(added[0]!.voiceTurn?.stage, "act");
+  assert.equal(added[1]!.id, held1.messageId);
+  assert.ok(getState().running[voiceId], "running once committed");
+  assert.ok(audits.some((a) => a.startsWith("Voice request: open my calendar, thanks")), "audited like any request");
+  done("Your calendar is open.", held1);
+  await settle();
+  assert.deepEqual(spoken.slice(b.said), ["Your calendar is open."]);
+  finish();
+  await settle();
+  const t1 = timings.at(-1)!;
+  assert.equal(t1.headStart, "commit");
+  assert.ok(typeof t1.headLeadMs === "number" && t1.headLeadMs >= 0, "how long before the text it started");
+  emit("missed", { followUp: true, at: Date.now() });
+  await settle();
+
+  // finished while held → nothing said before heard; the reply is said once after the commit
+  b = mark();
+  emit("wake");
+  partial("what's on my calendar today?");
+  await settle();
+  const held2 = run();
+  assert.equal(held2.held, true);
+  done("Two meetings.", held2);
+  await settle();
+  assert.equal(spoken.length, b.said, "a held reply isn't said before the finish");
+  assert.equal(vt().messages.length, b.msgs, "nor shown");
+  assert.equal(getState().usage.length, b.usage, "nor counted yet");
+  hear("what's on my calendar today");
+  await settle();
+  assert.deepEqual(spoken.slice(b.said), ["Two meetings."]);
+  finish();
+  await settle();
+  assert.deepEqual(spoken.slice(b.said), ["Two meetings."], "said once");
+  const reply2 = vt().messages.at(-1)!;
+  assert.equal(reply2.id, held2.messageId);
+  assert.equal(reply2.runDone, true);
+  assert.equal(textOf(reply2), "Two meetings.");
+  assert.equal(getState().usage.length, b.usage + 1, "counted once, on commit");
+  assert.ok(!getState().running[voiceId]);
+  emit("missed", { followUp: true, at: Date.now() });
+  await settle();
+
+  // heard "open my calendar and move the 3pm" → the held run is cancelled without a trace, and a new run gets the full words
+  b = mark();
+  emit("wake");
+  partial("open my calendar.");
+  await settle();
+  const held3 = run();
+  assert.equal(held3.held, true);
+  event("text", { delta: "Opening" }, held3);
+  event("tool", { activity: { id: "h3", name: "computer_read", detail: "Calendar", status: "running" } }, held3);
+  hear("open my calendar and move the 3pm");
+  await settle();
+  await settle();
+  assert.ok(cancelled.includes(held3.runId), "the held run is cancelled");
+  assert.equal(runs.length, b.runs + 2, "a new run");
+  const fresh3 = run();
+  assert.equal(fresh3.held, undefined, "a normal run");
+  assert.match(JSON.stringify(fresh3.turns?.at(-1)), /move the 3pm/);
+  const after3 = vt().messages.slice(b.msgs);
+  assert.deepEqual(after3.map((m) => m.author), ["user", "bot"], "only the new request and its reply");
+  assert.equal(textOf(after3[0]!), "open my calendar and move the 3pm");
+  assert.ok(!vt().messages.some((m) => m.id === held3.messageId), "no trace of the held reply");
+  assert.ok(!after3.some((m) => /Stopped/.test(textOf(m))), "no Stopped.");
+  assert.equal(getState().usage.length, b.usage, "a dropped run isn't counted");
+  assert.deepEqual(released, [held1.runId, held2.runId], "nothing released");
+  done("Moved it to 4pm.", fresh3);
+  await settle();
+  finish();
+  await settle();
+  assert.equal(timings.at(-1)!.headStart, "drop");
+  emit("missed", { followUp: true, at: Date.now() });
+  await settle();
+
+  // the cloud's words differ from this PC's → dropped, and a normal run
+  b = mark();
+  emit("wake");
+  partial("open my calendar.");
+  await settle();
+  const held4 = run();
+  done("Here it is.", held4); // finished while held, then dropped: still nothing of it anywhere
+  await settle();
+  hear("Open my calendar now.");
+  await settle();
+  await settle();
+  assert.ok(cancelled.includes(held4.runId));
+  assert.equal(getState().usage.length, b.usage + 1, "a dropped run that had finished still used tokens: one record");
+  assert.ok(!vt().messages.some((m) => m.id === held4.messageId || /Here it is/.test(textOf(m))), "nor shown");
+  assert.ok(!spoken.slice(b.said).includes("Here it is."), "nor said");
+  assert.equal(runs.length, b.runs + 2);
+  assert.equal(run().held, undefined);
+  assert.equal(textOf(vt().messages[b.msgs]!), "Open my calendar now.");
+  done("Open.");
+  await settle();
+  finish();
+  await settle();
+  emit("missed", { followUp: true, at: Date.now() });
+  await settle();
+
+  // a host slow to end the dropped run: the new run goes after 5 s, and the old one's end changes nothing of it
+  abortDelay = 7000;
+  b = mark();
+  emit("wake");
+  partial("open my calendar.");
+  await settle();
+  const slow = run();
+  hear("open my mail instead");
+  await wait(6000);
+  assert.equal(runs.length, b.runs + 2, "the new run didn't wait for ever");
+  const next = run();
+  assert.equal(next.held, undefined);
+  await wait(1300); // the old run's "Stopped" arrives
+  assert.ok(getState().running[voiceId], "the new run is still running");
+  assert.equal(vt().messages.at(-1)!.id, next.messageId, "and nothing of the old one shows");
+  assert.ok(cancelled.includes(slow.runId));
+  abortDelay = 5;
+  done("Mail is open.", next);
+  await settle();
+  finish();
+  await settle();
+  emit("missed", { followUp: true, at: Date.now() });
+  await settle();
+
+  // missed after a held start → dropped, thread unchanged
+  b = mark();
+  emit("wake");
+  partial("open my calendar.");
+  await settle();
+  const held5 = run();
+  assert.equal(held5.held, true);
+  emit("missed", { followUp: false, at: Date.now() });
+  await settle();
+  assert.ok(cancelled.includes(held5.runId), "dropped");
+  await wait(2100);
+  finish(); // "Sorry, I didn't catch that."
+  await settle();
+  assert.equal(vt().messages.length, b.msgs, "thread unchanged");
+  assert.equal(runs.length, b.runs + 1);
+
+  // not the owner's voice after a held start → dropped
+  hasPrint = true;
+  b = mark();
+  emit("wake");
+  partial("open my calendar.");
+  await settle();
+  const held6 = run();
+  assert.equal(held6.held, true);
+  emit("heard", { text: "open my calendar", seconds: 2, followUp: false, at: Date.now(), voice: "no-match", score: 0.1, endedMs: 400, wakeConfirmed: true });
+  await settle();
+  assert.ok(cancelled.includes(held6.runId), "dropped");
+  assert.match(spoken.at(-1) ?? "", /^Sorry, I only take requests/);
+  finish();
+  await settle();
+  assert.equal(vt().messages.length, b.msgs, "thread unchanged");
+  assert.deepEqual(released, [held1.runId, held2.runId]);
+  hasPrint = false;
+
+  // "stop" (Esc twice) after a held start → dropped
+  emit("wake");
+  partial("open my calendar.");
+  await settle();
+  const held7 = run();
+  assert.equal(held7.held, true);
+  emit("stop");
+  await settle();
+  assert.ok(cancelled.includes(held7.runId), "dropped by a stop");
+  await wait(1100);
+
+  // the Chief goes away mid-sentence → the held run is dropped (on its own thread), and the host is told
+  b = mark();
+  emit("wake");
+  partial("open my calendar.");
+  await settle();
+  const held8 = run();
+  assert.equal(held8.held, true);
+  setState((s) => ({ bots: s.bots.map((b2) => (b2.id === chiefBot ? { ...b2, chief: false } : b2)) }));
+  emit("heard", { text: "open my calendar", seconds: 2, followUp: false, at: Date.now(), voice: "match", score: 0.9, endedMs: 400, wakeConfirmed: true });
+  await settle();
+  assert.ok(cancelled.includes(held8.runId), "dropped though no Chief is left to find the thread by");
+  setState((s) => ({ bots: s.bots.map((b2) => (b2.id === chiefBot ? { ...b2, chief: true } : b2)) }));
+  finish();
+  await settle();
+  assert.equal(vt().messages.length, b.msgs, "thread unchanged");
+  await wait(1100);
+
+  // cloud recognition → a partial starts nothing
+  recognition = "cloud";
+  b = mark();
+  emit("wake");
+  partial("open my calendar.");
+  await settle();
+  assert.equal(runs.length, b.runs, "no held start with cloud recognition");
+  emit("missed", { followUp: false, at: Date.now() });
+  await wait(2100);
+  finish();
+  await settle();
+  recognition = "local";
+
+  // a dropped run's late text: no avatar change, no message anywhere
+  abortDelay = 3000;
+  b = mark();
+  emit("wake");
+  partial("open my calendar.");
+  await settle();
+  const held9 = run();
+  emit("missed", { followUp: false, at: Date.now() });
+  await settle();
+  assert.ok(cancelled.includes(held9.runId));
+  const avatarBefore = getState().avatar[chiefBot];
+  event("text", { delta: "Late words" }, held9);
+  event("tool", { activity: { id: "h9", name: "computer_read", detail: "Calendar", status: "running" } }, held9);
+  await wait(100);
+  assert.equal(getState().avatar[chiefBot], avatarBefore, "the avatar doesn't go to working");
+  assert.notEqual(getState().avatar[chiefBot], "working");
+  assert.ok(!Object.values(getState().threads).some((t) => t.messages.some((m) => /Late words/.test(textOf(m)) || m.id === held9.messageId)), "no message anywhere");
+  await wait(3300);
+  abortDelay = 5;
+  finish();
+  await settle();
+  assert.equal(vt().messages.length, b.msgs);
+
+  // a busy Chief → a partial starts nothing
+  emit("wake");
+  hear("plan my day");
+  await settle();
+  const planning = run();
+  b = mark();
+  emit("wake");
+  partial("open my calendar.");
+  await settle();
+  assert.equal(runs.length, b.runs, "nothing held while the Chief works");
+  emit("stop");
+  event("error", { aborted: true, message: "Stopped" }, planning);
+  await wait(1100);
+
+  // a third different partial → no third held start (two per request)
+  b = mark();
+  emit("wake");
+  partial("open my calendar.");
+  await settle();
+  const first = run();
+  partial("open my calendar and the mail.");
+  await settle();
+  assert.ok(cancelled.includes(first.runId), "the first is dropped");
+  const second = run();
+  assert.equal(runs.length, b.runs + 2, "a second start");
+  assert.equal(second.held, true);
+  partial("open my calendar and the mail and my notes.");
+  await settle();
+  assert.equal(runs.length, b.runs + 2, "no third start");
+  assert.ok(cancelled.includes(second.runId), "the second is dropped too");
+  emit("missed", { followUp: false, at: Date.now() });
+  await wait(2100);
+  finish();
+  await settle();
+  assert.equal(vt().messages.length, b.msgs);
+
+  // after a reload, a held run the host still has is cancelled, never shown
+  b = mark();
+  attachSnaps = [{ runId: "held-snap", threadId: voiceId, botId: chiefBot, messageId: "m-held-snap", meta: { held: true, depth: 0, connectionId: "c", modelId: "m" }, status: "running", seq: 2, text: "Looking", tools: [], approvals: [], startedAt: Date.now() }];
+  await reattachRuns();
+  attachSnaps = [];
+  assert.ok(cancelled.includes("held-snap"), "cancelled");
+  assert.ok(acks.includes("held-snap"), "acked");
+  assert.equal(vt().messages.length, b.msgs, "nothing appended");
+  assert.ok(!getState().running[voiceId]);
 
   // the page goes away: so does the pill
   off2();

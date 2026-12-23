@@ -8,6 +8,7 @@ import { resetLook } from "./components/ThemesSection";
 import { applyTheme, findTheme } from "./lib/themes";
 import { answerWorkspaceActions } from "./state/workspaceActions";
 import { answerBotApi } from "./state/botApiBridge";
+import { answerOutsideAgents } from "./state/outsideAgentsBridge";
 import { answerSlack } from "./state/slackBridge";
 import { answerMobile } from "./state/mobileBridge";
 import { answerVoice } from "./state/voiceBridge";
@@ -183,6 +184,8 @@ export default function App() {
   }, []);
   useEffect(() => startScheduler(), []);
   useEffect(() => startExternalEvents(), []);
+  // what ChatGPT's replies say about the plan, for keeping background work under its share
+  useEffect(() => startPlanWatch(), []);
   useEffect(() => { void recoverMeetingCapture(); }, []);
   useEffect(() => window.desktop?.meetings?.onRequestStop(() => { void stopMeetingCapture().finally(() => window.desktop?.close()); }), []);
   // agents teammates shared with this account
@@ -192,6 +195,8 @@ export default function App() {
   useEffect(() => answerWorkspaceQueries(), []);
   useEffect(() => answerWorkspaceActions(), []);
   useEffect(() => answerBotApi(), []);
+  // Claude Code, Claude desktop or Codex reading, drafting and stopping through our MCP server
+  useEffect(() => answerOutsideAgents(), []);
   useEffect(() => answerSlack(), []);
   // a paired phone follows this desktop and sends decisions back
   useEffect(() => answerMobile(), []);
@@ -433,3 +438,4 @@ export default function App() {
   );
 }
 import { startExternalEvents } from "./state/externalEvents";
+import { startPlanWatch } from "./state/planShare";

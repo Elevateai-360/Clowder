@@ -10,7 +10,7 @@ import type {
   RunSnapshot,
   PluginCandidate,
 } from "./host/protocol";
-import type { VoiceHeard, VoiceListenSettings, VoiceListenStatus, VoiceMissed } from "./lib/voiceListen";
+import type { VoiceHeard, VoiceListenSettings, VoiceListenStatus, VoiceMissed, VoicePartial } from "./lib/voiceListen";
 import type { CreditsStatus, CrewEvent, CrewPlan, CrewRules } from "./lib/crew";
 import type { AgentPayload, SharePart, ShareSummary } from "./lib/agentSnapshot";
 import type { LocalWriteResult, OpenedShare, ReceivedShare } from "./host/share";
@@ -21,6 +21,7 @@ import type { PrivateStatus } from "./host/privateDesktop";
 import type { TailnetPeer, TailscaleStatus } from "./host/tailscale";
 import type { CrewAgentPoll, McpServer, ModelEntry, ProviderConnection } from "./types";
 import type { ChatGPTStatus } from "./host/chatgpt";
+import type { PlanSignal } from "./lib/planShare";
 import type { AppsStatus } from "./host/composio";
 import type { ExternalBatch, ExternalWatchStatus } from "./lib/externalEvents";
 import type { ServiceKey as ServiceKeyInfo } from "./host/serviceKeys";
@@ -113,6 +114,46 @@ export interface BotApiStatus {
   error?: string;
   bots: string[];
   hooks: { hookId: string; automationId: string }[];
+}
+
+export type OutgoingEventType = "run.finished" | "approval.needed" | "task.changed" | "automation.failed";
+
+/** One outgoing-events endpoint as the page sees it: host and path only, never the secret. */
+export interface OutgoingEndpoint {
+  id: string;
+  display: string;
+  events: OutgoingEventType[];
+  includeResult: boolean;
+  enabled: boolean;
+  createdAt: number;
+  pending: number;
+  /** newest first, at most 50 */
+  log: { at: number; event: string; eventId: string; status: "delivered" | "retrying" | "dropped" | "failed"; attempts: number; note?: string }[];
+}
+
+export interface OutsideStatus {
+  enabled: boolean;
+  running: boolean;
+  port: number;
+}
+
+export interface OutsideActivity {
+  at: number;
+  tool: string;
+  args: string;
+  result: "ok" | "failed" | "refused";
+  note?: string;
+  client?: string;
+}
+
+export type OutsideInstallTarget = "claude-code" | "claude-desktop" | "codex";
+
+export interface OutsideInstallPlan {
+  target: OutsideInstallTarget;
+  preview: string;
+  state: "ready" | "already" | "added" | "refused";
+  reason?: string;
+  fingerprint: string;
 }
 
 /** A share this user sent (Share agent). */
@@ -295,7 +336,7 @@ declare global {
         remove: (id: string) => Promise<void>;
       };
       pickFolder?: () => Promise<string | null>;
-      power?: { keepAwake: (on: boolean) => Promise<boolean> };
+      power?: { keepAwake: (on: boolean) => Promise<boolean>; idleSeconds?: () => Promise<number> };
       browser?: {
         state: (key?: string) => Promise<AgentBrowserState>;
         navigate: (url: string, key?: string) => Promise<AgentBrowserState>;
@@ -333,7 +374,7 @@ declare global {
         action: (action: import("./lib/voiceControls").VoiceAction) => Promise<void>;
         onOpenSettings: (cb: () => void) => () => void;
         get: () => Promise<{ settings: VoiceListenSettings; status: VoiceListenStatus }>;
-        set: (patch: { enabled?: boolean; deviceId?: string; deviceLabel?: string; strictness?: VoiceListenSettings["strictness"]; repeatBack?: VoiceListenSettings["repeatBack"]; showPill?: boolean; sounds?: boolean; recognition?: VoiceListenSettings["recognition"]; wakeWord?: boolean; pushToTalk?: boolean; pushToTalkKeys?: string; sayProgress?: boolean; talkOver?: boolean }) => Promise<VoiceListenStatus>;
+        set: (patch: { enabled?: boolean; deviceId?: string; deviceLabel?: string; strictness?: VoiceListenSettings["strictness"]; repeatBack?: VoiceListenSettings["repeatBack"]; showPill?: boolean; sounds?: boolean; recognition?: VoiceListenSettings["recognition"]; wakeWord?: boolean; pushToTalk?: boolean; pushToTalkKeys?: string; sayProgress?: boolean; talkOver?: boolean; headStart?: boolean }) => Promise<VoiceListenStatus>;
         mute: (v: number | "forever" | "unmute") => Promise<void>;
         cancelDownload: () => Promise<void>;
         /** "Try again" after the model download failed */
@@ -356,6 +397,8 @@ declare global {
         onStop: (cb: () => void) => () => void;
         /** the user talked over Chief: stop speaking; onHeard or onMissed follows (with `barged`) */
         onBarge: (cb: () => void) => () => void;
+        /** head start: the words so far at a short pause in a request (wake phrase stripped); onHeard or onMissed follows */
+        onPartial: (cb: (p: VoicePartial) => void) => () => void;
         /** tell the listener Clowder is speaking (and what), so it ignores its own voice */
         speaking: (on: boolean, text?: string) => void;
         /** open the 8 s window for an answer without "Hey Chief" */
@@ -453,7 +496,7 @@ declare global {
       /** export an agent to a readable folder; import one back (null: the picker was cancelled) */
       agentFile?: {
         export: (payload: AgentPayload, parts: SharePart[]) => Promise<{ folder: string; summary: ShareSummary } | null>;
-        open: () => Promise<(OpenedShare & { id: string }) | null>;
+        open: () => Promise<(OpenedShare & { id: string; edited: import("./lib/agentExport").EditedPart[] }) | null>;
         writeLocal: (id: string, botId: string) => Promise<LocalWriteResult>;
         /** open the exported folder in Explorer / Finder */
         reveal: (folder: string) => Promise<void>;
@@ -492,6 +535,7 @@ declare global {
         signOut: () => Promise<ChatGPTStatus & { revoked: boolean }>;
         models: () => Promise<ModelEntry[]>;
         onChange: (fn: (status: ChatGPTStatus) => void) => () => void;
+        onPlan?: (fn: (connectionId: string, signal: PlanSignal) => void) => () => void;
       };
       memory?: {
         info: (botId: string) => Promise<MemoryInfo>;
@@ -541,7 +585,30 @@ declare global {
         publishToTailnet?: (on: boolean) => Promise<TailscaleStatus>;
         onAsk: (fn: (id: string, botId: string, text: string) => void) => () => void;
         onHook: (fn: (id: string, automationId: string, payload: string) => void) => () => void;
-        answer: (id: string, res: { ok: boolean; text: string }) => void;
+        /** `retryAfter`: held back on the ChatGPT plan, seconds until it may go (the API answers 429) */
+        answer: (id: string, res: { ok: boolean; text: string; retryAfter?: number }) => void;
+      };
+      /** signed POSTs to other apps when runs finish, approvals wait, tasks change or automations fail */
+      outgoing?: {
+        list: () => Promise<OutgoingEndpoint[]>;
+        add: (input: { url: string; events: OutgoingEventType[]; includeResult: boolean }) => Promise<{ endpoint: OutgoingEndpoint; secret: string }>;
+        update: (id: string, patch: { enabled?: boolean; events?: OutgoingEventType[]; includeResult?: boolean }) => Promise<OutgoingEndpoint[]>;
+        remove: (id: string) => Promise<OutgoingEndpoint[]>;
+        test: (id: string) => Promise<OutgoingEndpoint["log"][number]>;
+        /** fire and forget: never throws, never waits */
+        raise: (type: OutgoingEventType, data: Record<string, unknown>) => void;
+      };
+      /** Clowder as an MCP server for Claude Code, Claude desktop and Codex (read, draft, stop only) */
+      outside?: {
+        status: () => Promise<OutsideStatus>;
+        enable: (on: boolean) => Promise<OutsideStatus>;
+        rotate: () => Promise<OutsideStatus>;
+        activity: () => Promise<OutsideActivity[]>;
+        onActivity: (fn: (entry: OutsideActivity) => void) => () => void;
+        preview: (target: OutsideInstallTarget) => Promise<OutsideInstallPlan>;
+        apply: (target: OutsideInstallTarget, fingerprint: string) => Promise<OutsideInstallPlan>;
+        onCall: (fn: (id: string, tool: string, args: Record<string, unknown>, client: string) => void) => () => void;
+        answer: (id: string, r: { ok: boolean; text: string; data?: unknown }) => void;
       };
       /** phone monitoring over the Supabase relay (main process does the network) */
       mobile?: {
@@ -596,8 +663,13 @@ declare global {
         attach: () => Promise<RunSnapshot[]>;
         ack: (runId: string) => Promise<void>;
         cancel: (runId: string) => Promise<void>;
+        /** a run forced off after ignoring Stop: aborted, its CLI session ended, dropped from the saved runs */
+        forget?: (runId: string) => Promise<void>;
+        /** voice head start: a held run's words are final, so its waiting steps go on; false for an unknown or unheld run */
+        release: (runId: string) => Promise<boolean>;
         /** `scope: "window"`: "Allow for this task in this window" */
-        approve: (approvalId: string, ok: boolean, scope?: "window") => Promise<boolean>;
+        /** scope "window": Allow for this task in this window; "mine": Always allow the held step's domain or number */
+        approve: (approvalId: string, ok: boolean, scope?: "window" | "mine") => Promise<boolean>;
         access?: (approvalId: string, level: "full" | "semi" | "ask" | "none") => Promise<boolean>;
         threadAccess?: (threadId: string) => Promise<"full" | "semi" | "ask" | "none" | null>;
         setThreadAccess?: (threadId: string, level: "full" | "semi" | "ask" | "none" | null) => Promise<"full" | "semi" | "ask" | "none" | null>;
@@ -628,6 +700,9 @@ declare global {
       permissions?: {
         list: () => Promise<PolicyRule[]>;
         set: (agentId: string, tool: string, decision: Decision | null) => Promise<PolicyRule[]>;
+        /** Your domains and numbers: the outbound check never holds a step for these */
+        mine?: () => Promise<string[]>;
+        setMine?: (lines: string[]) => Promise<string[]>;
       };
       audit?: {
         list: (limit?: number) => Promise<AuditEvent[]>;

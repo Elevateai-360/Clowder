@@ -202,7 +202,44 @@ try {
         ipcRenderer.on("botapi:hook", listener);
         return () => ipcRenderer.removeListener("botapi:hook", listener);
       },
-      answer: (id, res) => ipcRenderer.send("botapi:answer", id, { ok: !!(res && res.ok), text: String((res && res.text) || "") }),
+      answer: (id, res) => ipcRenderer.send("botapi:answer", id, { ok: !!(res && res.ok), text: String((res && res.text) || ""), ...(res && Number.isFinite(res.retryAfter) ? { retryAfter: Number(res.retryAfter) } : {}) }),
+    },
+    // outgoing events: signed POSTs to other apps (the main process keeps the secrets and the queue)
+    outgoing: {
+      list: () => ipcRenderer.invoke("outgoing:list"),
+      add: (input) => ipcRenderer.invoke("outgoing:add", input),
+      update: (id, patch) => ipcRenderer.invoke("outgoing:update", String(id ?? ""), patch),
+      remove: (id) => ipcRenderer.invoke("outgoing:remove", String(id ?? "")),
+      test: (id) => ipcRenderer.invoke("outgoing:test", String(id ?? "")),
+      raise: (type, data) => {
+        try {
+          ipcRenderer.send("outgoing:raise", String(type), data && typeof data === "object" ? data : {});
+        } catch {
+          /* an event that can't be raised never affects the run */
+        }
+      },
+    },
+    // Clowder as an MCP server for outside agents; the page answers each allowed call from its state
+    outside: {
+      status: () => ipcRenderer.invoke("outside:status"),
+      enable: (on) => ipcRenderer.invoke("outside:enable", on === true),
+      rotate: () => ipcRenderer.invoke("outside:rotate"),
+      activity: () => ipcRenderer.invoke("outside:activity"),
+      onActivity: (fn) => {
+        const listener = (_event, entry) => {
+          if (entry && typeof entry === "object") fn(entry);
+        };
+        ipcRenderer.on("outside:activity", listener);
+        return () => ipcRenderer.removeListener("outside:activity", listener);
+      },
+      preview: (target) => ipcRenderer.invoke("outside:install-preview", String(target)),
+      apply: (target, fingerprint) => ipcRenderer.invoke("outside:install-apply", String(target), String(fingerprint ?? "")),
+      onCall: (fn) => {
+        const listener = (_event, id, tool, args, client) => fn(String(id), String(tool), args && typeof args === "object" ? args : {}, String(client || ""));
+        ipcRenderer.on("outside:call", listener);
+        return () => ipcRenderer.removeListener("outside:call", listener);
+      },
+      answer: (id, r) => ipcRenderer.send("outside:answer", String(id), { ok: !!(r && r.ok), text: String((r && r.text) || ""), data: r && r.data }),
     },
     // phone monitoring: pairing a phone, and the page's side of the relay (the main process does the network)
     mobile: {
@@ -258,6 +295,7 @@ try {
     },
     power: {
       keepAwake: (on) => ipcRenderer.invoke("power:keep-awake", on === true),
+      idleSeconds: () => ipcRenderer.invoke("power:idle-seconds"),
     },
     updates: {
       state: () => ipcRenderer.invoke("updates:state"),
@@ -295,7 +333,9 @@ try {
       attach: () => ipcRenderer.invoke("host:attach"),
       ack: (runId) => ipcRenderer.invoke("host:ack", runId),
       cancel: (runId) => ipcRenderer.invoke("host:cancel", runId),
-      approve: (approvalId, ok, scope) => ipcRenderer.invoke("host:approve", approvalId, ok, scope === "window" ? "window" : undefined),
+      forget: (runId) => ipcRenderer.invoke("host:forget", runId),
+      release: (runId) => ipcRenderer.invoke("host:release", runId),
+      approve: (approvalId, ok, scope) => ipcRenderer.invoke("host:approve", approvalId, ok, scope === "window" || scope === "mine" ? scope : undefined),
       access: (approvalId, level) => ipcRenderer.invoke("host:access", approvalId, level),
       threadAccess: (threadId) => ipcRenderer.invoke("host:thread-access", threadId),
       setThreadAccess: (threadId, level) => ipcRenderer.invoke("host:set-thread-access", threadId, level),
@@ -331,6 +371,12 @@ try {
         const handler = (_event, s) => cb(s);
         ipcRenderer.on("chatgpt:changed", handler);
         return () => ipcRenderer.removeListener("chatgpt:changed", handler);
+      },
+      // what ChatGPT's replies said about the plan's usage (headers or a limit reply)
+      onPlan: (cb) => {
+        const handler = (_event, connectionId, signal) => cb(String(connectionId), signal);
+        ipcRenderer.on("chatgpt:plan", handler);
+        return () => ipcRenderer.removeListener("chatgpt:plan", handler);
       },
     },
     // Mac: whether Clowder may use other apps, and opening the System Settings pane for it
@@ -373,6 +419,7 @@ try {
       onStop: (cb) => { const handler = () => cb(); ipcRenderer.on("voice-listen:stop", handler); return () => ipcRenderer.removeListener("voice-listen:stop", handler); },
       onPush: (cb) => { const handler = () => cb(); ipcRenderer.on("voice-listen:push", handler); return () => ipcRenderer.removeListener("voice-listen:push", handler); },
       onBarge: (cb) => { const handler = () => cb(); ipcRenderer.on("voice-listen:barge", handler); return () => ipcRenderer.removeListener("voice-listen:barge", handler); },
+      onPartial: (cb) => { const handler = (_event, p) => cb(p); ipcRenderer.on("voice-listen:partial", handler); return () => ipcRenderer.removeListener("voice-listen:partial", handler); },
       speaking: (on, text) => ipcRenderer.send("voice-listen:speaking", on === true, typeof text === "string" ? text : undefined),
       followUp: () => ipcRenderer.send("voice-listen:follow-up"),
       timing: (t) => ipcRenderer.send("voice-listen:timing", t),
@@ -522,6 +569,9 @@ try {
     permissions: {
       list: () => ipcRenderer.invoke("perm:list"),
       set: (agentId, tool, decision) => ipcRenderer.invoke("perm:set", agentId, tool, decision),
+      // Your domains and numbers (the outbound check)
+      mine: () => ipcRenderer.invoke("perm:mine"),
+      setMine: (lines) => ipcRenderer.invoke("perm:set-mine", lines),
     },
     audit: {
       list: (limit) => ipcRenderer.invoke("audit:list", limit),

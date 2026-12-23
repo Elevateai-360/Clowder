@@ -134,6 +134,15 @@ function find(name: string): ServiceKey | undefined {
   return list().find((r) => r.name.toLowerCase() === want);
 }
 
+/** The one origin a saved key is bound to (the outbound check counts it as the user's for that call), or null. */
+export function keyOrigin(name: string): string | null {
+  try {
+    return find(name)?.origin ?? null;
+  } catch {
+    return null;
+  }
+}
+
 /** A reason the call may not go out, or null. Checked before anything is sent. */
 function refusal(input: Record<string, unknown>, key: ServiceKey | undefined): string | null {
   if (!key) return `No saved key is named "${str(input.key)}".`;

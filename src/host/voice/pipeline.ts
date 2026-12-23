@@ -6,6 +6,7 @@
 
 import { justAnOpening, looksFinished } from "../../lib/endOfSpeech";
 import { BARGE_MIN_SECONDS, bargeVerdict, rememberSpoken } from "../../lib/bargeIn";
+import { MIN_NEW_SPEECH_MS, PAUSE_MS } from "../../lib/headStart";
 import { RELEASE_TAIL_MS } from "../../lib/pushToTalk";
 import { cosine, ENROLL_MIN_SECONDS, ENROLL_SECONDS, MIN_CHECK_SECONDS, VOICE_MATCH, voiceResult, type VoiceResult } from "../../lib/voiceCheck";
 
@@ -13,6 +14,10 @@ export const SAMPLE_RATE = 16000;
 export const FRAME = 1600; // 100 ms
 /** The VAD hands over a segment only after this much silence, so the speech in it ended this long ago. */
 export const VAD_SILENCE_MS = 600;
+/** Frames kept from before a wake (the wake frame included), so a partial's audio holds "Hey Chief" itself:
+ *  the speech running into the wake (at most this many frames), after a few quiet frames at most. */
+export const PREROLL_FRAMES = 20;
+export const PREROLL_QUIET_FRAMES = 3;
 /** The worker's one-time report when a frame isn't a 1600-sample Float32Array. */
 export const AUDIO_FORMAT_ERROR = "Audio frames arrived in an unexpected format.";
 
@@ -48,6 +53,8 @@ export type PipelineEvent =
   | { kind: "push-listening" }
   /** the user talked over the Chief: stop speaking, a request is being collected */
   | { kind: "barge" }
+  /** head start: the words so far, at a short pause (wake phrase stripped); seq starts at 1 per request */
+  | { kind: "partial"; text: string; seq: number }
   | { kind: "heard"; text: string; seconds: number; followUp: boolean; voice: VoiceResult; score: number | null; endedMs: number; wakeConfirmed: boolean; /** the request audio, only while cloud recognition is on */ audio?: Float32Array; /** started by push-to-talk */ pushed?: true; /** started by talking over the Chief */ barged?: true }
   /** heard: the words after a wake, when there were any. Only ever the wake phrase itself: more would be a request */
   | { kind: "nothing"; followUp: boolean; heard?: string; pushed?: true; barged?: true }
@@ -104,6 +111,15 @@ type State =
       push?: { held: boolean; releaseAt: number | null; announced: boolean };
       /** started by talking over the Chief: its own voice starting again must not drop it */
       barge?: true;
+      /** head start: every frame since the start (and the pre-roll before a wake), for partial decodes;
+       *  null when head start was off at the start (no partials for this request) */
+      raw: Float32Array[] | null;
+      /** ms of frames the VAD called speech, and the last such frame (audio ms) */
+      speechMs: number;
+      lastVoiced: number;
+      /** the last partial decode: its raw words, and the speech heard up to it (finish reuses it when nothing came after) */
+      partial: { said: string; speechMs: number } | null;
+      seq: number;
     };
 
 export class Pipeline {
@@ -117,6 +133,11 @@ export class Pipeline {
   private sendAudio = false;
   private wakeWord = true;
   private bargeIn = false;
+  private headStart = false;
+  /** the last frames while listening, so a request started by a wake holds the wake phrase too */
+  private preroll: Float32Array[] = [];
+  /** the pre-roll's last frame was speech: the next quiet frame starts it afresh */
+  private prerollSpeech = false;
   /** the tail of what the Chief has been saying, so its own voice coming back isn't taken for the user */
   private spoken = "";
 
@@ -148,6 +169,12 @@ export class Pipeline {
   /** Talk over the Chief: speech heard while it talks (and isn't its own voice) stops it and becomes a request. */
   setBargeIn(on: boolean): void {
     this.bargeIn = on;
+  }
+
+  /** Head start: decode the words so far at each short pause and report them as a partial. */
+  setHeadStart(on: boolean): void {
+    this.headStart = on;
+    if (!on) this.clearPreroll(); // never prepend frames from before it was off
   }
 
   /** Push-to-talk pressed: collect a request now, without a wake word, until the release (a hold) or silence (a tap). */
@@ -227,14 +254,21 @@ export class Pipeline {
     const s = this.state;
 
     if (s.mode === "listening") {
-      if (this.speaking || t <= this.echoUntil) return this.bargeRules(segments, t);
+      if (this.speaking || t <= this.echoUntil) {
+        this.clearPreroll(); // the Chief's own voice is never part of a request
+        return this.bargeRules(segments, t);
+      }
+      if (this.headStart) this.keepPreroll(frame);
       // segments here ended before the wake: not part of the request
       if (!this.wakeWord) return [];
       if (!this.engines.spotter.accept(frame)) return [];
       this.start(false);
+      (this.state as Extract<State, { mode: "collecting" }>).raw?.push(...this.preroll);
+      this.clearPreroll();
       return [{ kind: "wake" }];
     }
 
+    s.raw?.push(frame.slice());
     for (const seg of segments) {
       s.parts.push(seg);
       s.lastSpeech = t - VAD_SILENCE_MS;
@@ -243,6 +277,8 @@ export class Pipeline {
     if (this.engines.vad.speaking()) {
       s.lastSpeech = t;
       s.endedAt = this.now();
+      s.speechMs += (FRAME / SAMPLE_RATE) * 1000;
+      s.lastVoiced = t;
     }
 
     const heard = s.parts.length > 0;
@@ -257,7 +293,44 @@ export class Pipeline {
       // held: only the release (or the time limit) ends it
       if (s.push.held || s.push.releaseAt !== null) return out;
     }
-    return [...out, ...this.quietRules(s, t, heard)];
+    return [...out, ...this.partialRules(s, t), ...this.quietRules(s, t, heard)];
+  }
+
+  /** Head start: at a short pause after enough new speech, decode everything so far once and report the words. */
+  private partialRules(s: Extract<State, { mode: "collecting" }>, t: number): PipelineEvent[] {
+    // not a talk-over or a reply, and not a held press (push() never gets here for a hold)
+    if (!this.headStart || !s.raw || s.barge || s.followUp || (s.push && (s.push.held || s.push.releaseAt !== null))) return [];
+    if (this.engines.vad.speaking() || t - s.lastVoiced < PAUSE_MS) return [];
+    if (s.speechMs - (s.partial?.speechMs ?? 0) < MIN_NEW_SPEECH_MS) return [];
+    const said = this.engines.transcriber.transcribe(join(s.raw));
+    s.partial = { said, speechMs: s.speechMs };
+    const text = stripWake(said);
+    // a wake the words don't confirm (a TV, a conversation) gives no head start; a press needs no wake phrase
+    if (!text || (!s.push && !hasWake(said))) return [];
+    return [{ kind: "partial", text, seq: ++s.seq }];
+  }
+
+  /** The last partial's words, while no speech has come after it. Not when a wake's partial lacks the wake phrase
+   *  (chatter just before "Hi Chief" hides it): today's decode of the segments then, so heard is no worse. */
+  private reusable(s: Extract<State, { mode: "collecting" }>): string | null {
+    if (!s.partial || s.partial.speechMs !== s.speechMs) return null;
+    if (!s.push && !hasWake(s.partial.said)) return null;
+    return s.partial.said;
+  }
+
+  /** While listening with head start on: the speech running into the next frame, after at most a few quiet frames. */
+  private keepPreroll(frame: Float32Array): void {
+    const voiced = this.engines.vad.speaking();
+    if (!voiced && this.prerollSpeech) this.clearPreroll();
+    this.prerollSpeech = voiced;
+    this.preroll.push(frame.slice());
+    const cap = voiced ? PREROLL_FRAMES : PREROLL_QUIET_FRAMES;
+    while (this.preroll.length > cap) this.preroll.shift();
+  }
+
+  private clearPreroll(): void {
+    this.preroll = [];
+    this.prerollSpeech = false;
   }
 
   /** While the Chief talks: is any finished stretch of speech the user cutting in? Then that speech starts a request. */
@@ -289,7 +362,7 @@ export class Pipeline {
       const quiet = t - s.lastSpeech;
       if (quiet < Math.min(this.times.quietMs, this.times.earlyMs ?? Infinity)) return [];
       const fresh = s.early?.parts !== s.parts.length;
-      if (fresh) s.early = { parts: s.parts.length, text: this.engines.transcriber.transcribe(join(s.parts)) };
+      if (fresh) s.early = { parts: s.parts.length, text: this.reusable(s) ?? this.engines.transcriber.transcribe(join(s.parts)) };
       const said = s.early!.text;
       const rest = stripWake(said);
       // only "Hey Chief" so far: the user is drawing breath, or waiting for the chime
@@ -304,12 +377,13 @@ export class Pipeline {
 
   private start(followUp: boolean): void {
     const t = this.audioMs;
-    this.state = { mode: "collecting", since: t, parts: [], lastSpeech: t, endedAt: this.now(), followUp, early: null };
+    this.state = { mode: "collecting", since: t, parts: [], lastSpeech: t, endedAt: this.now(), followUp, early: null, raw: this.headStart ? [] : null, speechMs: 0, lastVoiced: t, partial: null, seq: 0 };
     this.engines.spotter.reset();
   }
 
   private back(): void {
     this.state = { mode: "listening" };
+    this.clearPreroll();
     this.engines.spotter.reset();
   }
 
@@ -317,7 +391,8 @@ export class Pipeline {
   private finish(s: Extract<State, { mode: "collecting" }>, cut = false): PipelineEvent {
     const audio = join(s.parts);
     this.back();
-    const said = s.early?.parts === s.parts.length ? s.early.text : this.engines.transcriber.transcribe(audio);
+    // the user stopped after a partial: the same words (no second decode); else the early text, else decode now
+    const said = this.reusable(s) ?? (s.early?.parts === s.parts.length ? s.early.text : this.engines.transcriber.transcribe(audio));
     const text = stripWake(said);
     if (!text) return this.nothing(s, said); // "Hey Chief." on its own: nothing to do
     const exact = audio.length / SAMPLE_RATE;

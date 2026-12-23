@@ -9,12 +9,18 @@
  *
  * Off until you turn it on. Keys and secrets are shown once; only their
  * SHA-256 is stored. Each key is limited to 30 requests a minute.
+ *
+ * Only programs reach it (src/host/localGuard.ts): the Host must be this computer's loopback address, its Tailscale
+ * name, or a cloud desktop's public address; browser requests are refused. Agent keys only come in the Authorization
+ * header. Webhook secrets may also come as ?token=, because many apps that send webhooks can only be given an address;
+ * a webhook secret only starts its own automation, and only with the body as data.
  */
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { tailnetCaller } from "./tailscale";
+import { bearerToken, crossSite, hostAllowed, tailnetName } from "./localGuard";
 
 interface Saved {
   enabled: boolean;
@@ -43,6 +49,8 @@ interface Deps {
   log: (line: string) => void;
   /** cloud desktop: listen on every interface at this port, always on (the host adds HTTPS) */
   publicPort?: number;
+  /** cloud desktop: the public address's host name (CLOWDER_PUBLIC_URL); without one, any Host is accepted there */
+  publicHost?: string;
   /** a desktop shares its key and secret hashes so a cloud desktop accepts the same ones */
   onShare?: (shared: { keys: Record<string, string>; hooks: Saved["hooks"] }) => void;
 }
@@ -91,6 +99,7 @@ export function initBotApi(d: Deps): void {
   if (d.publicPort) {
     saved.port = d.publicPort;
     saved.enabled = true;
+    if (!d.publicHost) d.log("bot api: CLOWDER_PUBLIC_URL isn't set, so the Host check is off (any address is accepted)");
   }
   if (saved.enabled) void start();
 }
@@ -114,8 +123,15 @@ function limited(id: string): boolean {
   return list.length > PER_MINUTE;
 }
 
-function send(res: http.ServerResponse, status: number, body: unknown): void {
-  res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" });
+/** `ask` failing with this: the agent is held back (its ChatGPT plan share), answered 429 with Retry-After */
+export class BotApiWait extends Error {
+  constructor(message: string, readonly retryAfter: number) {
+    super(message);
+  }
+}
+
+function send(res: http.ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}): void {
+  res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store", ...headers });
   res.end(JSON.stringify(body));
 }
 
@@ -137,10 +153,6 @@ function readBody(req: http.IncomingMessage): Promise<string> {
   });
 }
 
-function bearer(req: http.IncomingMessage, url: URL): string {
-  const h = String(req.headers.authorization ?? "");
-  return h.toLowerCase().startsWith("bearer ") ? h.slice(7).trim() : (url.searchParams.get("token") ?? "");
-}
 
 /** " from someone@ over Tailscale" when the call came across the tailnet */
 const from = (req: http.IncomingMessage) => {
@@ -148,10 +160,23 @@ const from = (req: http.IncomingMessage) => {
   return who ? ` from ${who} over Tailscale` : "";
 };
 
+/**
+ * The Host names this server answers to: loopback, a Tailscale name (Tailscale Serve keeps the caller's Host), and on a
+ * cloud desktop its public address or a bare IP (the platform's health checks); any, when no public address is
+ * configured there, since it listens publicly on purpose. No website can rebind a Tailscale name or an IP to us.
+ */
+function hostOk(host: string | undefined): boolean {
+  const pub = deps?.publicPort ? (deps.publicHost ?? "").toLowerCase() : "";
+  if (deps?.publicPort && !pub) return true;
+  const ip = (name: string) => /^(\d{1,3}\.){3}\d{1,3}$|^\[[0-9a-f:]+\]$/i.test(name);
+  return hostAllowed(host, { also: (name) => tailnetName(name) || (!!pub && (name === pub || ip(name))) });
+}
+
 async function handle(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
   const url = new URL(req.url ?? "/", "http://127.0.0.1");
-  // only programs on this computer, never a web page in a browser
-  if (req.headers.origin) return send(res, 403, { error: "Browser requests aren't allowed." });
+  if (!hostOk(req.headers.host)) return send(res, 403, { error: "Wrong address." });
+  // only programs, never a web page in a browser (any Origin at all is refused)
+  if (crossSite(req.headers)) return send(res, 403, { error: "Browser requests aren't allowed." });
   if (req.method === "GET" && url.pathname === "/v1/health") return send(res, 200, { ok: true });
   if (req.method !== "POST") return send(res, 405, { error: "Use POST." });
 
@@ -159,7 +184,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
   if (bot) {
     const botId = bot[1]!;
     const hash = saved.keys[botId];
-    if (!hash || !same(sha(bearer(req, url)), hash)) return send(res, 401, { error: "Wrong or missing key." });
+    if (!hash || !same(sha(bearerToken(req.headers)), hash)) return send(res, 401, { error: "Wrong or missing key." });
     if (limited("bot:" + botId)) return send(res, 429, { error: "Too many requests; wait a minute." });
     let text = "";
     try {
@@ -173,6 +198,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
     try {
       return send(res, 200, { reply: await deps!.ask(botId, text.slice(0, 20_000)) });
     } catch (error) {
+      if (error instanceof BotApiWait) return send(res, 429, { error: error.message, retryAfter: error.retryAfter }, { "retry-after": String(error.retryAfter) });
       return send(res, 502, { error: error instanceof Error ? error.message : "The agent couldn't answer." });
     }
   }
@@ -180,7 +206,9 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
   const hook = url.pathname.match(/^\/v1\/hooks\/([\w-]{1,80})$/);
   if (hook) {
     const h = saved.hooks[hook[1]!];
-    if (!h || !same(sha(bearer(req, url)), h.hash)) return send(res, 401, { error: "Wrong or missing secret." });
+    // the one place a secret may come in the address: many webhook senders can't set headers
+    const given = bearerToken(req.headers) || url.searchParams.get("token") || "";
+    if (!h || !same(sha(given), h.hash)) return send(res, 401, { error: "Wrong or missing secret." });
     if (limited("hook:" + hook[1])) return send(res, 429, { error: "Too many requests; wait a minute." });
     let payload = "";
     try {

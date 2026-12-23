@@ -19,15 +19,21 @@ import {
 } from "../lib/voiceConversation";
 import { prepareSpeech, speak, stopSpeaking } from "../lib/voice";
 import { endsSentence, nextToSay, readySentences } from "../lib/speakEarly";
-import type { Bot, Thread } from "../types";
+import type { Bot, Thread, VoiceTurn } from "../types";
+import { heldStartDecision, sameWords } from "../lib/headStart";
 import {
   cancelVoiceWork,
+  commitHeldVoice,
+  dropHeldVoice,
+  heldStartedAt,
+  heldWordsOf,
   isApprovalLive,
   isRunning,
   newThread,
   resolveApproval,
   restateVoiceRequest,
   sendVoiceMessage,
+  startHeldVoice,
   voiceApprovalQuestion,
 } from "./actions";
 import type { ConfirmCategory } from "../lib/voiceRisk";
@@ -97,7 +103,7 @@ export function answerVoice(): () => void {
   let stopped = false;
   /** approval cards waiting to be read out, oldest first, and the one being asked now */
   const cards: string[] = [];
-  const cardInfo = new Map<string, { threadId: string; botId: string; summary: string; preview?: string; confirm?: ConfirmCategory }>();
+  const cardInfo = new Map<string, { threadId: string; botId: string; summary: string; preview?: string; confirm?: ConfirmCategory; held?: string[] }>();
   const questions = new Map<string, string>();
   const seenCards = new Set<string>();
   let asking: string | null = null;
@@ -140,6 +146,88 @@ export function answerVoice(): () => void {
   let timing: { run: TimingRun; done: boolean; spoken: boolean } | null = null;
   /** when the latest request's text arrived, and how long after the end of speech */
   let heardAt = { at: Date.now(), endedMs: 0 };
+
+  /*
+   * Voice head start (docs/superpowers/specs/2026-12-22-voice-head-start-design.md): a partial transcript at a pause
+   * may start a held run; the final words commit it (same words) or drop it.
+   */
+  /** goes up with each wake, press, heard and miss: a partial being looked at for an older request does nothing */
+  let request = 0;
+  /** held starts made for this request, a live one included (two at most) */
+  let heldStarts = 0;
+  /** a held run of this request was dropped: its timing says so */
+  let heldDropped = false;
+  /** the thread the live held run started on: a drop goes there, even if the Chief has changed since */
+  let heldThread: string | null = null;
+  /** partials are dealt with one at a time, and a request's words wait for the last one */
+  let partials: Promise<void> = Promise.resolve();
+
+  /** The voice thread's live held run, if any, ends without a trace. */
+  function dropHeld(): Promise<void> {
+    const id = heldThread;
+    heldThread = null;
+    if (!id || heldWordsOf(id) === null) return Promise.resolve();
+    heldDropped = true;
+    trace("head start: drop");
+    return dropHeldVoice(id);
+  }
+
+  /** A new request is starting (wake, press): anything held from an older one goes. */
+  function newRequest(): void {
+    request++;
+    heldStarts = 0;
+    heldDropped = false;
+    void dropHeld();
+    heldDropped = false;
+  }
+
+  /** The turn a request's words are sent with, as sendVoiceMessage would make it. */
+  function actTurn(chief: Bot, threadId: string, how: RepeatBack = mode): VoiceTurn {
+    const others = busyWith(getState(), chief.id, threadId);
+    return { stage: "act", mode: how, ...(others.length ? { busyWith: others } : {}) };
+  }
+
+  /** A pause in what the user is saying: start, keep or drop a held run on the words so far. */
+  async function headStart(text: string, req: number): Promise<void> {
+    const settings = await voiceApi.get().then(
+      (v) => ({ on: v.settings.headStart !== false, cloud: v.settings.recognition === "cloud", repeatBack: v.settings.repeatBack ?? ("strict" as RepeatBack) }),
+      () => ({ on: false, cloud: false, repeatBack: mode }),
+    );
+    if (stopped || req !== request) return;
+    const s = getState();
+    const chief = chiefOf(s);
+    if (!chief) {
+      await dropHeld();
+      return;
+    }
+    const thread = voiceThreadOf(s, chief.id);
+    // the Chief changed since the held run started: it goes
+    if (heldThread && heldThread !== thread?.id) await dropHeld();
+    if (stopped || req !== request) return;
+    const decision = heldStartDecision({
+      text,
+      enabled: settings.on,
+      cloud: settings.cloud,
+      engineChief: !!chief.engine,
+      busy: isRunning(s, thread?.id),
+      queued: !!thread?.queue?.length && !thread.queuePaused,
+      awaitingAnswer: conv.awaiting !== "none",
+      starts: heldStarts,
+      liveWords: thread ? heldWordsOf(thread.id) : null,
+    });
+    trace("head start", decision, { starts: heldStarts });
+    if (decision === "drop" || decision === "drop-and-start") await dropHeld();
+    if (decision !== "start" && decision !== "drop-and-start") return;
+    if (stopped || req !== request) return;
+    const threadId = voiceThreadId(chief);
+    heldStarts++;
+    heldThread = threadId;
+    const started = await startHeldVoice(threadId, text, actTurn(chief, threadId, settings.repeatBack));
+    if (!started) {
+      if (heldThread === threadId) heldThread = null;
+      if (req === request) heldStarts--;
+    }
+  }
 
   function startTiming(chief: Bot, stage: "restate" | "act"): void {
     flushTiming();
@@ -340,7 +428,8 @@ export function answerVoice(): () => void {
     showPillSoon();
   }
 
-  function feed(ev: ConvEvent): void {
+  /** Returns the actions it starts. */
+  function feed(ev: ConvEvent): ConvAction[] {
     const r = nextStep(conv, ev);
     trace("feed", conv.awaiting, ev, "→", r.state.awaiting, r.actions);
     if (conv.awaiting === "approval" && r.state.awaiting !== "approval") asking = null;
@@ -348,7 +437,7 @@ export function answerVoice(): () => void {
     conv = r.state;
     if (!r.actions.length) {
       nextCard();
-      return;
+      return r.actions;
     }
     // in order ("approve" then "Okay, going ahead."), and no new card until they're done
     running++;
@@ -365,6 +454,7 @@ export function answerVoice(): () => void {
         showPillSoon();
       }
     })();
+    return r.actions;
   }
 
   function voiceThreadId(chief: Bot): string {
@@ -385,6 +475,28 @@ export function answerVoice(): () => void {
         interrupt("send");
         stopSpeaking(); // also between sentences: what was made ahead for the last reply isn't wanted
         startTiming(chief, a.stage === "restate" ? "restate" : "act");
+        // a held start still being made settles first; then the held run is committed (same words) or dropped
+        const stopsBefore = stops;
+        await partials;
+        if (stopped || stops !== stopsBefore) return;
+        const heldWords = heldWordsOf(threadId);
+        if (heldWords !== null && a.stage === "act" && sameWords(heldWords, a.text)) {
+          const startedAt = heldStartedAt(threadId) ?? heardAt.at;
+          timing?.run.head("commit", Math.max(0, heardAt.at - startedAt));
+          if (commitHeldVoice(threadId, a.text, actTurn(chief, threadId), { fresh: a.fresh, note: requestNote })) {
+            heldDropped = false;
+            heldThread = null;
+            // what the held run did before the words were ready counts from now
+            const reply = getState().threads[threadId]?.messages.at(-1);
+            if (reply?.author === "bot" && reply.body.kind === "text" && reply.body.text) markTiming("firstText");
+            if (reply?.author === "bot" && reply.tools?.length) markTiming("firstTool");
+            return;
+          }
+        }
+        await dropHeld(); // also a held run left on another thread by a Chief that has changed
+        if (stopped || stops !== stopsBefore) return;
+        if (heldDropped) timing?.run.head("drop");
+        heldDropped = false;
         if (a.stage === "restate") {
           restating = stops;
           await restateVoiceRequest(threadId, a.text, requestNote);
@@ -462,6 +574,7 @@ export function answerVoice(): () => void {
     const s = getState();
     const chief = chiefOf(s);
     const thread = chief && voiceThreadOf(s, chief.id);
+    void dropHeld();
     // its cards close with it: that isn't the user clicking Deny, so nothing is said about them
     cards.length = 0;
     cardInfo.clear();
@@ -485,7 +598,7 @@ export function answerVoice(): () => void {
     trace("ask card", id, { again });
     let question = questions.get(id);
     if (!question) {
-      question = await voiceApprovalQuestion(info.botId, info.summary, info.preview, info.confirm);
+      question = await voiceApprovalQuestion(info.botId, info.summary, info.preview, info.confirm, info.held);
       questions.set(id, question);
     }
     if (asking !== id || stopped) return; // answered on screen while the question was being written
@@ -553,7 +666,7 @@ export function answerVoice(): () => void {
         const live = m.body.status === "pending" && isApprovalLive(m.id);
         if (live && !seenCards.has(m.id)) {
           seenCards.add(m.id);
-          cardInfo.set(m.id, { threadId: t.id, botId: m.body.botId, summary: m.body.summary, preview: m.body.preview, confirm: m.body.confirm });
+          cardInfo.set(m.id, { threadId: t.id, botId: m.body.botId, summary: m.body.summary, preview: m.body.preview, confirm: m.body.confirm, ...(m.body.held ? { held: m.body.held.reasons } : {}) });
           cards.push(m.id);
           trace("card queued", m.id, m.body.summary.slice(0, 60));
         } else if (!live && seenCards.has(m.id) && cardInfo.has(m.id)) {
@@ -699,6 +812,7 @@ export function answerVoice(): () => void {
   }
 
   const onKey = (e: KeyboardEvent) => {
+    if (e.key === "Escape") void dropHeld();
     if (e.key !== "Escape" || !current) return;
     interrupt("esc");
     feed({ kind: "interrupted" });
@@ -733,23 +847,27 @@ export function answerVoice(): () => void {
     requestVoice = g.requestVoice;
     answerNote = answerNoteFor(conv.awaiting === "approval", voice, h.score, check.hasPrint);
     if (g.note !== undefined && g.kind === "pass") requestNote = g.note;
-    if (g.kind === "sayAgain") return feed({ kind: "sayAgain", confirmed: h.wakeConfirmed });
-    if (g.kind === "notOwner") return feed({ kind: "notOwner", line: "" }); // a card: asked once more, then left on screen
+    // the request ends without its words being sent: a held run on them goes
+    if (g.kind !== "pass") void dropHeld();
+    if (g.kind === "sayAgain") return void feed({ kind: "sayAgain", confirmed: h.wakeConfirmed });
+    if (g.kind === "notOwner") return void feed({ kind: "notOwner", line: "" }); // a card: asked once more, then left on screen
     if (g.kind === "needsTap") {
       asking = null;
-      return feed({ kind: "needsTap" }); // the card stays on screen for a tap
+      return void feed({ kind: "needsTap" }); // the card stays on screen for a tap
     }
     if (g.kind === "refuse") {
       const s = getState();
       const chief = chiefOf(s);
       const threadId = (chief && voiceThreadOf(s, chief.id)?.id) ?? "voice";
       void window.desktop?.audit?.voice({ threadId, summary: "Voice request: " + h.text + " " + g.note, outcome: "denied" }).catch(() => undefined);
-      return feed({ kind: "notOwner", line: refusalLine(s.prefs.displayName) });
+      return void feed({ kind: "notOwner", line: refusalLine(s.prefs.displayName) });
     }
-    feed({ kind: "heard", text: h.text, followUp, mode, wakeConfirmed: h.wakeConfirmed });
+    const acts = feed({ kind: "heard", text: h.text, followUp, mode, wakeConfirmed: h.wakeConfirmed });
+    if (!acts.some((x) => x.kind === "send")) void dropHeld(); // a stop, an answer, or words that aren't a request
   }
 
   const offWake = api.onWake(() => {
+    newRequest();
     clearTimeout(flashTimer);
     pill.flash = null;
     pill.collecting = !current; // a wake just as a reply starts: the engine drops it
@@ -761,6 +879,7 @@ export function answerVoice(): () => void {
   // of it is dropped; anything else waits until the press is heard (or nothing was said). Work carries on.
   // Talking over Chief is the same: the engine heard the user cut in and is collecting the rest of it.
   const cutIn = (why: string) => {
+    newRequest();
     clearTimeout(flashTimer);
     pill.flash = null;
     if (current) {
@@ -785,6 +904,9 @@ export function answerVoice(): () => void {
     if (s.phase === "listening") return;
     // on a change of phase only: with push-to-talk only (or muted) a press is heard without "listening"
     if (s.phase !== was) {
+      // nothing more of this request is coming
+      request++;
+      void dropHeld();
       pressHeld = false;
       const waiting = pill.replyWindow;
       if (pill.collecting || waiting) pillHeard();
@@ -804,6 +926,9 @@ export function answerVoice(): () => void {
     () => undefined,
   );
   const offHeard = api.onHeard((h) => {
+    // the final words: partials still on their way are too late
+    request++;
+    heldStarts = 0;
     pillHeard();
     pill.heard = h.text;
     pill.deciding = true;
@@ -811,6 +936,7 @@ export function answerVoice(): () => void {
     heardAt = { at: Date.now(), endedMs: h.endedMs };
     if (!chiefOf(getState())) {
       pill.deciding = false;
+      void dropHeld();
       void say(SAY.noChief);
       return;
     }
@@ -836,6 +962,8 @@ export function answerVoice(): () => void {
       });
   });
   const offMissed = api.onMissed((m) => {
+    request++;
+    void dropHeld();
     if (m.pushed || m.barged) pressHeld = false;
     pillHeard();
     if (!m.followUp) flash("missed"); // a reply window that passes unused is not a miss
@@ -849,6 +977,14 @@ export function answerVoice(): () => void {
     feed({ kind: "missed", followUp: m.followUp });
     showPill(true);
   });
+  const offPartial =
+    api.onPartial?.((p) => {
+      if (stopped) return;
+      pill.heard = p.text;
+      showPill(true);
+      const req = request;
+      partials = partials.then(() => headStart(p.text, req)).catch(() => undefined);
+    }) ?? (() => undefined);
   const offStop = api.onStop(() => {
     pressHeld = false;
     pillHeard();
@@ -866,6 +1002,7 @@ export function answerVoice(): () => void {
   showPill(true);
 
   return () => {
+    void dropHeld();
     stopped = true;
     clearTimeout(flashTimer);
     clearTimeout(pillTimer);
@@ -879,6 +1016,7 @@ export function answerVoice(): () => void {
     window.removeEventListener("keydown", onKey);
     offHeard();
     offMissed();
+    offPartial();
     offStore();
     for (const t of timers) clearTimeout(t);
     clearInterval(progressTimer);

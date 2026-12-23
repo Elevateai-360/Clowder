@@ -27,9 +27,10 @@ import type { ProviderConnection } from "../types";
 import { DEFAULT_PUSH_KEYS, acceleratorKeys, engineWanted, keysLabel, micWanted, pushKeysProblem } from "../lib/pushToTalk";
 import { PushController } from "./voice/pushController";
 import { PushKeys } from "./pushKeys";
-import { LISTENING_MESSAGE, type VoiceHeard, type VoiceListenPhase, type VoiceListenSettings, type VoiceListenStatus, type VoiceMissed } from "../lib/voiceListen";
+import { LISTENING_MESSAGE, type VoiceHeard, type VoiceListenPhase, type VoiceListenSettings, type VoiceListenStatus, type VoiceMissed, type VoicePartial } from "../lib/voiceListen";
+import { voiceModeChanged } from "./tighten";
 
-export type { VoiceHeard, VoiceListenPhase, VoiceListenSettings, VoiceListenStatus, VoiceMissed } from "../lib/voiceListen";
+export type { VoiceHeard, VoiceListenPhase, VoiceListenSettings, VoiceListenStatus, VoiceMissed, VoicePartial } from "../lib/voiceListen";
 export { PARAKEET_MB } from "../lib/voiceListen";
 
 /* ------------------------------------------------------------------ pure */
@@ -53,6 +54,7 @@ export function validVoiceSettings(raw: unknown): VoiceListenSettings {
     sayProgress: o.sayProgress !== false,
     riskJudge: o.riskJudge !== false,
     talkOver: o.talkOver !== false,
+    headStart: o.headStart !== false,
   };
 }
 
@@ -108,6 +110,22 @@ export function nextVoiceSettings(before: VoiceListenSettings, patch: Partial<Vo
   const next = validVoiceSettings({ ...before, ...patch });
   if (next.enabled && !before.enabled) next.muteUntil = 0;
   return next;
+}
+
+/** The switches the worker keeps: all of them on ready (before = null), else only the ones that changed. */
+export function settingMessages(before: VoiceListenSettings | null, now: VoiceListenSettings): ToWorker[] {
+  const out: ToWorker[] = [];
+  if (!before || now.wakeWord !== before.wakeWord) out.push({ type: "wake-word", on: now.wakeWord });
+  if (!before || now.talkOver !== before.talkOver) out.push({ type: "barge-in", on: now.talkOver });
+  if (!before || now.headStart !== before.headStart) out.push({ type: "head-start", on: now.headStart });
+  return out;
+}
+
+/** Head start: hand a worker's partial words to the page. True when the message was a partial. */
+export function forwardPartial(m: FromWorker, d: { onPartial?: (p: VoicePartial) => void } | null): boolean {
+  if (m.type !== "partial") return false;
+  d?.onPartial?.({ text: m.text, seq: m.seq });
+  return true;
 }
 
 export const CLOUD_LIMIT_MS = 1500;
@@ -284,6 +302,8 @@ interface Deps {
   onPush?: () => void;
   /** the user talked over Chief: stop speaking, a request is being collected */
   onBarge?: () => void;
+  /** head start: the words so far, at a short pause in a request */
+  onPartial?: (p: VoicePartial) => void;
 }
 
 const SHORTCUT = "CommandOrControl+Alt+M";
@@ -694,8 +714,7 @@ function launch(d: Deps): void {
       sentWords = ""; // a new worker has no list yet
       sendWords();
       sendAudioSetting();
-      toWorker({ type: "wake-word", on: settings.wakeWord });
-      toWorker({ type: "barge-in", on: settings.talkOver });
+      for (const msg of settingMessages(null, settings)) toWorker(msg);
       refreshStartApps();
       if (speaking) toWorker({ type: "speaking", on: true });
       armWatchdog();
@@ -710,6 +729,8 @@ function launch(d: Deps): void {
       refreshStartApps();
       playChime("wake");
       deps?.onWake();
+    } else if (forwardPartial(m, deps)) {
+      // the page decides whether to start a held run on these words
     } else if (m.type === "barge") {
       // no chime: Chief going quiet is the sign it is listening (a chime would talk over the user)
       pillWake();
@@ -1004,16 +1025,18 @@ function armMuteTimer(): void {
   muteTimer = undefined;
   if (settings.enabled && settings.muteUntil > 0) {
     const ms = settings.muteUntil - Date.now();
+    // checked at least once a minute against the clock: a sleep in between must not keep the microphone muted past its time
     muteTimer = setTimeout(
       () => {
         if (suspended) return;
-        if (settings.muteUntil > 0 && settings.muteUntil <= Date.now()) {
+        if (settings.muteUntil > Date.now()) return armMuteTimer();
+        if (settings.muteUntil > 0) {
           settings = { ...settings, muteUntil: 0 };
           save();
         }
         evaluate();
       },
-      Math.max(0, Math.min(ms, 2 ** 31 - 1)) + 50,
+      Math.max(0, Math.min(ms, 60_000)) + 50,
     );
     muteTimer.unref?.();
   }
@@ -1116,6 +1139,8 @@ export async function setVoiceListenSettings(patch: Partial<VoiceListenSettings>
   if (!deps) return voiceListenStatus();
   const before = settings;
   settings = nextVoiceSettings(before, patch);
+  // Relaxed → Strict: "Allow for this task in this window" grants end at once (spec 2026-12-22-outbound-check-design)
+  voiceModeChanged(before.repeatBack, settings.repeatBack);
   const deviceChanged = settings.deviceId !== before.deviceId || settings.deviceLabel !== before.deviceLabel;
   if ((settings.enabled && !before.enabled) || deviceChanged) {
     failed = null;
@@ -1130,8 +1155,7 @@ export async function setVoiceListenSettings(patch: Partial<VoiceListenSettings>
   }
   save();
   if (settings.recognition !== before.recognition) sendAudioSetting();
-  if (settings.wakeWord !== before.wakeWord && workerReady) toWorker({ type: "wake-word", on: settings.wakeWord });
-  if (settings.talkOver !== before.talkOver && workerReady) toWorker({ type: "barge-in", on: settings.talkOver });
+  if (workerReady) for (const msg of settingMessages(before, settings)) toWorker(msg);
   // turned off mid-press: the request is dropped and the mic closes
   if (!settings.enabled || !settings.pushToTalk || (before.wakeWord && !settings.wakeWord) || settings.pushToTalkKeys !== before.pushToTalkKeys) cancelPush(true);
   if (deviceChanged && worker) stopEngine();

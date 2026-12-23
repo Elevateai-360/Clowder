@@ -105,6 +105,9 @@ export interface RunRequest {
   voice?: "chief" | "teammate";
   /** voice runs: the fast model that judges unclear steps, and the user's spoken request (src/lib/riskJudge.ts) */
   riskJudge?: RiskJudgeReq;
+  /** voice head start: started on a partial transcript. Reads that need no card go ahead; every other step waits
+   *  until the page calls host.release (src/host/hold.ts). Ignored for CLI-engine runs. */
+  held?: true;
   threadId: string;
   botId: string;
   /** the agent's name, shown to other runs waiting for the screen */
@@ -119,6 +122,12 @@ export interface RunRequest {
   modelId: string;
   system: string;
   turns: ChatTurn[];
+  /** the user's own messages in this thread (only what they typed, without an automation's data): what they write
+   *  counts as theirs to send (src/lib/outboundCheck.ts). Without it, nothing does. */
+  own?: string[];
+  /** what the user wrote as instructions: the agent's own, About me and Rules for every agent. Counts as theirs to
+   *  send; the rest of the system prompt (memory, lessons, teammates' messages) doesn't. */
+  ownInstructions?: string;
   thinking: ThinkingLevel;
   tools: {
     /** Pure-text requests must not discover or execute any tools, including app brokers. */
@@ -171,6 +180,9 @@ export interface ApprovalRequest {
   confirm?: ConfirmCategory;
   /** an acting screen_* step's working window: the card offers "Allow for this task in this window" */
   window?: { handle: number; title: string };
+  /** the outbound check held this step: why ("link to evil.com isn't one of yours"), and what "Always allow" would add,
+   *  as the card names it (a number by its last 4 digits) */
+  held?: { reasons: string[]; allow?: string[] };
 }
 
 /** How much an agent may do in one thread without asking, chosen once per thread. */
@@ -223,7 +235,8 @@ export type HostEvent =
   | (ApprovalRequest & { seq: number })
   | { type: "approval-closed"; runId: string; seq: number; approvalId: string; ok: boolean }
   | { type: "done"; runId: string; seq: number; result: RunResult }
-  | { type: "error"; runId: string; seq: number; message: string; detail?: string; aborted?: boolean }
+  /** `acted`: the acting steps (sends, writes, actions) that ran before it failed; the page never retries such a run */
+  | { type: "error"; runId: string; seq: number; message: string; detail?: string; aborted?: boolean; acted?: string[] }
   /** the voice risk judge was asked: its tokens, for usage and monthly limits (not kept in the snapshot) */
   | { type: "risk-check"; runId: string; seq: number; connectionId: string; model: string; input: number; output: number };
 
@@ -247,7 +260,7 @@ export interface RunSnapshot {
   tools: ToolActivity[];
   approvals: ApprovalRequest[];
   result?: RunResult;
-  error?: { message: string; detail?: string };
+  error?: { message: string; detail?: string; acted?: string[] };
   startedAt: number;
   endedAt?: number;
 }

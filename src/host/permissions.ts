@@ -10,6 +10,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { record } from "./audit";
 import { evaluate, THREAD_ACCESS, type Decision, type PolicyCheck, type PolicyRule, type ThreadAccess } from "./protocol";
+import { tighterAccess, tighterDecision, tightened } from "./tighten";
 
 let file = "";
 let rules: PolicyRule[] = [];
@@ -51,6 +52,8 @@ export function setThreadAccess(threadId: string, level: ThreadAccess | null, ag
   fs.renameSync(tmp, accessFile);
   if (before !== (level ?? undefined))
     record({ kind: "policy", agentId, decidedBy: "user", summary: level ? `Thread access set: ${LABEL[level]}${before ? ` (was ${LABEL[before]})` : ""}` : "Thread access cleared" });
+  // lowered: "Allow for this task in this window" grants end at once
+  if (tighterAccess(before, level ?? undefined)) tightened("a thread's access was lowered");
   return threadAccess(threadId);
 }
 
@@ -101,9 +104,12 @@ export function check(agentId: string, tool: string): PolicyCheck {
 export function setRule(agentId: string, tool: string, decision: Decision | null): PolicyRule[] {
   if (typeof agentId !== "string" || typeof tool !== "string" || !agentId || !tool) throw new Error("invalid rule");
   const before = rules.find((r) => r.agentId === agentId && r.tool === tool);
+  const was = check(agentId, tool).decision;
   rules = rules.filter((r) => !(r.agentId === agentId && r.tool === tool));
   if (decision) rules.push({ id: randomUUID(), agentId, tool, decision, createdAt: Date.now() });
   save();
+  // stricter than before (ask or deny, or an allow removed): "Allow for this task in this window" grants end at once
+  if (tighterDecision(was, check(agentId, tool).decision)) tightened("a Permissions rule got stricter");
   record({
     kind: "policy",
     agentId: agentId === "*" ? undefined : agentId,

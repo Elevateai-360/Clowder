@@ -7,7 +7,7 @@ import { closeSheet, createBot, openSheet, setChief, sideComplete, toast, uid, u
 import { getState, useApp } from "../state/store";
 import { chiefOf } from "../state/voiceBridge";
 import { exportAgentToFolder, importAgentFromFile } from "../state/sharing";
-import { DESCRIBE_MAX, DESCRIBE_MIN, DESCRIBE_SYSTEM, describePrompt, parseDescribed, ROLE_TEMPLATES, suggestedTemplates, type Described } from "../lib/roleTemplates";
+import { DESCRIBE_MAX, DESCRIBE_MIN, DESCRIBE_SYSTEM, describePrompt, parseDescribed, ROLE_TEMPLATES, suggestedTemplates, workSuggestions, type Described } from "../lib/roleTemplates";
 import { creditsAvailable } from "../lib/crew";
 import { useCrewPlan } from "../state/crew";
 import { CatAvatar } from "./CatAvatar";
@@ -37,8 +37,13 @@ function RoleStart({ onPick }: { onPick: (d: Described) => void }) {
   const bots = useApp((s) => s.bots);
   const appStatus = useApp((s) => s.appStatus);
   const connected = (appStatus?.accounts ?? []).filter((a) => a.status === "ACTIVE").map((a) => a.appId);
-  const suggested = suggestedTemplates(connected, bots.map((b) => b.role ?? ""));
-  const others = ROLE_TEMPLATES.filter((t) => !suggested.includes(t));
+  const roles = bots.map((b) => b.role ?? "");
+  const suggested = suggestedTemplates(connected, roles);
+  // read once when the sheet opens: the user's own recent requests, matched on this PC
+  const [workOnOpen] = useState(() => workSuggestions(Object.values(getState().threads), roles, Date.now()));
+  // apps can finish loading after the sheet opens: a template shows in one row only
+  const fromWork = workOnOpen.filter((w) => !suggested.includes(w.template));
+  const others = ROLE_TEMPLATES.filter((t) => !suggested.includes(t) && !fromWork.some((w) => w.template === t));
   const [describing, setDescribing] = useState(false);
   const [job, setJob] = useState("");
   const [busy, setBusy] = useState(false);
@@ -58,8 +63,8 @@ function RoleStart({ onPick }: { onPick: (d: Described) => void }) {
     toast("Filled in from your description. Check it, then create the agent.");
   };
 
-  const chip = (t: Described & { id: string }, accent = false) => (
-    <button key={t.id} type="button" onClick={() => onPick(t)} className={accent ? "lift rounded-full bg-accent/10 px-3 py-1 text-[12px] text-ink ring-1 ring-accent/40 hover:bg-accent/15" : CHIP}>
+  const chip = (t: Described & { id: string }, accent = false, title?: string) => (
+    <button key={t.id} type="button" title={title} onClick={() => onPick(t)} className={accent ? "lift rounded-full bg-accent/10 px-3 py-1 text-[12px] text-ink ring-1 ring-accent/40 hover:bg-accent/15" : CHIP}>
       {t.name}
     </button>
   );
@@ -70,6 +75,12 @@ function RoleStart({ onPick }: { onPick: (d: Described) => void }) {
         <div className="flex flex-wrap items-center gap-1.5">
           <span className="mr-1 text-[11.5px] text-ink-tertiary">Suggested for your apps</span>
           {suggested.map((t) => chip(t, true))}
+        </div>
+      )}
+      {fromWork.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="mr-1 text-[11.5px] text-ink-tertiary">Suggested from your work</span>
+          {fromWork.map((w) => chip(w.template, true, `You asked for this kind of work in ${w.chats} chats in the last 30 days`))}
         </div>
       )}
       <div className="flex flex-wrap items-center gap-1.5">

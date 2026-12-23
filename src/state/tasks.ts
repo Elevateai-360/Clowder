@@ -11,6 +11,7 @@ import { learnFromJob } from "./learning";
 import type { Goal, Task, TaskEvent, TaskStatus } from "../types";
 import { append, dropLastError, newThread, runAgent, stopThread, toast, uid, type RunOutcome } from "./actions";
 import { getState, setState } from "./store";
+import { raiseTaskChanged } from "./outgoingEvents";
 
 const RUNS_PER_WAKE = 3;
 const REVIEW_ROUNDS = 3;
@@ -25,12 +26,20 @@ const over = (id: string) => halted.has(id) || task(id)?.status === "cancelled";
 const task = (id: string) => getState().tasks.find((t) => t.id === id);
 const botName = (id: string) => (id === "user" ? "You" : (getState().bots.find((b) => b.id === id)?.name ?? "An agent"));
 
+/**
+ * Every local change to a task goes through here, so this is where other apps hear about a status
+ * move (outgoing events). Changes synced from another device, a restored workspace or a reset
+ * replace the list wholesale and never pass here, so they raise nothing.
+ */
 function patchTask(id: string, patch: Partial<Task>, event?: Omit<TaskEvent, "at">): void {
+  const before = task(id);
   setState((s) => ({
     tasks: s.tasks.map((t) =>
       t.id === id ? { ...t, ...patch, updatedAt: Date.now(), activity: event ? [...t.activity, { ...event, at: Date.now() }].slice(-200) : t.activity } : t,
     ),
   }));
+  const after = task(id);
+  if (before && after && before.status !== after.status && !after.proposed) raiseTaskChanged(after, before.status);
 }
 
 export function isTaskWorking(id: string): boolean {
@@ -52,7 +61,7 @@ export interface TaskInput {
   voiceFrom?: string;
 }
 
-export function createTask(input: TaskInput, opts: { start?: boolean; by?: string } = {}): Task {
+export function createTask(input: TaskInput, opts: { start?: boolean; by?: string; proposedBy?: string } = {}): Task {
   const now = Date.now();
   const by = opts.by ?? "user";
   const t: Task = {
@@ -61,7 +70,8 @@ export function createTask(input: TaskInput, opts: { start?: boolean; by?: strin
     key: nextKey(getState().tasks),
     title: input.title.trim(),
     description: (input.description ?? "").trim(),
-    ownerId: input.ownerId,
+    // a proposed task belongs to you until you accept it; the owner it was meant for waits in `proposed`
+    ownerId: opts.proposedBy ? "user" : input.ownerId,
     status: "todo",
     parentId: input.parentId,
     blockedBy: input.blockedBy ?? [],
@@ -73,29 +83,50 @@ export function createTask(input: TaskInput, opts: { start?: boolean; by?: strin
     createdAt: now,
     updatedAt: now,
     createdBy: by,
-    activity: [{ at: now, by, text: `Created and assigned to ${botName(input.ownerId)}`, kind: "status" }],
+    activity: [{ at: now, by, text: opts.proposedBy ? `Proposed by ${opts.proposedBy} for ${botName(input.ownerId)}` : `Created and assigned to ${botName(input.ownerId)}`, kind: "status" }],
+    ...(opts.proposedBy ? { proposed: { by: opts.proposedBy, at: now, ownerId: input.ownerId } } : {}),
   };
   setState((s) => ({ tasks: [...s.tasks, t] }));
-  if (opts.start) wakeTask(t.id);
+  if (opts.start && !t.proposed) wakeTask(t.id);
   return t;
 }
 
-export function updateTask(id: string, patch: Partial<Pick<Task, "title" | "description" | "goalId" | "reviewerId" | "approver" | "blockedBy" | "parentId" | "runOn" | "voiceFrom">>): void {
+/** A proposed task becomes a normal To do task. Nothing starts until you start it. */
+export function acceptProposedTask(id: string): void {
+  const t = task(id);
+  if (!t?.proposed) return;
+  // the intended owner only now: assigning doesn't start anything (To do waits for a start)
+  const meant = t.proposed.ownerId ?? "user";
+  const owner = meant === "user" || getState().bots.some((b) => b.id === meant) ? meant : "user";
+  patchTask(id, { proposed: undefined, ownerId: owner }, { by: "user", text: `Accepted (proposed by ${t.proposed.by}) and assigned to ${botName(owner)}`, kind: "status" });
+}
+
+/** A proposed task you don't want: it's removed. */
+export function dismissProposedTask(id: string): void {
+  if (!task(id)?.proposed) return;
+  deleteTask(id);
+}
+
+/** A proposed task is only touched by the user (Accept, Dismiss), never by an agent. */
+const offLimits = (t: Task | undefined, byUser: boolean) => !!t?.proposed && !byUser;
+
+export function updateTask(id: string, patch: Partial<Pick<Task, "title" | "description" | "goalId" | "reviewerId" | "approver" | "blockedBy" | "parentId" | "runOn" | "voiceFrom">>, byUser = false): void {
+  if (offLimits(task(id), byUser)) return;
   patchTask(id, patch);
 }
 
 /** Hand a task to someone else; the new owner starts in a fresh thread. */
-export function reassignTask(id: string, ownerId: string): void {
+export function reassignTask(id: string, ownerId: string, byUser = false): void {
   const t = task(id);
-  if (!t || t.ownerId === ownerId) return;
+  if (!t || t.ownerId === ownerId || offLimits(t, byUser)) return;
   if (t.threadId) stopThread(t.threadId);
   patchTask(id, { ownerId, threadId: undefined, reviewerId: t.reviewerId === ownerId ? undefined : t.reviewerId }, { by: "user", text: `Reassigned to ${botName(ownerId)}`, kind: "status" });
   if (t.status === "in_progress" || t.status === "blocked") wakeTask(id);
 }
 
-export function cancelTask(id: string): void {
+export function cancelTask(id: string, byUser = false): void {
   const t = task(id);
-  if (!t) return;
+  if (!t || offLimits(t, byUser)) return;
   if (t.threadId) stopThread(t.threadId);
   if (t.reviewThreadId) stopThread(t.reviewThreadId);
   pending.delete(id);
@@ -130,7 +161,8 @@ export function deleteTask(id: string): void {
 /** Move a task by hand (the board). Done runs the same follow-ups as an approval. */
 export function setTaskStatus(id: string, status: TaskStatus): void {
   const t = task(id);
-  if (!t || t.status === status) return;
+  // a proposed task only moves once you've accepted it
+  if (!t || t.status === status || t.proposed) return;
   if (status === "done") return markDone(id, "user");
   if (status === "cancelled") return cancelTask(id);
   patchTask(
@@ -172,6 +204,8 @@ export function continueTask(id: string): void {
 
 /** Wake whoever the task is waiting on. Wakes that arrive mid-run are folded into the next one. */
 export function wakeTask(id: string, reason?: string): void {
+  // a proposed task waits for you to accept it; nothing works on it before that
+  if (task(id)?.proposed) return;
   if (working.has(id)) {
     if (reason) pending.set(id, [...(pending.get(id) ?? []), reason]);
     return;

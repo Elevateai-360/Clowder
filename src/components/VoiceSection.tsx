@@ -126,6 +126,12 @@ export function PushToTalkRows({
         onChange={(talkOver) => onChange({ talkOver })}
       />
       <SwitchRow
+        title="Start thinking while I talk"
+        hint="The Chief starts on your request at a pause, and waits for you to finish before it does anything. May use a little more of your AI allowance."
+        checked={settings.headStart}
+        onChange={(headStart) => onChange({ headStart })}
+      />
+      <SwitchRow
         title="Check unclear steps with a fast model"
         hint={
           judgeLabel

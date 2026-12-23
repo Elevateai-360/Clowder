@@ -346,7 +346,94 @@ export function PermissionsSection() {
         Claude's own web search can't pause mid-request, so it is either allowed or off. Rules stay on this computer and
         are never synced.
       </p>
+      <YourDomains />
     </>
+  );
+}
+
+/**
+ * Your domains and numbers: the outbound check (src/lib/outboundCheck.ts) never holds a sending step for these. Kept in
+ * the main process with the rules; "Always allow …" on a held step's card adds to it.
+ */
+function YourDomains() {
+  const api = window.desktop?.permissions;
+  const [saved, setSaved] = useState<string[] | null>(null);
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (!api?.mine) return;
+    void api.mine().then((lines) => {
+      setSaved(lines);
+      setText(lines.join("\n"));
+    });
+  }, [api]);
+
+  if (!api?.mine || !api.setMine || saved === null) return null;
+  const lines = text
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  const changed = lines.join("\n") !== saved.join("\n");
+
+  const save = async () => {
+    setBusy(true);
+    try {
+      // what changed here, applied to the list as it is now: an "Always allow" added meanwhile stays
+      const added = lines.filter((l) => !saved.includes(l));
+      const removed = new Set(saved.filter((l) => !lines.includes(l)));
+      const current = await api.mine!();
+      const next = await api.setMine!([...current.filter((l) => !removed.has(l)), ...added.filter((l) => !current.includes(l))]);
+      setSaved(next);
+      setText(next.join("\n"));
+      toast("Saved");
+    } catch (e) {
+      toast(clean(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section className="mt-5 rounded-[12px] bg-card p-3.5 ring-1 ring-white/[0.05]">
+      <label htmlFor="perm-mine" className="text-[13px] font-medium text-ink">
+        Your domains and numbers
+      </label>
+      <p className="mt-0.5 text-[11.5px] leading-4 text-ink-tertiary">
+        When an agent sends, posts or shares without asking, Clowder checks the text first. A link, email address or
+        phone number that isn't yours makes it ask you. One per line: a domain (acme.com, and its subdomains), an email
+        address, a link prefix on a shared site (github.com/acme), or a phone number. What you type in a chat counts as
+        yours too.
+      </p>
+      <textarea
+        id="perm-mine"
+        value={text}
+        rows={4}
+        spellCheck={false}
+        onChange={(e) => setText(e.target.value)}
+        placeholder={"acme.com\nann@gmail.com\ngithub.com/acme\n+1 555 010 1234"}
+        className="mt-2.5 w-full resize-y rounded-[9px] bg-field px-3 py-2 font-mono text-[12px] leading-[18px] text-ink outline-none ring-1 ring-white/[0.07] focus:ring-accent/50"
+      />
+      <div className="mt-2 flex items-center justify-end gap-2">
+        {changed && (
+          <button
+            type="button"
+            onClick={() => setText(saved.join("\n"))}
+            className="h-8 rounded-[8px] px-3 text-[12.5px] text-ink-secondary hover:bg-white/[0.06] hover:text-ink"
+          >
+            Undo
+          </button>
+        )}
+        <button
+          type="button"
+          disabled={!changed || busy}
+          onClick={() => void save()}
+          className="h-8 rounded-[8px] bg-accent px-3.5 text-[12.5px] font-medium text-accent-ink transition enabled:hover:brightness-110 disabled:opacity-50"
+        >
+          {busy ? "Saving…" : "Save"}
+        </button>
+      </div>
+    </section>
   );
 }
 

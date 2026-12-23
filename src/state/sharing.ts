@@ -154,6 +154,11 @@ export async function exportAgentToFolder(botId: string): Promise<void> {
   }
 }
 
+/** "instructions, memory and skills" */
+function listParts(parts: string[]): string {
+  return parts.length < 2 ? parts.join("") : `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`;
+}
+
 /** Import an agent from an exported folder. Resolves to the new agent's id, or null when cancelled. */
 export async function importAgentFromFile(): Promise<string | null> {
   const api = window.desktop?.agentFile;
@@ -169,7 +174,7 @@ export async function importAgentFromFile(): Promise<string | null> {
     return null;
   }
   if (!opened) return null;
-  const { id, snapshot } = opened;
+  const { id, snapshot, edited } = opened;
   const plan = planImport(getState(), snapshot, uid);
   return installPlannedAgent({
     plan,
@@ -181,6 +186,7 @@ export async function importAgentFromFile(): Promise<string | null> {
         `${bot.name} was imported from an exported folder${snapshot.createdAt ? ` (exported ${new Date(snapshot.createdAt).toLocaleDateString()})` : ""}.`,
         "",
         "Its settings, instructions, skills and past work came with it. Its automations are off until you switch them on.",
+        ...(edited?.length ? ["", `Your edits in the folder were used for its ${listParts(edited)}.`] : []),
       ],
     },
   });

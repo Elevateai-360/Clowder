@@ -14,7 +14,8 @@ flowchart LR
     D --> G["npm run typecheck"]
     E --> G
     F --> G
-    G --> H["Commit"]
+    G --> I["npm run checks"]
+    I --> H["Commit"]
 ```
 
 - Interface changes (`src/components`, `src/state`, most of `src/lib`) hot-reload.
@@ -52,12 +53,19 @@ flowchart LR
 
 ## Testing changes
 
-There's no single test command yet. In practice:
-
 - `npm run typecheck` for every change.
+- **`npm run checks` before every pull request.** It runs every `*.check.*` file
+  (`.ts`/`.tsx` ones are bundled with esbuild first) and prints one line per failure
+  and a total. Give names to run only some: `npm run checks -- voiceBridge "vision*"`.
+  Checks that need a microphone, voice models, the real keyboard or a desktop session
+  are skipped and listed; `npm run checks -- --all` runs them too. Logs are in
+  `node_modules/.cache/clowder-checks/logs/`.
+- **CI runs the same on Windows, macOS and Linux** for every pull request: typecheck,
+  the interface and host builds, then `npm run checks`.
+- For new logic in `src/lib` or `src/host`, add a `name.check.ts` next to it: plain
+  Node `assert`, no network, no real accounts. Flags it needs (for example
+  `--external:electron` or `--define:import.meta.env={}`) go in its first 12 lines.
 - Run the desktop app and click through the feature.
-- For logic in `src/lib` or `src/host`, a small Node script that imports the module
-  (bundled with esbuild, as `scripts/build-host.mjs` does) is the quickest check.
 - `npm run desktop:capture` screenshots the window and exits.
 
 ## Gotchas
@@ -69,6 +77,7 @@ There's no single test command yet. In practice:
 | Agents reply with a demo message | No AI provider connected, or the agent's model points at a removed connection |
 | The app opens on the sign-in screen in development | `src/host/accountConfig.ts` has a Supabase project; sign in, or point `CLOWDER_SUPABASE_URL` elsewhere |
 | Release refuses to start | The Supabase URL or key is missing in `src/host/accountConfig.ts` |
+| Anything else | See [troubleshooting](troubleshooting.md) |
 
 ## Releasing
 

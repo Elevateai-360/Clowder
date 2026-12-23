@@ -7,6 +7,8 @@ import { pruneWindowReads } from "./pruneReads";
 import { onMac, runToolsetBatch, TOOLSET_ENTRY, TOOLSET_NAME, toolsetTools, canUseComputerToolset, type ToolsetState } from "./computerToolset";
 import { proxyFetch } from "./transport";
 import { placeholder } from "./vault";
+import { clockTime, isPlanLimitCode, limitResetFrom, readPlanHeaders, type PlanSignal } from "./planShare";
+import { clipOutside } from "./outsideData";
 
 export interface ChatTurn {
   role: "user" | "assistant";
@@ -62,9 +64,9 @@ function stepLimitNote(args: StreamArgs, text: string): string {
   return note;
 }
 
-/** A short copy of a tool's answer, kept with the message so a wrong step can be traced. */
+/** A short copy of a tool's answer, kept with the message so a wrong step can be traced (its wrapper kept whole). */
 function clip(text: string): string {
-  return text.length > 600 ? `${text.slice(0, 600)}…` : text;
+  return clipOutside(text, 600);
 }
 
 /** Run one client tool call with validation, reporting progress to the UI. */
@@ -568,11 +570,35 @@ async function streamOpenAI(args: StreamArgs): Promise<StreamResult> {
 
 const MANAGE_USAGE = "https://chatgpt.com/settings/usage";
 
-/** OpenAI's plan error codes, in words people can act on. */
-function planError(status: number, code: string | undefined, detail: string): ProviderError {
+/**
+ * Who hears what ChatGPT responses say about the plan (its usage windows, or that the limit was reached), for
+ * keeping background work under its share. The desktop app's main process passes it on to the page.
+ */
+let planObserver: ((connectionId: string, signal: PlanSignal) => void) | null = null;
+
+export function setPlanObserver(fn: ((connectionId: string, signal: PlanSignal) => void) | null): void {
+  planObserver = fn;
+}
+
+function tellPlan(connectionId: string, signal: PlanSignal): void {
+  try {
+    planObserver?.(connectionId, signal);
+  } catch {
+    /* a listener's problem is never the reply's */
+  }
+}
+
+/** OpenAI's plan error codes, in words people can act on. `resetsAt`: when a usage limit resets, if known. */
+function planError(status: number, code: string | undefined, detail: string, resetsAt?: number): ProviderError {
   switch (code) {
+    case "usage_limit_reached":
     case "subscription_sharing_usage_limit_exceeded":
-      return new ProviderError(`You've reached your ChatGPT plan's usage limit. See when it resets at ${MANAGE_USAGE}, or switch this agent to another provider.`, detail);
+      return new ProviderError(
+        resetsAt
+          ? `You've reached your ChatGPT plan's usage limit. It resets at ${clockTime(resetsAt, Date.now())}; until then switch this agent to another provider.`
+          : `You've reached your ChatGPT plan's usage limit. See when it resets at ${MANAGE_USAGE}, or switch this agent to another provider.`,
+        detail,
+      );
     case "subscription_sharing_user_not_eligible":
       return new ProviderError("This ChatGPT account's plan can't be used in other apps. Use another provider for this agent.", detail);
     case "subscription_sharing_invalid_user":
@@ -637,14 +663,21 @@ async function streamResponses(args: StreamArgs): Promise<StreamResult> {
       throw new ProviderError("Couldn't reach OpenAI.", error instanceof Error ? error.message : String(error));
     }
 
+    const header = (name: string) => res.headers?.get?.(name) ?? null;
     if (!res.ok) {
       const raw = await res.text().catch(() => "");
-      let err: { code?: string; param?: string; message?: string } = {};
+      let err: { code?: string; type?: string; param?: string; message?: string; resets_at?: unknown; resets_in_seconds?: unknown } = {};
       try {
         const json = JSON.parse(raw) as { error?: typeof err; detail?: string };
         err = json.error ?? { message: json.detail };
       } catch {
         /* not JSON */
+      }
+      const code = err.code ?? err.type;
+      if (isPlanLimitCode(code)) {
+        const until = limitResetFrom(err, header, Date.now());
+        tellPlan(connection.id, { kind: "limit", ...(until ? { until } : {}) });
+        throw planError(res.status, code, err.message ?? raw.slice(0, 400), until);
       }
       // a field the plan doesn't support: drop it and ask again (once per field)
       const field = err.param?.split(".")[0];
@@ -663,6 +696,9 @@ async function streamResponses(args: StreamArgs): Promise<StreamResult> {
       throw planError(res.status, err.code, err.message ?? raw.slice(0, 400));
     }
     if (!res.body) throw new ProviderError("OpenAI sent an empty response.");
+    // the plan's usage windows, when the response carries them
+    const windows = readPlanHeaders(header, Date.now());
+    if (windows) tellPlan(connection.id, { kind: "reading", windows });
 
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
@@ -709,10 +745,12 @@ async function streamResponses(args: StreamArgs): Promise<StreamResult> {
         output_tokens += usage?.output_tokens ?? 0;
       } else if (ev.type === "response.failed") {
         const e = ev.response?.error;
+        if (isPlanLimitCode(e?.code)) tellPlan(connection.id, { kind: "limit" });
         throw planError(0, e?.code, e?.message ?? "The reply failed.");
       } else if (ev.type === "response.incomplete") {
         throw new ProviderError("ChatGPT stopped before finishing the reply.", ev.response?.incomplete_details?.reason);
       } else if (ev.type === "error") {
+        if (isPlanLimitCode(ev.code)) tellPlan(connection.id, { kind: "limit" });
         throw planError(0, ev.code, ev.message ?? "The reply failed.");
       }
     };

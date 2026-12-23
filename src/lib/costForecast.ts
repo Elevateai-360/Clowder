@@ -353,3 +353,69 @@ export function describeForecast(f: Forecast, a: Pick<Automation, "trigger" | "e
   const per = a.trigger === "external" && a.externalWatch?.kind === "gmail" ? "per new email" : "per event";
   return { line: `${run}, ${per}`, note, warnings };
 }
+
+/** What one chat reply from an agent is likely to cost, and how close that takes it to a budget or spend limit. */
+export interface ReplyForecast {
+  kind: "dollars" | "tokens" | "free" | "none";
+  /** median of recent replies: $ for dollars, tokens for tokens */
+  perReply?: number;
+  /** replies the estimate is based on */
+  replies: number;
+  freeReason?: "plan" | "local";
+  warnings: { kind: "budget" | "limit"; name: string; cap: number; spent: number }[];
+}
+
+/** how many recent replies the chat estimate reads */
+const REPLIES_READ = 20;
+/** warn when this many more replies would use up what's left */
+const WARN_REPLIES = 3;
+
+/**
+ * The next chat reply of `botId`: the median of its recent chat replies, priced at its current model. Automation runs
+ * and background calls (titles, summaries, risk checks) are left out; replies on its current model come first, which
+ * also drops most background calls written before they were marked.
+ */
+export function forecastReply(botId: string, s: Pick<ForecastState, "usage" | "bots" | "connections" | "prefs">, now: number): ReplyForecast {
+  const none: ReplyForecast = { kind: "none", replies: 0, warnings: [] };
+  const fs = s as ForecastState;
+  const bot = s.bots.find((b) => b.id === botId);
+  const own = modelOf(fs, botId);
+  if (!bot || bot.engine || !own || own.connection.kind === "demo") return none;
+  const free = freeReason(own.connection.kind);
+  if (free) return { ...none, kind: "free", freeReason: free };
+  const chat = s.usage.filter((r) => r.botId === botId && !r.automationId && !r.side && tokensOf(r) > 0);
+  const same = chat.filter((r) => r.model === own.model);
+  const recent = (same.length >= WARN_REPLIES ? same : chat).slice(-REPLIES_READ);
+  if (!recent.length) return none;
+  const priced = !!priceFor(own.model, own.connection, s.prefs.prices);
+  const perReply = median(recent.map((r) => (priced ? (recordCost(fs, r, botId) ?? 0) : tokensOf(r))));
+  const f: ReplyForecast = { kind: priced ? "dollars" : "tokens", perReply, replies: recent.length, warnings: [] };
+  if (!priced) return f;
+  const monthStart = startOfMonth(now);
+  const near = (cap: number, spent: number) => spent >= cap || cap - spent < perReply * WARN_REPLIES;
+  if (bot.budget && bot.budget > 0) {
+    const spent = spendSince(s.usage, s.connections, s.prefs.prices, monthStart, (r) => r.botId === botId).total;
+    if (near(bot.budget, spent)) f.warnings.push({ kind: "budget", name: bot.name, cap: bot.budget, spent });
+  }
+  const limit = s.prefs.spendLimits[own.connection.id];
+  if (limit && limit > 0) {
+    const spent = spendSince(s.usage, s.connections, s.prefs.prices, monthStart, (r) => r.connectionId === own.connection.id).total;
+    if (near(limit, spent)) f.warnings.push({ kind: "limit", name: own.connection.name, cap: limit, spent });
+  }
+  return f;
+}
+
+/** The composer's hint ("≈ $0.02 a reply") and any warning; an empty line when there's nothing to say. */
+export function describeReply(f: ReplyForecast): { line: string; title?: string; warnings: string[] } {
+  const warnings = f.warnings.map((w) => {
+    const what = w.kind === "budget" ? `${w.name}'s ${formatUsd(w.cap)} monthly budget` : `${w.name}'s ${formatUsd(w.cap)} monthly limit`;
+    if (w.spent >= w.cap) return w.kind === "budget" ? `${w.name} has used up its ${formatUsd(w.cap)} monthly budget.` : `${w.name} has reached its ${formatUsd(w.cap)} monthly limit.`;
+    const left = Math.floor((w.cap - w.spent) / (f.perReply || Infinity));
+    return left < 1 ? `This reply may go past ${what}.` : `${what} has room for about ${left} more repl${left === 1 ? "y" : "ies"}.`;
+  });
+  if (f.kind === "free") return { line: f.freeReason === "plan" ? "$0, covered by your ChatGPT plan" : "$0, runs locally", warnings };
+  if (f.kind === "none" || f.perReply === undefined) return { line: "", warnings };
+  const title = `Middle of the last ${f.replies} repl${f.replies === 1 ? "y" : "ies"}, at today's price. Long tasks with many steps cost more.`;
+  if (f.kind === "tokens") return { line: `about ${formatTokens(Math.round(f.perReply))} tokens a reply`, title: `${title} Add a price in Settings → Spending to see dollars.`, warnings };
+  return { line: `≈ ${formatUsd(f.perReply)} a reply`, title, warnings };
+}

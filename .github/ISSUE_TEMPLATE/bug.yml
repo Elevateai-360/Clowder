@@ -1,0 +1,72 @@
+name: Bug report
+description: Something in Clowder doesn't work as it should.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. Please check the [troubleshooting page](https://github.com/Elevateai-360/Clowder/blob/main/docs/troubleshooting.md) first: many setup problems have a quick fix there.
+
+        **Found a security problem?** Don't open an issue; see [SECURITY.md](https://github.com/Elevateai-360/Clowder/blob/main/SECURITY.md).
+
+        Leave out API keys, emails and anything private from logs and screenshots.
+  - type: checkboxes
+    id: checked
+    attributes:
+      label: Before you report
+      options:
+        - label: I checked the [troubleshooting page](https://github.com/Elevateai-360/Clowder/blob/main/docs/troubleshooting.md) and it doesn't cover this.
+          required: true
+  - type: textarea
+    id: happened
+    attributes:
+      label: What happened
+      description: What you saw, including any message word for word. Screenshots help.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open ...
+        2. Click ...
+        3. See ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Clowder version
+      description: Shown at the top of Settings (Overview), next to "Clowder". From source, give the commit.
+      placeholder: e.g. 0.35.0
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options:
+        - Windows
+        - macOS (Apple silicon)
+        - macOS (Intel)
+        - Linux
+    validations:
+      required: true
+  - type: input
+    id: os-version
+    attributes:
+      label: OS version
+      placeholder: e.g. Windows 11 24H2, macOS 15.2, Ubuntu 24.04
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: Anything relevant from `startup.log` in the app's data folder (see the troubleshooting page for where it is).
+      render: text

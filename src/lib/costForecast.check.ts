@@ -2,7 +2,7 @@
 // Before an automation runs, what one run and a month of runs will cost (spec docs/superpowers/specs/2026-12-19-cost-forecast-design.md).
 import assert from "node:assert/strict";
 import type { Automation, Bot, Message, ProviderConnection, Thread, UsageRecord } from "../types";
-import { describeForecast, forecastAll, forecastAutomation, pastRuns, runsPerMonth, type ForecastState } from "./costForecast";
+import { describeForecast, describeReply, forecastAll, forecastAutomation, forecastReply, pastRuns, runsPerMonth, type ForecastState } from "./costForecast";
 import { setListPrices } from "./pricing";
 
 setListPrices({ "~deepseek/deepseek-flash-latest": { input: 0.1, output: 0.5 } }); // 100k in + 5k out = $0.0125
@@ -170,5 +170,42 @@ const near = (x: number | undefined, y: number, eps = 1e-9) => assert.ok(x !== u
   forecastAll(s, NOW);
   const ms = performance.now() - t0;
   assert.ok(ms < 300, `one pass took ${Math.round(ms)} ms`);
+}
+// chat replies: median of recent chat replies on the agent's model, automation runs and side calls left out
+{
+  const s = base();
+  const rec = (at: number, input: number, output: number, extra: Partial<UsageRecord> = {}) =>
+    s.usage.push({ connectionId: "ds", model: "deepseek-flash", botId: "brody", at, input, output, ...extra } as UsageRecord);
+  assert.equal(forecastReply("brody", s, NOW).kind, "none");
+  assert.equal(describeReply(forecastReply("brody", s, NOW)).line, "");
+  for (let i = 5; i >= 1; i--) rec(NOW - i * 3_600_000, 100_000, 5_000);
+  rec(NOW - 1000, 10_000_000, 500_000, { automationId: "brief" }); // an automation run: not a chat reply
+  rec(NOW - 500, 200, 20, { model: "tiny-title-model" }); // an old, unmarked side call on another model
+  for (let i = 0; i < 8; i++) rec(NOW - 400 + i, 300, 30, { side: true }); // titles and risk checks on its own model
+  const f = forecastReply("brody", s, NOW);
+  assert.equal(f.kind, "dollars"); assert.equal(f.replies, 5); near(f.perReply, 0.0125);
+  assert.equal(describeReply(f).line, "≈ $0.01 a reply");
+  assert.deepEqual(f.warnings, []);
+  // budget $5 with $4.98 spent ($1.31 of chat + automation runs, then $3.67 more) → about 2 more replies; over it → used up
+  rec(NOW - 100, 0, 0, { automationId: "x" });
+  s.usage.push({ connectionId: "ds", model: "deepseek-flash", botId: "brody", at: NOW - 50, input: 0, output: 7_340_000, automationId: "big" });
+  const w = forecastReply("brody", s, NOW);
+  assert.equal(w.warnings.length, 1); assert.equal(w.warnings[0]!.kind, "budget");
+  assert.match(describeReply(w).warnings[0]!, /Brody's \$5\.00 monthly budget has room for about [12] more repl/);
+  s.usage.push({ connectionId: "ds", model: "deepseek-flash", botId: "brody", at: NOW - 40, input: 0, output: 200_000, automationId: "big" });
+  assert.equal(describeReply(forecastReply("brody", s, NOW)).warnings[0], "Brody has used up its $5.00 monthly budget.");
+  // a spend limit on the connection warns too, under its own name
+  const s2 = base(); s2.prefs.spendLimits = { ds: 0.02 };
+  s2.usage.push({ connectionId: "ds", model: "deepseek-flash", botId: "odd2", at: NOW - 10, input: 100_000, output: 5_000 } as UsageRecord);
+  s2.bots.push(bot("odd2", "Penny", "ds::deepseek-flash"));
+  assert.equal(describeReply(forecastReply("odd2", s2, NOW)).warnings[0], "This reply may go past DeepSeek's $0.02 monthly limit.");
+  // free, unpriced, demo/CLI/missing
+  assert.equal(describeReply(forecastReply("coach", s, NOW)).line, "$0, covered by your ChatGPT plan");
+  assert.equal(describeReply(forecastReply("lm", s, NOW)).line, "$0, runs locally");
+  s.usage.push({ connectionId: "ds", model: "mystery", botId: "odd", at: NOW - 10, input: 1_000, output: 200 } as UsageRecord);
+  assert.equal(describeReply(forecastReply("odd", s, NOW)).line, "about 1.2k tokens a reply");
+  assert.equal(forecastReply("gone", s, NOW).kind, "none");
+  s.bots.push({ ...bot("cli", "Cli", "ds::deepseek-flash"), engine: { kind: "acp", preset: "claude", command: "claude" } } as Bot);
+  assert.equal(forecastReply("cli", s, NOW).kind, "none");
 }
 console.log("costForecast checks passed");

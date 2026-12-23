@@ -41,7 +41,9 @@ function findAutomation(name: string): Automation {
 
 function findTask(key: string) {
   const k = key.trim().toUpperCase();
-  const t = getState().tasks.find((x) => x.key.toUpperCase() === k) ?? getState().tasks.find((x) => x.title.toLowerCase() === key.trim().toLowerCase());
+  // proposed tasks (from an outside agent) wait for the user: agents can't find or change them
+  const list = getState().tasks.filter((x) => !x.proposed);
+  const t = list.find((x) => x.key.toUpperCase() === k) ?? list.find((x) => x.title.toLowerCase() === key.trim().toLowerCase());
   if (!t) throw new Error(`There's no task "${key}".`);
   return t;
 }

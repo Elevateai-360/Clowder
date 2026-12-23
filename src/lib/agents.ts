@@ -4,6 +4,7 @@ import type { ChatTurn } from "./llm";
 import { MAX_CALLS, pastCalls } from "./pastTools";
 import { describeSchedule, parseAutomation } from "./schedule";
 import { voicePromptSection } from "./voiceConversation";
+import { OUTSIDE_RULE } from "./outsideData";
 
 const clip = (text: string, max: number) =>
   text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text;
@@ -89,6 +90,8 @@ export function buildSystemPrompt(state: AppState, bot: Bot, thread: Thread, all
   if (about) parts.push(`## About the user (shared with every agent)\n${about}`);
   const rules = state.prefs.rulesForAll?.trim();
   if (rules) parts.push(`## Rules for every agent\nFollow these unless your own instructions above say otherwise:\n${rules}`);
+  // tool results and trigger payloads from outside Clowder arrive wrapped in <outside-data> (src/lib/outsideData.ts)
+  parts.push(OUTSIDE_RULE);
   parts.push(`## How to write replies
 Your replies are rendered as Markdown in a chat app, so make them easy to scan:
 - Lead with the answer or the result in the first sentence. No preamble ("Great question", "I'll now…") and no recap of the request.

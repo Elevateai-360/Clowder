@@ -187,7 +187,7 @@ export function TaskDetail({ taskId, onClose, onOpen, onAddSubtask }: { taskId: 
         <input
           value={title}
           onChange={(e) => setTitle(e.target.value)}
-          onBlur={() => title.trim() && title !== task.title && updateTask(task.id, { title: title.trim() })}
+          onBlur={() => title.trim() && title !== task.title && updateTask(task.id, { title: title.trim() }, true)}
           aria-label="Title"
           className="w-full bg-transparent text-[19px] font-semibold tracking-[-0.01em] text-ink outline-none"
         />
@@ -248,7 +248,7 @@ export function TaskDetail({ taskId, onClose, onOpen, onAddSubtask }: { taskId: 
           <textarea
             value={description}
             onChange={(e) => setDescription(e.target.value)}
-            onBlur={() => description !== task.description && updateTask(task.id, { description })}
+            onBlur={() => description !== task.description && updateTask(task.id, { description }, true)}
             rows={3}
             placeholder="What has to be true for this to count as done?"
             className={area}
@@ -257,13 +257,13 @@ export function TaskDetail({ taskId, onClose, onOpen, onAddSubtask }: { taskId: 
 
         <div className="mt-3 rounded-[12px] px-3 py-1.5 ring-1 ring-white/[0.06]">
           <Prop label="Owner">
-            <BotSelect label="Owner" value={task.ownerId} allowUser onChange={(v) => reassignTask(task.id, v)} />
+            <BotSelect label="Owner" value={task.ownerId} allowUser onChange={(v) => reassignTask(task.id, v, true)} />
           </Prop>
           <Prop label="Reviewer">
-            <BotSelect label="Reviewer" value={task.reviewerId ?? ""} allowNone="No agent review" exclude={task.ownerId} onChange={(v) => updateTask(task.id, { reviewerId: v || undefined })} />
+            <BotSelect label="Reviewer" value={task.reviewerId ?? ""} allowNone="No agent review" exclude={task.ownerId} onChange={(v) => updateTask(task.id, { reviewerId: v || undefined }, true)} />
           </Prop>
           <Prop label="Runs on">
-            <Select value={task.runOn ?? "any"} onChange={(e) => updateTask(task.id, { runOn: e.target.value as RunOn })} aria-label="Where it runs" className={select}>
+            <Select value={task.runOn ?? "any"} onChange={(e) => updateTask(task.id, { runOn: e.target.value as RunOn }, true)} aria-label="Where it runs" className={select}>
               {(["any", "pc", "cloud"] as const).map((k) => (
                 <option key={k} value={k}>
                   {RUN_ON_LABEL[k]}
@@ -272,13 +272,13 @@ export function TaskDetail({ taskId, onClose, onOpen, onAddSubtask }: { taskId: 
             </Select>
           </Prop>
           <Prop label="You approve">
-            <Switch label="You approve before done" checked={!!task.approver} onChange={(v) => updateTask(task.id, { approver: v })} />
+            <Switch label="You approve before done" checked={!!task.approver} onChange={(v) => updateTask(task.id, { approver: v }, true)} />
           </Prop>
           <Prop label="Blocked by">
-            <BlockerPicker task={task} value={task.blockedBy} onChange={(v) => updateTask(task.id, { blockedBy: v })} />
+            <BlockerPicker task={task} value={task.blockedBy} onChange={(v) => updateTask(task.id, { blockedBy: v }, true)} />
           </Prop>
           <Prop label="Goal">
-            <GoalSelect value={task.goalId ?? ""} inherited={parent ? goalOf(parent, tasks) : undefined} onChange={(v) => updateTask(task.id, { goalId: v || undefined })} />
+            <GoalSelect value={task.goalId ?? ""} inherited={parent ? goalOf(parent, tasks) : undefined} onChange={(v) => updateTask(task.id, { goalId: v || undefined }, true)} />
           </Prop>
         </div>
 
@@ -361,7 +361,7 @@ export function TaskDetail({ taskId, onClose, onOpen, onAddSubtask }: { taskId: 
           <Trash2 size={13} /> Delete
         </button>
         {!closed && (
-          <button type="button" onClick={() => cancelTask(task.id)} className={ghost}>
+          <button type="button" onClick={() => cancelTask(task.id, true)} className={ghost}>
             Cancel task
           </button>
         )}

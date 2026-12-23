@@ -8,6 +8,7 @@
 import type { ChatTurn } from "./llm";
 import { validateInput, type ClientTool } from "./tools";
 import type { ToolActivity } from "../types";
+import { clipOutside } from "./outsideData";
 
 export interface PastCall {
   name: string;
@@ -40,7 +41,8 @@ function resultOf(t: ToolActivity): string {
   if (t.status === "held") return "Not run: the user took over the screen.";
   if (t.status === "stopped") return "Stopped by the user.";
   const old = (t.name.startsWith("computer_") || t.name.startsWith("screen_")) && t.result ? OLD_SCREEN : "";
-  return (old + clip(t.result ?? "", MAX_RESULT)) || (t.status === "done" ? "Done." : "Failed.");
+  // a wrapped result keeps its whole <outside-data> wrapper when cut (src/lib/outsideData.ts)
+  return (old + clipOutside(t.result ?? "", MAX_RESULT)) || (t.status === "done" ? "Done." : "Failed.");
 }
 
 export function pastCalls(tools: ToolActivity[] | undefined): PastCall[] {

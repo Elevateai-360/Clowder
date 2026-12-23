@@ -56,6 +56,60 @@ export function suggestedTemplates(connectedApps: string[], teamRoles: string[],
   return ROLE_TEMPLATES.filter((t) => t.apps?.some((a) => connected.has(a)) && !roles.has(t.role.toLowerCase())).slice(0, max);
 }
 
+/**
+ * Words in the user's own messages that point at a template's kind of work. Matched on this PC only; nothing is
+ * sent anywhere. The Chief of Staff is left out: every team already has one.
+ */
+const WORK_WORDS: Record<string, RegExp> = {
+  inbox: /\b(e-?mails?|inbox|gmail|unread|draft (a |an )?repl(y|ies)|reply to (him|her|them|this))\b/i,
+  support: /\b(customer (e-?mails?|questions?|tickets?|complaints?|requests?)|support (tickets?|requests?|inbox|queue)|refund requests?|helpdesk|zendesk|intercom)\b/i,
+  pm: /\b(status updates?|roadmap|sprints?|milestones?|stand-?ups?|backlog|project tracker|linear issues?|jira)\b/i,
+  research: /\b(research|look into|competitors?|market size|literature review|find (me )?(sources|studies|data|stats))\b/i,
+  writer: /\b(blog posts?|newsletters?|proofread|copywriting|linkedin posts?|press release|(write|draft) (an?|the|my) (article|essay|post)|edit (my|this) (draft|essay|post))\b/i,
+  coder: /\b(bugs?|repo|pull request|stack trace|typescript|javascript|python|code review|refactor|unit tests?|compile|build fails?)\b/i,
+  sales: /\b(prospects?|(sales|new|hot|warm|cold|inbound) leads?|outreach|sales pipeline|crm|hubspot|cold (e-?mails?|calls?)|close the deal)\b/i,
+  planner: /\b(itinerar(y|ies)|agenda|checklist|plan (a|my|the|out) (trip|day|week|event|party|move)|trip plan)\b/i,
+};
+
+/** a topic needs this many separate chats in the window */
+export const WORK_MIN_CHATS = 3;
+export const WORK_WINDOW = 30 * 86_400_000;
+
+export interface WorkSuggestion {
+  template: RoleTemplate;
+  /** separate chats in the last 30 days where the user asked for this kind of work */
+  chats: number;
+}
+
+/** What workSuggestions reads from a thread. */
+export interface WorkThread {
+  automationId?: string;
+  messages: { author: string; at: number; body: { kind: string; text?: string } }[];
+}
+
+/**
+ * Up to `max` templates the user's own recent requests keep asking for: a topic seen in WORK_MIN_CHATS or more
+ * separate chats in the last 30 days (automation runs don't count), whose role isn't on the team yet. Most chats first.
+ */
+export function workSuggestions(threads: WorkThread[], teamRoles: string[], now: number, skip: string[] = [], max = 2): WorkSuggestion[] {
+  const roles = new Set(teamRoles.map((r) => r.trim().toLowerCase()));
+  const counts = new Map<string, number>();
+  for (const t of threads) {
+    if (t.automationId) continue;
+    const text = t.messages
+      .filter((m) => m.author === "user" && m.at >= now - WORK_WINDOW && m.body.kind === "text" && typeof m.body.text === "string")
+      // the start of each request: pasted documents further down shouldn't decide what the user's work is
+      .map((m) => m.body.text!.slice(0, 600))
+      .join("\n");
+    if (!text) continue;
+    for (const [id, words] of Object.entries(WORK_WORDS)) if (words.test(text)) counts.set(id, (counts.get(id) ?? 0) + 1);
+  }
+  return ROLE_TEMPLATES.filter((t) => (counts.get(t.id) ?? 0) >= WORK_MIN_CHATS && !roles.has(t.role.toLowerCase()) && !skip.includes(t.id))
+    .map((template) => ({ template, chats: counts.get(template.id)! }))
+    .sort((a, b) => b.chats - a.chats)
+    .slice(0, max);
+}
+
 /** The shortest description worth sending to a model. */
 export const DESCRIBE_MIN = 12;
 export const DESCRIBE_MAX = 2000;

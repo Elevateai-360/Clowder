@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import type { AppState } from "../state/store";
 import type { Bot, Thread } from "../types";
 import { buildSystemPrompt } from "./agents";
+import { OUTSIDE_RULE } from "./outsideData";
 
 const bot = { id: "b1", name: "Chief", role: "Chief of Staff", skills: [], chief: true } as unknown as Bot;
 const state = {
@@ -18,6 +19,8 @@ const base = { id: "t1", botId: "b1", title: "Voice", messages: [], at: 0, statu
 
 const plain = buildSystemPrompt(state, bot, base, false);
 assert.doesNotMatch(plain, /## Voice conversation/);
+// the outside-data rule line, exactly once
+assert.equal(plain.split(OUTSIDE_RULE).length - 1, 1, "outside-data rule once");
 
 type Msg = Thread["messages"][number];
 const said = (busyWith?: string[]) =>

@@ -20,6 +20,7 @@ import http from "node:http";
 import path from "node:path";
 import { createClient, type SupabaseClient, type User } from "@supabase/supabase-js";
 import { SUPABASE_PUBLISHABLE_KEY, SUPABASE_URL } from "./accountConfig";
+import { serveCallback } from "./localGuard";
 
 export const CALLBACK_PORT = 53682;
 const CALLBACK_PATH = "/auth/callback";
@@ -182,6 +183,25 @@ export function initAccount(d: Deps): void {
   if (saved.user && !hasSession) void setUser(null);
 }
 
+/**
+ * Run a code exchange and, unless it worked, put back the PKCE verifier Supabase deletes when an exchange fails or
+ * throws: otherwise a junk callback would spoil the real one that comes after it.
+ */
+export async function keepVerifier<R>(storage: Record<string, string>, persist: () => void, exchange: () => Promise<R>, worked: (r: R) => boolean): Promise<R> {
+  const verifiers = Object.entries(storage).filter(([k]) => k.includes("code-verifier"));
+  let ok = false;
+  try {
+    const r = await exchange();
+    ok = worked(r);
+    return r;
+  } finally {
+    if (!ok && verifiers.length) {
+      for (const [k, v] of verifiers) storage[k] = v;
+      persist();
+    }
+  }
+}
+
 /** Who is signed in (id, email, name), or null. */
 export function accountUser(): AccountUser | null {
   return saved.user;
@@ -228,32 +248,32 @@ export async function signIn(): Promise<AccountStatus> {
       emit();
       resolve();
     };
-    const server = http.createServer((req, res) => {
-      const at = new URL(req.url ?? "/", REDIRECT);
-      if (at.pathname !== CALLBACK_PATH) {
-        res.writeHead(404, { connection: "close" }).end();
-        return;
-      }
-      const code = at.searchParams.get("code");
-      const failure = at.searchParams.get("error_description") ?? at.searchParams.get("error");
-      res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", connection: "close" });
-      if (!code) {
-        res.end(page("Sign-in didn't finish", escape(failure ?? "No sign-in code came back.") + " You can close this tab and try again in Clowder."), () =>
-          settle(failure ?? "Sign-in didn't finish."),
-        );
-        return;
-      }
-      client!.auth
-        .exchangeCodeForSession(code)
-        .then(async ({ data: session, error: exchangeError }) => {
-          if (exchangeError || !session?.user) throw exchangeError ?? new Error("No session came back.");
-          await setUser(session.user);
-          res.end(page("You're signed in", "You can close this tab and go back to Clowder."), () => settle());
-        })
-        .catch((e: unknown) => {
-          const message = e instanceof Error ? e.message : String(e);
-          res.end(page("Sign-in didn't finish", escape(message)), () => settle(message));
-        });
+    // replies come from the browser's redirect to this computer. Supabase's redirect carries no state of ours: the PKCE
+    // verifier kept in this process plays its part (a code from anyone else's sign-in can't be exchanged here). A reply
+    // without a code, or with a code that doesn't work, shows an error page but doesn't end the attempt, so a stray or
+    // forged one can't cancel the user's sign-in: it ends on success, timeout or Cancel.
+    const server = serveCallback({
+      port: CALLBACK_PORT,
+      path: CALLBACK_PATH,
+      state: null,
+      refused: (why) => page("Sign-in didn't finish", `${escape(why)} You can close this tab.`),
+      onDone: (message) => settle(message),
+      handle: async (at) => {
+        const code = at.searchParams.get("code");
+        const failure = at.searchParams.get("error_description") ?? at.searchParams.get("error");
+        if (!code) return { done: false, page: page("Sign-in didn't finish", escape(failure ?? "No sign-in code came back.") + " You can close this tab and try again in Clowder.") };
+        const didntFinish = (why: string) => ({ done: false, page: page("Sign-in didn't finish", escape(why) + " You can close this tab and try again in Clowder.") });
+        let result: Awaited<ReturnType<SupabaseClient["auth"]["exchangeCodeForSession"]>>;
+        try {
+          result = await keepVerifier(saved.storage, save, () => client!.auth.exchangeCodeForSession(code), (r) => !r.error && !!r.data.user);
+        } catch (e) {
+          return didntFinish(e instanceof Error ? e.message : String(e));
+        }
+        if (result.error || !result.data.user) return didntFinish(result.error?.message ?? "No session came back.");
+        // the session exists from here on: a failure to note the user is logged, not shown as a failed sign-in
+        await setUser(result.data.user).catch((e: unknown) => deps?.log(`account: signed in, but noting the user failed: ${String(e)}`));
+        return { done: true, page: page("You're signed in", "You can close this tab and go back to Clowder.") };
+      },
     });
     const timer = setTimeout(() => settle("Sign-in timed out. Try again."), SIGN_IN_TIMEOUT);
     pending = { server, timer, settle };

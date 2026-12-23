@@ -2,7 +2,7 @@
   "name": "tombot",
   "productName": "Clowder",
   "private": true,
-  "version": "0.35.0",
+  "version": "0.36.0",
   "description": "Clowder — a desktop team of AI agents",
   "author": "Clowder",
   "license": "MIT",
@@ -24,7 +24,8 @@
     "mac-helper": "node scripts/mac-helper.mjs",
     "release:mac": "node scripts/release-mac.mjs",
     "release:linux": "node scripts/release-linux.mjs",
-    "publish:public": "node scripts/publish-public.mjs"
+    "publish:public": "node scripts/publish-public.mjs",
+    "checks": "node scripts/run-checks.mjs"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.13.0",
@@ -52,6 +53,7 @@
     "@vitejs/plugin-react": "^4.7.0",
     "electron": "^38.8.6",
     "electron-builder": "^26.0.12",
+    "esbuild": "^0.28.2",
     "tailwindcss": "^4.1.11",
     "typescript": "^5.9.2",
     "vite": "^7.0.5"

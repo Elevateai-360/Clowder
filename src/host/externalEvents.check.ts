@@ -90,7 +90,11 @@ async function main() {
     a.externalWatch = { kind: "gmail", query: "from:fixture", accountId: "fixture-account", armedAt: now };
     const remoteSig = externalSignature(a);
     const remote = new ExternalEvents({ ...deps, read: async () => { throw Error("fixture network failure"); } });
-    assert.equal((await remote.check(a.id, remoteSig)).phase, "error");
+    const failedRead = await remote.check(a.id, remoteSig);
+    assert.equal(failedRead.phase, "error");
+    // read before sending (spec 2026-12-22-outbound-check-design, goal 5): a failed read queues nothing, so nothing can start
+    assert.equal(failedRead.batch, undefined); assert.equal(failedRead.pending, 0);
+    assert.equal(remote.begin(a.id, remoteSig, "any-batch", ["gmail:new"]), null, "no run begins after a failed read");
     const saved = JSON.parse(fs.readFileSync(journal, "utf8"))[a.id]; assert.equal(saved.since, now); assert.equal(saved.seen.length, 0);
     now += 121_000;
     let release!: () => void;

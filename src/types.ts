@@ -220,6 +220,8 @@ export type MessageBody =
       confirm?: ConfirmCategory;
       /** an acting screen_* step's working window: offers "Allow for this task in this window" */
       window?: { handle: number; title: string };
+      /** the outbound check held this step: why, and what "Always allow" adds (src/lib/outboundCheck.ts) */
+      held?: { reasons: string[]; allow?: string[] };
     }
   | { kind: "suggestions"; items: { id: string; label: string; icon: string }[] };
 
@@ -235,6 +237,9 @@ export interface Message {
   streaming?: boolean;
   /** teammates' replies passed back to the agent that asked; their hand-off cards already show them, so the chat shows one line */
   relay?: boolean;
+  /** a user message the user wrote themselves (typed, spoken, a routine's own prompt, the paired Slack owner): the
+   *  outbound check counts what is in it as theirs to send. Briefs and prompts Clowder writes aren't marked. */
+  typed?: true;
   /** "connectionId::modelId" that wrote this reply */
   model?: string;
   /** tools the agent used while writing this reply */
@@ -372,6 +377,8 @@ export interface UsageRecord {
   cacheRead?: number;
   /** written for a run of this automation (its own agent or a teammate it handed work to) */
   automationId?: string;
+  /** a background call (a title, a summary, a voice risk check), not a reply the user asked for */
+  side?: true;
 }
 
 /* ------------------------------------------------------------ the rest */
@@ -475,6 +482,12 @@ export interface Task {
   updatedAt: number;
   createdBy: string;
   activity: TaskEvent[];
+  /**
+   * Suggested by an outside agent (Claude Code, Codex…) through Clowder's MCP server. It's yours
+   * (ownerId "user") and waits, unworked and out of agents' sight, until you accept it (then it goes
+   * to `ownerId`, the owner it was meant for, as a normal To do task) or dismiss it (deleted).
+   */
+  proposed?: { by: string; at: number; ownerId?: string };
 }
 
 export interface TaskEvent {
@@ -643,6 +656,8 @@ export interface Prefs {
   prices: Record<string, Price>;
   /** monthly spend cap per connection in US dollars; requests stop once reached */
   spendLimits: Record<string, number>;
+  /** how much of a ChatGPT plan background work may use, in percent (0 = no cap; unset = 80) */
+  backgroundPlanShare?: number;
   /** stop the computer sleeping while automations are on (desktop only) */
   keepAwake?: boolean;
   /** facts about the user every agent reads */

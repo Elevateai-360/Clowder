@@ -31,6 +31,8 @@ import { isVoicePillWindow } from "./voicePill";
 import type { ToolOutcome } from "../lib/tools";
 import type { ToolActivity } from "../types";
 import { clowderMcpServer, stopMcpBridge } from "./mcpBridge";
+import { cliFailure } from "./acpErrors";
+import { ProviderError } from "../lib/llm";
 import type { HostTool } from "./tools";
 import { ACP_PRESETS, type AcpEngine, type RunRequest, type RunResult } from "./protocol";
 
@@ -45,7 +47,9 @@ interface Pending {
 interface RunHandlers {
   onText: (delta: string) => void;
   onTool: (activity: ToolActivity) => void;
-  permit: (what: string, preview?: string) => Promise<boolean>;
+  /** `raw`: the request's whole input (the preview is cut down for the card) */
+  /** `kind`: the request's ACP tool kind ("edit", "read", "execute"…), when the agent gave one */
+  permit: (what: string, preview?: string, raw?: unknown, kind?: string) => Promise<boolean>;
   /** runs one of Clowder's tools inside this run (checked, logged, shown as a chip) */
   runTool: (name: string, input: Record<string, unknown>) => Promise<ToolOutcome>;
 }
@@ -189,7 +193,7 @@ async function onRequest(s: Session, id: number | string, method: string, params
     // Clowder's own tools are checked by Clowder when they run: don't ask twice.
     // (A CLI could mislabel a call, but a CLI that lies could also just not ask.)
     const ours = isOurs(s, call.toolCallId, call.title);
-    const ok = ours ? !!s.handlers : s.handlers ? await s.handlers.permit(what, preview) : false;
+    const ok = ours ? !!s.handlers : s.handlers ? await s.handlers.permit(what, preview, call.rawInput, typeof call.kind === "string" ? call.kind : undefined) : false;
     // never pick an "always" option on the user's behalf
     const choice =
       options.find((o) => o.kind === (ok ? "allow_once" : "reject_once")) ??
@@ -268,7 +272,8 @@ async function open(key: string, command: string, cwd: string, tools: HostTool[]
         const p = s.pending.get(Number(msg.id));
         if (!p) continue;
         s.pending.delete(Number(msg.id));
-        if (msg.error) p.reject(new Error(msg.error.message ?? "CLI agent error"));
+        // the data sometimes holds the real reason behind a stock "Internal error"
+        if (msg.error) p.reject(Object.assign(new Error(msg.error.message ?? "CLI agent error"), { data: (msg.error as { data?: unknown }).data }));
         else p.resolve(msg.result);
       }
     }
@@ -300,6 +305,12 @@ async function open(key: string, command: string, cwd: string, tools: HostTool[]
   const created = await request<{ sessionId?: string }>(s, "session/new", { cwd, mcpServers });
   if (!created?.sessionId) throw new Error("The CLI agent didn't open a session.");
   s.sessionId = created.sessionId;
+  // another run in this thread opened one meanwhile: keep that one, and end this child
+  const other = sessions.get(key);
+  if (other && other !== s) {
+    stop(s, "A session for this thread was already open.");
+    return other;
+  }
   sessions.set(key, s);
   return s;
 }
@@ -307,7 +318,19 @@ async function open(key: string, command: string, cwd: string, tools: HostTool[]
 /* ------------------------------------------------------------------- run */
 
 export async function runAcp(req: RunRequest, engine: AcpEngine, ctx: AcpRunContext): Promise<RunResult> {
+  try {
+    return await runSession(req, engine, ctx);
+  } catch (error) {
+    // a stop stays a stop; anything else shows the CLI's own reason, not "Something went wrong."
+    if (ctx.signal.aborted || (error instanceof Error && error.name === "AbortError")) throw error;
+    const { message, detail } = cliFailure(ACP_PRESETS[engine.preset]?.name ?? "The CLI agent", error);
+    throw new ProviderError(message, detail);
+  }
+}
+
+async function runSession(req: RunRequest, engine: AcpEngine, ctx: AcpRunContext): Promise<RunResult> {
   const command = await ensureApproved(engine);
+  if (ctx.signal.aborted) throw new DOMException("aborted", "AbortError");
   const key = `${req.botId}:${req.threadId}`;
   let s = sessions.get(key);
   // a new command, or a different set of Clowder tools (the CLI read the list
@@ -324,6 +347,12 @@ export async function runAcp(req: RunRequest, engine: AcpEngine, ctx: AcpRunCont
       const name = ACP_PRESETS[engine.preset]?.name ?? "The CLI";
       throw new Error(/auth|login|sign in/i.test(message) ? `${name} needs you to sign in. Run it once in a terminal and log in, then try again.` : message);
     }
+  }
+  // stopped (or forced off and forgotten) while the CLI was starting: nothing is sent, and a session opened for it
+  // is ended, since forgetting the run happened before it existed
+  if (ctx.signal.aborted) {
+    if (!s.handlers) stop(s, "The run was stopped.");
+    throw new DOMException("aborted", "AbortError");
   }
   clearTimeout(s.idle);
   if (s.handlers) throw new Error("This CLI agent is still working on the previous message.");
@@ -365,6 +394,12 @@ export async function runAcp(req: RunRequest, engine: AcpEngine, ctx: AcpRunCont
     session.handlers = undefined;
     if (sessions.get(key) === session) session.idle = setTimeout(() => stop(session, "idle"), IDLE_MS);
   }
+}
+
+/** Stop one thread's CLI session (a run in it was forced off): the next message opens a fresh one. */
+export function stopAcpSession(key: string): void {
+  const s = sessions.get(key);
+  if (s) stop(s, "The run was forced off.");
 }
 
 /** Stop every CLI agent (app quitting). */

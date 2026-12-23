@@ -4,6 +4,7 @@
  * approval previews, instructions, model ids, folders or tool arguments.
  */
 import type { Automation, Bot, Message, Notice, Task, TaskStatus, Thread } from "../types";
+import { withoutWrappers } from "./outsideData";
 import type { MobileAgent, MobileEvent, MobileNeed, MobileSnapshot, ReviewStamp } from "./mobileTypes";
 
 export interface SnapshotInput {
@@ -52,7 +53,8 @@ const PATH_PATTERNS: RegExp[] = [
 
 /** Replaces file-path-like tokens with [path]. Applied before clipping to every text built from message, notice or activity text. */
 export function scrub(text: string): string {
-  return PATH_PATTERNS.reduce((out, re) => out.replace(re, "[path]"), text ?? "");
+  // the phone shows text, not the <outside-data> wrappers the model reads (src/lib/outsideData.ts)
+  return PATH_PATTERNS.reduce((out, re) => out.replace(re, "[path]"), withoutWrappers(text ?? ""));
 }
 
 // a relative path: a directory separator and a file extension ("src/secret/keys.ts"). URLs are left alone (a "/" or "." before it).

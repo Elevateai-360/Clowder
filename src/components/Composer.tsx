@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ListChecks, Lightbulb, NotebookPen, ArrowUp, AtSign, CornerDownRight, Gauge, Mic, MicOff, Paperclip, Pause, Pencil, Play, Plus, Split, Square, X } from "lucide-react";
+import { AlertTriangle, ListChecks, Lightbulb, NotebookPen, ArrowUp, AtSign, CornerDownRight, Gauge, Mic, MicOff, Paperclip, Pause, Pencil, Play, Plus, Split, Square, X } from "lucide-react";
 import { useDismiss } from "../hooks";
 import {
   editQueued,
@@ -13,6 +13,8 @@ import {
   updateBot,
 } from "../state/actions";
 import { useApp } from "../state/store";
+import { clearDraftAuthor, draftAuthor, getDraft, onDraftChange, outsideDraftHolds, setDraft, touchDraft, touchesBox } from "../state/drafts";
+import { describeReply, forecastReply } from "../lib/costForecast";
 import type { Bot, Thread, ThinkingLevel } from "../types";
 import { CatAvatar } from "./CatAvatar";
 import { CallButton } from "./VoiceAndApi";
@@ -42,7 +44,6 @@ const starters = [
   { icon: NotebookPen, label: "Draft", prompt: "Help me write a first draft of " },
 ];
 
-const drafts = new Map<string, string>();
 const canDictate = () => !!Speech || canTranscribe();
 
 export function Composer({ bot, thread }: { bot: Bot; thread?: Thread }) {
@@ -50,8 +51,11 @@ export function Composer({ bot, thread }: { bot: Bot; thread?: Thread }) {
   const bots = useApp((s) => s.bots);
   const running = useApp((s) => (thread ? !!s.running[thread.id] : false));
   const delegation = useApp((s) => s.prefs.features.delegation);
+  const reply = useReplyEstimate(bot.id);
   const key = thread?.id ?? `bot:${bot.id}`;
-  const [value, setValue] = useState(() => drafts.get(key) ?? "");
+  const [value, setValue] = useState(() => getDraft(key));
+  // set when an outside agent (Claude Code, Codex…) put the text here; it never sends it
+  const [author, setAuthor] = useState(() => draftAuthor(key));
   const [caret, setCaret] = useState(0);
   const [mentionIndex, setMentionIndex] = useState(0);
   const [plusOpen, setPlusOpen] = useState(false);
@@ -66,13 +70,26 @@ export function Composer({ bot, thread }: { bot: Bot; thread?: Thread }) {
   useDismiss(thinkRef, () => setThinkOpen(false), thinkOpen);
 
   useEffect(() => {
-    setValue(drafts.get(key) ?? "");
+    setValue(getDraft(key));
+    setAuthor(draftAuthor(key));
     field.current?.focus();
   }, [key]);
 
+  // an outside agent's draft for this thread arrives while it's open
+  useEffect(
+    () =>
+      onDraftChange((k) => {
+        if (k !== key) return;
+        setValue(getDraft(key));
+        setAuthor(draftAuthor(key));
+      }),
+    [key],
+  );
+
   const update = (next: string) => {
     setValue(next);
-    drafts.set(key, next);
+    setDraft(key, next);
+    if (!next.trim()) setAuthor(undefined);
   };
 
   // "@na|" → suggest teammates
@@ -122,8 +139,14 @@ export function Composer({ bot, thread }: { bot: Bot; thread?: Thread }) {
   const canSend = value.trim().length > 0;
   const send = (alternate = false) => {
     if (!canSend) return;
+    // an outside agent's draft only goes once the user has typed or clicked in the box (and not in its first second)
+    if (outsideDraftHolds(key)) {
+      toast("Read the draft first: click or type in the box, then send.");
+      return;
+    }
     const text = value;
     update("");
+    clearDraftAuthor(key);
     void sendUserMessage(text, { alternate });
   };
 
@@ -242,6 +265,14 @@ export function Composer({ bot, thread }: { bot: Bot; thread?: Thread }) {
         )}
 
         {thread && <QueueList thread={thread} />}
+        {author && value && (
+          <div className="mb-1.5 flex animate-rise-in items-center gap-1.5 pl-2">
+            <span className="rounded-full bg-card px-2.5 py-1 text-[11.5px] text-ink-secondary ring-1 ring-line">Drafted by {author} · not sent</span>
+            <button type="button" aria-label="Dismiss the drafted-by note" onClick={() => { clearDraftAuthor(key); setAuthor(undefined); }} className="grid size-6 place-items-center rounded-full text-ink-tertiary transition hover:text-ink">
+              <X size={12} />
+            </button>
+          </div>
+        )}
         <form
           onSubmit={(e) => {
             e.preventDefault();
@@ -304,11 +335,18 @@ export function Composer({ bot, thread }: { bot: Bot; thread?: Thread }) {
             rows={1}
             value={value}
             onChange={(e) => {
+              // the user edited (typed, pasted, cut): that counts as reading an outside draft
+              if (e.nativeEvent.isTrusted) touchDraft(key);
               update(e.target.value);
               setCaret(e.target.selectionStart);
             }}
             onSelect={(e) => setCaret((e.target as HTMLTextAreaElement).selectionStart)}
+            onMouseDown={(e) => {
+              if (e.isTrusted) touchDraft(key);
+            }}
             onKeyDown={(e) => {
+              // an edit or caret move, never Enter or a modifier on its own
+              if (e.isTrusted && touchesBox(e.key, e.ctrlKey || e.metaKey)) touchDraft(key);
               if (slash) {
                 if (e.key === "ArrowDown" || e.key === "ArrowUp") {
                   e.preventDefault();
@@ -415,11 +453,36 @@ export function Composer({ bot, thread }: { bot: Bot; thread?: Thread }) {
             </button>
           )}
         </form>
+        {reply.warnings.length > 0 && (
+          <p role="status" className="mt-1.5 flex items-center justify-center gap-1.5 text-center text-[11.5px] text-[#f5a524]">
+            <AlertTriangle size={12} className="shrink-0" aria-hidden />
+            <span>{reply.warnings.join(" ")}</span>
+          </p>
+        )}
         <p className="mt-1.5 hidden text-center text-[11px] text-ink-tertiary sm:block">
+          {reply.line && (
+            <span className="tabular-nums" title={reply.title}>
+              {reply.line} ·{" "}
+            </span>
+          )}
           {delegation ? "Type @ to ask a teammate · " : ""}Shift + Enter for a new line
         </p>
       </div>
     </div>
+  );
+}
+
+/** The hint under the box: what a reply from this agent usually costs, and a warning near its budget or spend limit. */
+function useReplyEstimate(botId: string) {
+  const usage = useApp((s) => s.usage);
+  const bots = useApp((s) => s.bots);
+  const connections = useApp((s) => s.connections);
+  const prefs = useApp((s) => s.prefs);
+  const epoch = useApp((s) => s.listPricesEpoch);
+  return useMemo(
+    () => describeReply(forecastReply(botId, { usage, bots, connections, prefs }, Date.now())),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- epoch: list prices live outside the store
+    [botId, usage, bots, connections, prefs, epoch],
   );
 }
 

@@ -2,7 +2,7 @@ import { useSyncExternalStore } from "react";
 import { externalSignature, type ExternalWatchStatus } from "../lib/externalEvents";
 import { claimJob, shouldRunHere } from "../lib/devices";
 import { getState } from "./store";
-import { isRoutineRunning, runRoutine } from "./actions";
+import { isRoutineRunning, isRoutineWaiting, runRoutine } from "./actions";
 
 const statuses = new Map<string, ExternalWatchStatus>();
 const listeners = new Set<() => void>();
@@ -33,7 +33,8 @@ export function startExternalEvents(): () => void {
             // The renderer was reloaded. Never replay an ambiguous run.
             if (!status.flight.threadId || !getState().running[status.flight.threadId]) await api.complete(a.id, sig, status.flight.id, "The run was interrupted. Review its chat before resuming; it will not be repeated.");
           }
-          if (!status.batch || status.phase !== "queued" || isRoutineRunning(a.id)) continue;
+          // a routine waiting on the ChatGPT plan keeps its batch queued until it's clear
+          if (!status.batch || status.phase !== "queued" || isRoutineRunning(a.id) || isRoutineWaiting(a.id, true)) continue;
           const latest = getState().automations.find((x) => x.id === a.id);
           if (!latest?.enabled || latest.trigger !== "external" || externalSignature(latest) !== sig) continue;
           // Persist in-flight first: a crash between claiming and execution must be reviewable.

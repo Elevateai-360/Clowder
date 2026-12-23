@@ -27,4 +27,14 @@ assert.equal("text" in validTiming({ ...r.result(), text: "secret words" })!, fa
 assert.equal(validTiming({ ...r.result(), firstWordMs: "soon" })!.firstWordMs, undefined);
 assert.equal(validTiming({ ...r.result(), model: "x".repeat(500) })!.model.length, 120);
 
+// head start: a held run committed (and how long before the text it started) or dropped
+const h = new TimingRun({ at: 1, textMs: 5, mode: "relaxed", model: "m", stage: "act" }, () => 1);
+h.head("commit", 812.4);
+assert.deepEqual(h.result(), { at: 1, mode: "relaxed", model: "m", stage: "act", textMs: 5, headStart: "commit", headLeadMs: 812.4 });
+assert.deepEqual(validTiming(h.result()), { ...h.result(), headLeadMs: 812 });
+const d = new TimingRun({ at: 1, textMs: 5, mode: "relaxed", model: "m", stage: "act" }, () => 1);
+d.head("drop");
+assert.deepEqual(validTiming(d.result()), { at: 1, mode: "relaxed", model: "m", stage: "act", textMs: 5, headStart: "drop" });
+assert.equal(validTiming({ ...d.result(), headStart: "maybe" })!.headStart, undefined);
+
 console.log("voiceTiming checks passed");

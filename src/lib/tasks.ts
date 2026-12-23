@@ -28,6 +28,12 @@ export function nextKey(tasks: Task[]): string {
   return `${TASK_PREFIX}-${max + 1}`;
 }
 
+/** A task an agent should be working on (what the cloud desktop picks up). Never a proposed one. */
+export function waitingOnAgent(t: Task): boolean {
+  if (t.proposed || t.ownerId === "user") return false;
+  return t.status === "todo" || t.status === "in_progress" || (t.status === "in_review" && t.reviewStage === "agent");
+}
+
 /** Blockers that aren't done yet. */
 export function openBlockers(task: Task, tasks: Task[]): Task[] {
   return task.blockedBy

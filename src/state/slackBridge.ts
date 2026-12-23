@@ -10,6 +10,8 @@ import type { SlackRequest } from "../host/slackChannel";
 import type { Thread } from "../types";
 import { append, isApprovalLive, newThread, resolveApproval, runAgent, uid, updateThread } from "./actions";
 import { getState, subscribe } from "./store";
+import { backgroundShare, someoneAtPC } from "./planShare";
+import { holdingOffText } from "../lib/planShare";
 
 /** Past this, Slack hears "On it" so the silence isn't mistaken for nothing happening. */
 export const ON_IT_MS = 6000;
@@ -46,11 +48,14 @@ export function answerSlack(): () => void {
     const bot = getState().bots.find((b) => b.id === status?.botId);
     if (!bot) return reply(r.key, "The agent I'd pass this to isn't in Clowder any more. Pick one in Settings → Slack.");
     const threadId = threadFor(bot.id, r);
-    append(threadId, { id: uid("m"), author: "user", at: Date.now(), body: { kind: "text", text: r.text } });
+    // only the paired owner is heard: their words count as their own
+    append(threadId, { id: uid("m"), author: "user", at: Date.now(), typed: true, body: { kind: "text", text: r.text } });
     const onIt = setTimeout(() => reply(r.key, "On it. I'll reply here when it's done."), ON_IT_MS);
     try {
-      const outcome = await runAgent(threadId, 0);
+      // sent while nobody is at the PC: background work, kept under the ChatGPT plan share
+      const outcome = await runAgent(threadId, 0, undefined, { background: !(await someoneAtPC()) });
       if (outcome.ok && outcome.text.trim()) return reply(r.key, outcome.text);
+      if (outcome.refused === "plan" && outcome.wait) return reply(r.key, holdingOffText(outcome.wait, backgroundShare(), Date.now()));
       const last = getState().threads[threadId]?.messages.at(-1);
       reply(r.key, last?.body.kind === "error" ? `That didn't work: ${last.body.text}` : outcome.ok ? "Done." : "I couldn't finish that.");
     } finally {
@@ -94,7 +99,7 @@ export function answerSlack(): () => void {
       for (const m of t.messages.slice(-5)) {
         if (m.body.kind !== "approval" || m.body.status !== "pending" || asked.has(m.id) || !isApprovalLive(m.id)) continue;
         asked.set(m.id, t.slackKey!);
-        reply(t.slackKey!, `I need your OK first: ${m.body.summary}${m.body.preview ? `\n> ${m.body.preview.slice(0, 300).replace(/\n/g, "\n> ")}` : ""}\n${t.slackKey!.startsWith("dm:") ? "Reply *yes* or *no*." : "Reply in this thread with an @mention: *yes* or *no*."}`);
+        reply(t.slackKey!, `I need your OK first: ${m.body.summary}${m.body.held ? `\nHeld because: ${m.body.held.reasons.join(" · ")}` : ""}${m.body.preview ? `\n> ${m.body.preview.slice(0, 300).replace(/\n/g, "\n> ")}` : ""}\n${t.slackKey!.startsWith("dm:") ? "Reply *yes* or *no*." : "Reply in this thread with an @mention: *yes* or *no*."}`);
       }
     for (const id of [...asked.keys()]) if (!isApprovalLive(id)) asked.delete(id);
   };

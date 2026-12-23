@@ -728,3 +728,229 @@ const heardOf = (events: PipelineEvent[]) => events.filter((e): e is Extract<Pip
   assert.deepEqual(t.events, [{ kind: "barge" }]);
 }
 console.log("pipeline barge checks passed");
+
+/* ---- head start: partial transcripts at short pauses (2026-12-22) ---- */
+{
+  type Partial = Extract<PipelineEvent, { kind: "partial" }>;
+  const partials = (evs: PipelineEvent[]) => evs.filter((e) => e.kind === "partial") as Partial[];
+  const speak = (t: ReturnType<typeof make>, frames: number) => {
+    for (let i = 0; i < frames; i++) t.step({ speaking: true });
+  };
+  /** n quiet frames; the first is where the VAD stops speaking */
+  const pause = (t: ReturnType<typeof make>, n: number, seg?: number) => {
+    for (let i = 0; i < n; i++) t.step({ speaking: false, ...(seg && i === 5 ? { seg } : {}) });
+  };
+
+  // speech 1.2 s, quiet 400 ms -> one partial (seq 1, wake stripped); quiet 300 ms -> none yet
+  {
+    const lengths: number[] = [];
+    const t = make((a) => (lengths.push(a.length / FRAME), "Hey Chief, open my calendar"));
+    t.p.setHeadStart(true);
+    t.quiet(30); // quiet before "Hey Chief": only the last 3 quiet frames are kept with the request
+    speak(t, 6); // "Hey Chi-"
+    t.step({ wake: true, speaking: true }); // "-ef": the spotter fires
+    speak(t, 12);
+    pause(t, 3);
+    assert.deepEqual(partials(t.events), [], "quiet 300 ms: no partial");
+    pause(t, 1);
+    assert.deepEqual(partials(t.events), [{ kind: "partial", text: "open my calendar", seq: 1 }]);
+    assert.deepEqual(lengths, [26], "one decode of the raw audio: 3 quiet frames, the wake phrase, the speech and the pause");
+    pause(t, 3);
+    assert.equal(partials(t.events).length, 1, "once per pause");
+  }
+
+  // a second pause after only 300 ms of new speech -> no second partial; 600 ms in all -> seq 2
+  {
+    let n = 0;
+    const t = make(() => (++n === 1 ? "Hey Chief, email Sam" : "Hey Chief, email Sam and tell him I'm late"));
+    t.p.setHeadStart(true);
+    t.step({ wake: true });
+    speak(t, 12);
+    pause(t, 4);
+    speak(t, 3);
+    pause(t, 5);
+    assert.deepEqual(partials(t.events).map((p) => p.seq), [1], "300 ms of new speech: no second partial");
+    speak(t, 3);
+    pause(t, 4);
+    assert.deepEqual(partials(t.events), [
+      { kind: "partial", text: "email Sam", seq: 1 },
+      { kind: "partial", text: "email Sam and tell him I'm late", seq: 2 },
+    ]);
+  }
+  // 600 ms of new speech at once -> seq 2
+  {
+    const t = make(() => "Hey Chief, email Sam");
+    t.p.setHeadStart(true);
+    t.step({ wake: true });
+    speak(t, 12);
+    pause(t, 4);
+    speak(t, 6);
+    pause(t, 4);
+    assert.deepEqual(partials(t.events).map((p) => p.seq), [1, 2]);
+  }
+  // seq starts at 1 again for the next request
+  {
+    const t = make(() => "Hey Chief, open my calendar");
+    t.p.setHeadStart(true);
+    for (let r = 0; r < 2; r++) {
+      t.step({ wake: true });
+      speak(t, 12);
+      pause(t, 20, 12);
+    }
+    assert.deepEqual(partials(t.events).map((p) => p.seq), [1, 1]);
+    assert.equal(heardIn(t.events).length, 2);
+  }
+
+  // headStart off (the pipeline's default, and switched off again) -> no partial
+  for (const set of [undefined, false] as const) {
+    const t = make(() => "Hey Chief, open my calendar");
+    if (set === false) {
+      t.p.setHeadStart(true);
+      t.p.setHeadStart(false);
+    }
+    t.step({ wake: true });
+    speak(t, 12);
+    pause(t, 20, 12);
+    assert.deepEqual(partials(t.events), [], "head start off");
+    assert.equal(heardIn(t.events)[0]?.text, "open my calendar");
+  }
+
+  // no partial for a wake the words don't confirm (a TV, a conversation)
+  {
+    const t = make(() => "the news at ten tonight");
+    t.p.setHeadStart(true);
+    t.step({ wake: true });
+    speak(t, 12);
+    pause(t, 6);
+    assert.deepEqual(partials(t.events), [], "wake not confirmed");
+  }
+
+  // a talk-over, a follow-up and a push hold -> no partial; a push tap -> partial
+  {
+    const t = make(() => "wait, book the later one");
+    t.p.setHeadStart(true);
+    t.p.setBargeIn(true);
+    t.p.setSpeaking(true, "The cheapest flight leaves at nine.");
+    t.step({ seg: 10 });
+    assert.deepEqual(t.events, [{ kind: "barge" }]);
+    t.p.setSpeaking(false);
+    speak(t, 12);
+    pause(t, 6);
+    assert.deepEqual(partials(t.events), [], "talk-over");
+  }
+  {
+    const t = make(() => "yes, the second one please");
+    t.p.setHeadStart(true);
+    t.p.openFollowUp();
+    speak(t, 12);
+    pause(t, 6);
+    assert.deepEqual(partials(t.events), [], "follow-up");
+  }
+  {
+    const t = make(() => "open notepad and write a list");
+    t.p.setHeadStart(true);
+    t.p.startPush();
+    speak(t, 12);
+    pause(t, 6, 12);
+    assert.deepEqual(partials(t.events), [], "push held");
+    t.p.endPush(true);
+    pause(t, 2);
+    assert.deepEqual(partials(t.events), [], "push hold released");
+    assert.equal(heardIn(t.events).length, 1);
+  }
+  {
+    const t = make(() => "open notepad and write a list");
+    t.p.setHeadStart(true);
+    t.p.startPush();
+    t.p.endPush(false);
+    speak(t, 12);
+    pause(t, 4);
+    assert.deepEqual(partials(t.events), [{ kind: "partial", text: "open notepad and write a list", seq: 1 }], "push tap");
+  }
+
+  // the user stops after a partial -> heard has the partial's words, and nothing is decoded again
+  for (const times of [FULL_WAIT, DEFAULT_TIMES]) {
+    let calls = 0;
+    const t = make(() => (++calls === 1 ? "Hey Chief, open my calendar" : "Hey Chief, open my calendar."), undefined, times);
+    t.p.setHeadStart(true);
+    t.step({ wake: true });
+    speak(t, 12);
+    pause(t, 20, 12);
+    const h = heardIn(t.events);
+    assert.equal(h.length, 1);
+    assert.equal(h[0]!.text, partials(t.events)[0]!.text, "the same words");
+    assert.equal(h[0]!.wakeConfirmed, true);
+    assert.equal(calls, 1, "the transcriber isn't called again");
+  }
+  // speech after the partial (too little for another) -> finish decodes again
+  {
+    let calls = 0;
+    const t = make(() => (++calls === 1 ? "Hey Chief, open my calendar" : "Hey Chief, open my calendar for Friday"));
+    t.p.setHeadStart(true);
+    t.step({ wake: true });
+    speak(t, 12);
+    pause(t, 4);
+    speak(t, 3);
+    pause(t, 20, 15);
+    assert.equal(partials(t.events).length, 1);
+    assert.equal(heardIn(t.events)[0]?.text, "open my calendar for Friday");
+    assert.equal(calls, 2);
+  }
+  // review fix 1: chatter running into "Hi Chief" -> heard text and wakeConfirmed as with head start off
+  {
+    const run = (on: boolean) => {
+      const t = make((a) => (a.length === 12 * FRAME ? "Hi Chief, open my calendar" : "the weather today. Hi Chief, open my calendar"));
+      t.p.setHeadStart(on);
+      speak(t, 10); // chatter (a TV), straight into the wake
+      t.step({ wake: true, speaking: true });
+      speak(t, 12);
+      pause(t, 20, 12);
+      return t.events;
+    };
+    const off = heardIn(run(false))[0]!;
+    const onEvents = run(true);
+    const on = heardIn(onEvents)[0]!;
+    assert.equal(off.text, "open my calendar");
+    assert.equal(off.wakeConfirmed, true);
+    assert.deepEqual([on.text, on.wakeConfirmed], [off.text, off.wakeConfirmed], "no worse with head start on");
+    assert.deepEqual(partials(onEvents), [], "no partial without the wake phrase");
+  }
+  // the Chief's own voice (and its echo tail) is never kept as pre-roll
+  {
+    const lengths: number[] = [];
+    const t = make((a) => (lengths.push(a.length / FRAME), "Hey Chief, open my calendar"));
+    t.p.setHeadStart(true);
+    t.p.setSpeaking(true, "Here is your summary.");
+    speak(t, 5);
+    t.p.setSpeaking(false);
+    speak(t, 3); // inside the 300 ms echo tail
+    t.step({ wake: true, speaking: true });
+    speak(t, 12);
+    pause(t, 4);
+    assert.deepEqual(lengths, [17], "the wake frame, the speech and the pause only");
+  }
+  // review fix 2: switching head start off drops the pre-roll; nothing from before the off is prepended later
+  {
+    const lengths: number[] = [];
+    const t = make((a) => (lengths.push(a.length / FRAME), "Hey Chief, open my calendar"));
+    t.p.setHeadStart(true);
+    speak(t, 5); // kept as pre-roll
+    t.p.setHeadStart(false);
+    t.p.setHeadStart(true);
+    t.step({ wake: true, speaking: true });
+    speak(t, 12);
+    pause(t, 4);
+    assert.deepEqual(lengths, [17], "no frames from before the off");
+  }
+  // review fix 3: head start off at the start -> no raw copy, and switching it on mid-request gives no partial of half a clip
+  {
+    const t = make(() => "Hey Chief, open my calendar");
+    t.step({ wake: true, speaking: true });
+    t.p.setHeadStart(true);
+    speak(t, 12);
+    pause(t, 20, 12);
+    assert.deepEqual(partials(t.events), []);
+    assert.equal(heardIn(t.events)[0]?.text, "open my calendar");
+  }
+}
+console.log("pipeline head-start checks passed");

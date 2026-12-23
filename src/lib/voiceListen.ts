@@ -33,8 +33,10 @@ export interface VoiceListenSettings {
   riskJudge: boolean;
   /** talk over Chief: speaking while it talks stops it and is heard as a request; on by default */
   talkOver: boolean;
+  /** head start: the Chief starts on a request at a pause and waits for the user to finish before acting; on by default */
+  headStart: boolean;
 }
-export const DEFAULT_VOICE_SETTINGS: VoiceListenSettings = { enabled: false, deviceId: "", deviceLabel: "", muteUntil: 0, strictness: "normal", repeatBack: "relaxed", showPill: true, sounds: true, recognition: "local", wakeWord: true, pushToTalk: false, pushToTalkKeys: "Control+Alt+Space", sayProgress: true, riskJudge: true, talkOver: true };
+export const DEFAULT_VOICE_SETTINGS: VoiceListenSettings = { enabled: false, deviceId: "", deviceLabel: "", muteUntil: 0, strictness: "normal", repeatBack: "relaxed", showPill: true, sounds: true, recognition: "local", wakeWord: true, pushToTalk: false, pushToTalkKeys: "Control+Alt+Space", sayProgress: true, riskJudge: true, talkOver: true, headStart: true };
 
 /** The Groq account that cloud recognition uses: switched on and with a key. */
 export function groqReady(connections: ProviderConnection[]): ProviderConnection | undefined {
@@ -76,6 +78,11 @@ export interface VoiceHeard {
   pushed?: true;
   /** started by talking over Chief */
   barged?: true;
+}
+/** Head start: the words so far at a short pause (wake phrase stripped); seq starts at 1 per request. */
+export interface VoicePartial {
+  text: string;
+  seq: number;
 }
 /** A wake (or a follow-up window) that gave no words. */
 export interface VoiceMissed {

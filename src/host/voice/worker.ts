@@ -22,6 +22,8 @@ export type ToWorker =
   | { type: "wake-word"; on: boolean }
   /** talk over Chief: speech while it talks stops it and becomes a request */
   | { type: "barge-in"; on: boolean }
+  /** head start: report the words so far at each short pause */
+  | { type: "head-start"; on: boolean }
   | { type: "push-start" }
   | { type: "push-end"; hold: boolean };
 export type FromWorker =
@@ -30,6 +32,8 @@ export type FromWorker =
   | { type: "wake" }
   | { type: "push-listening" }
   | { type: "barge" }
+  /** head start: the words so far (wake phrase stripped), seq from 1 per request */
+  | { type: "partial"; text: string; seq: number }
   | { type: "heard"; text: string; seconds: number; followUp: boolean; voice: VoiceResult; score: number | null; endedMs: number; wakeConfirmed: boolean; audio?: Float32Array; pushed?: true; barged?: true }
   | { type: "nothing"; followUp: boolean; heard?: string; pushed?: true; barged?: true }
   | { type: "enrolled"; vector: number[]; seconds: number }
@@ -53,6 +57,7 @@ function toMessage(ev: PipelineEvent): FromWorker {
   if (ev.kind === "wake") return { type: "wake" };
   if (ev.kind === "push-listening") return { type: "push-listening" };
   if (ev.kind === "barge") return { type: "barge" };
+  if (ev.kind === "partial") return { type: "partial", text: ev.text, seq: ev.seq };
   if (ev.kind === "heard") return { type: "heard", text: ev.text, seconds: ev.seconds, followUp: ev.followUp, voice: ev.voice, score: ev.score, endedMs: ev.endedMs, wakeConfirmed: ev.wakeConfirmed, ...(ev.audio ? { audio: ev.audio } : {}), ...(ev.pushed ? { pushed: true as const } : {}), ...(ev.barged ? { barged: true as const } : {}) };
   if (ev.kind === "enrolled") return { type: "enrolled", vector: ev.vector, seconds: ev.seconds };
   if (ev.kind === "enroll-failed") return { type: "enroll-failed", message: ev.message };
@@ -111,6 +116,7 @@ parent.on("message", (e) => {
   else if (msg.type === "send-audio") pipeline?.setSendAudio(msg.on);
   else if (msg.type === "wake-word") pipeline?.setWakeWord(msg.on);
   else if (msg.type === "barge-in") pipeline?.setBargeIn(msg.on);
+  else if (msg.type === "head-start") pipeline?.setHeadStart(msg.on);
   else if (msg.type === "push-start") pipeline?.startPush();
   else if (msg.type === "push-end") pipeline?.endPush(msg.hold);
   else if (msg.type === "set-voiceprint") pipeline?.setVoiceprint(msg.vector ? Float32Array.from(msg.vector) : null);

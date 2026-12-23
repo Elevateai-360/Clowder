@@ -39,6 +39,8 @@ import { allConnections, modelRef } from "../lib/providers";
 import { formatUsd, priceFor, priceSource, spendSince, startOfMonth } from "../lib/pricing";
 import { forecastAll } from "../lib/costForecast";
 import { useForecastState } from "../state/costForecast";
+import { lookLine, planLook, PLAN_SHARE_CHOICES, shareSetting } from "../lib/planShare";
+import { usePlanShare } from "../state/planShare";
 import { updatesApi, useUpdates } from "../lib/updates";
 import { formatTokens, totalsByConnection } from "../lib/usage";
 import { removeKey, vaultStatus } from "../lib/vault";
@@ -52,6 +54,8 @@ import { judgeModelLabel, pickJudge } from "../lib/riskJudge";
 import type { Features, Theme } from "../types";
 import { BotApiSettings } from "./VoiceAndApi";
 import { TailscaleSettings } from "./TailscaleSettings";
+import { OutgoingEventsSettings } from "./OutgoingEventsSettings";
+import { OutsideAgentsSettings } from "./OutsideAgentsSettings";
 import { DevicesSection, useDevices } from "./CloudDesktop";
 import { PairedPhonesSection } from "./PairedPhones";
 import { SlackSection } from "./SlackSection";
@@ -507,6 +511,7 @@ function Spending() {
       <Title title="Spending" sub="Estimated from token counts in each response and the prices below. Your provider's bill is the source of truth." />
       <SpendDashboard />
       {connections.length === 0 && <p className="text-[12.5px] text-ink-tertiary">Connect a provider to start tracking spend.</p>}
+      <PlanShareGroup />
       {connections.length > 0 && (
         <Group title="This month">
           <div className="grid grid-cols-3 gap-px bg-white/[0.04]">
@@ -588,6 +593,46 @@ function Spending() {
         </Group>
       )}
     </>
+  );
+}
+
+/** Settings → Spending: how much of a ChatGPT plan background work may use, and how full each plan looks now. */
+function PlanShareGroup() {
+  const connections = useApp((s) => s.connections);
+  const pref = useApp((s) => s.prefs.backgroundPlanShare);
+  const plan = usePlanShare();
+  // redrawn every 30 s while open: resets pass and runs leave the 5-hour count without anything else changing
+  const [, redraw] = useState(0);
+  useEffect(() => {
+    const t = window.setInterval(() => redraw((n) => n + 1), 30_000);
+    return () => window.clearInterval(t);
+  }, []);
+  const plans = connections.filter((c) => c.kind === "chatgpt");
+  if (!plans.length) return null;
+  const share = shareSetting(pref);
+  const now = Date.now();
+  return (
+    <Group title="Background work on your ChatGPT plan">
+      <Row label="Background work may use up to" hint="Automations, the nightly memory review, and Bot API or Slack requests while nobody is at the PC. They wait (or use a backup model) once the plan is this full, so you can still chat. Your own chats are never held back.">
+        <Select value={String(share)} onChange={(e) => setPrefs({ backgroundPlanShare: Number(e.target.value) })} aria-label="How much of the ChatGPT plan background work may use" className={selectCls}>
+          {PLAN_SHARE_CHOICES.map((n) => (
+            <option key={n} value={n}>{n ? `${n}% of my plan` : "No limit"}</option>
+          ))}
+        </Select>
+      </Row>
+      {plans.map((c) => {
+        const look = planLook(plan, c.id, share, now);
+        return (
+          <div key={c.id} className="flex items-start gap-3 px-3.5 py-2.5">
+            <span className="mt-0.5 shrink-0"><BrandMark connection={c} size={16} /></span>
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-[13px] text-ink">{c.name}</p>
+              <p className={`mt-0.5 break-words text-[11.5px] leading-4 ${look.source === "limit" || (share && look.percent >= share) ? "text-[#f5a524]" : "text-ink-tertiary"}`}>{lookLine(look, now, share)}</p>
+            </div>
+          </div>
+        );
+      })}
+    </Group>
   );
 }
 
@@ -702,7 +747,13 @@ function FeaturesSection() {
       <Group title="Other apps">
         <BotApiSettings Row={Row} />
         <TailscaleSettings Row={Row} />
+        <OutgoingEventsSettings Row={Row} />
       </Group>
+      {window.desktop?.outside && (
+        <Group title="Outside agents (MCP)">
+          <OutsideAgentsSettings Row={Row} />
+        </Group>
+      )}
     </>
   );
 }

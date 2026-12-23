@@ -114,6 +114,24 @@ async function main(): Promise<void> {
   await wait(50);
   assert.deepEqual(replies.at(-1), { channel: "C1", text: "Summary.", threadTs: "5.0" });
 
+  // nobody at the PC and the agent's ChatGPT plan is over the background share: Slack hears when to ask again
+  {
+    const { notePlanSignal, resetPlanShare } = await import("./planShare");
+    const before = getState();
+    setState((s) => ({
+      connections: [...s.connections, { id: "gpt", name: "ChatGPT plan", kind: "chatgpt", baseUrl: "http://127.0.0.1:1", hasKey: true, createdAt: 0, enabled: true, background: true, models: [{ id: "g", label: "G" }] } as never],
+      bots: s.bots.map((b) => (b.id === slackBot ? { ...b, modelId: "gpt::g" } : b)),
+    }));
+    notePlanSignal("gpt", { kind: "limit" });
+    const count = runs.length;
+    request({ key: "dm:D9", text: "anything new?", channel: "D9" });
+    await wait(50);
+    assert.equal(runs.length, count, "no run started");
+    assert.match(replies.at(-1)!.text, /^Holding off: your ChatGPT plan reached its usage limit, background work is kept under 80%\. Ask again after .+\.$/);
+    resetPlanShare();
+    setState({ connections: before.connections, bots: before.bots });
+  }
+
   // the agent was deleted: Slack hears why
   slackBot = "gone";
   request({ key: "dm:D1", text: "hello", channel: "D1" });

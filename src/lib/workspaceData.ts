@@ -56,7 +56,8 @@ export function snapshotTables(): Record<string, Row[]> {
     messages,
     handoffs,
     usage: s.usage.map((u) => ({ connection: u.connectionId, model: u.model, agent: nameOf(u.botId), input: u.input, output: u.output, at: new Date(u.at).toISOString() })),
-    tasks: s.tasks.map((t) => ({
+    // proposed tasks are the user's to accept; agents don't see them
+    tasks: s.tasks.filter((t) => !t.proposed).map((t) => ({
       key: t.key,
       title: t.title,
       owner: nameOf(t.ownerId),
@@ -78,7 +79,8 @@ export function snapshotTables(): Record<string, Row[]> {
   };
 }
 
-export const BUILT_IN_TABLES = ["agents", "threads", "messages", "handoffs", "usage", "tasks", "goals", "automations"];
+// one list for the Data tab and for wrapping query results from imported files (src/lib/outsideData.ts)
+export { BUILT_IN_TABLES } from "./outsideData";
 
 // alasql can read and write files and URLs (CSV(), INTO XLSX(), REQUIRE…) and change tables
 const FORBIDDEN = /\b(INTO|CSV|TSV|TAB|XLSX?|JSON|TXT|FILE|HTML|ATTACH|DETACH|REQUIRE|SOURCE|LOAD|CREATE|DROP|INSERT|UPDATE|DELETE|ALTER|TRUNCATE|DECLARE|EXEC|SET|USE|RECORDSET|PROMISE|ASSERT)\b|[`;]|->/i;

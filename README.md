@@ -29,6 +29,7 @@ flow diagrams, a code map and where each feature lives.
 - [How it works](#how-it-works)
 - [Where your data lives](#where-your-data-lives)
 - [Troubleshooting](#troubleshooting)
+- [Security](#security)
 
 ---
 
@@ -168,8 +169,9 @@ Download the latest version from the GitHub **Releases** page:
 
 Installed copies check for updates at launch and every few hours.
 
-> macOS builds are not signed yet. Right-click the app and choose **Open** the
-> first time.
+> macOS builds are not signed yet. The first time, macOS blocks the app: open
+> **System Settings → Privacy & Security** and click **Open Anyway**
+> ([details](docs/troubleshooting.md#macos-says-clowder-cant-be-opened-or-could-not-be-verified)).
 
 ## First run
 
@@ -219,6 +221,7 @@ host) only works in the desktop app. Both dev servers bind to `127.0.0.1` only.
 | `npm run desktop` | Build the host bundle, start Vite and open the Electron window |
 | `npm run dev` | Vite dev server for the interface (port 5211) |
 | `npm run typecheck` | TypeScript check, no output files |
+| `npm run checks` | Run the `*.check.*` tests (`npm run checks -- name` runs only those; `npm run checks -- --all` includes the ones that need hardware) |
 | `npm run build` | Typecheck, build the interface into `dist/`, bundle the host |
 | `npm run build:host` | Bundle `src/host` into `electron/host.cjs` only |
 | `npm run preview` | Serve the built interface (port 5212) |
@@ -382,23 +385,14 @@ Import & export can back it up and restore it.
 
 ## Troubleshooting
 
-- **"Clowder cannot save chats" at startup.** The app checks its data folder
-  before opening a chat session. On Windows, a development Electron executable
-  in a folder marked Low integrity cannot write to a normal user profile, even
-  when the folder permissions grant access. Open the installed Clowder shortcut;
-  keep your existing data folder and avoid weakening its permissions. Run
-  `node scripts/profile-storage.check.cjs` to check the startup guard.
-- **Sign-in waits forever.** If no browser opened, click **Copy the sign-in link**
-  and paste it into your browser. If the browser ends up on another page, check
-  that `http://127.0.0.1:53682/auth/callback` is in Supabase's Redirect URLs.
-- **"Port 53682 is busy".** Another program is using the sign-in port; close it and
-  try again.
-- **Agents answer with a demo message.** No AI account is connected yet: open the
-  model menu → **Manage AI accounts**.
-- **A shared agent doesn't appear.** Shares go to the exact Google email they were
-  sent to. Make sure you're signed in with that account, then click away from the
-  Clowder window and back to check again.
-- **Something else.** Check `startup.log` in the data folder.
+See [docs/troubleshooting.md](docs/troubleshooting.md): what to do when sign-in
+waits, agents give demo replies, macOS won't open the app, voice won't start, a port
+is busy, and more, plus the features that haven't been tested on real hardware yet.
+
+## Security
+
+To report a security problem, please don't open an issue. See
+[SECURITY.md](SECURITY.md).
 
 ## License
 

@@ -89,6 +89,14 @@ export class ScreenLease {
     });
   }
 
+  /** Take the screen only if it's free with nobody in line (or already this run's); never waits in line. */
+  tryTake(runId: string, name?: string): boolean {
+    if (this.current?.runId === runId) return true;
+    if (this.current || this.queue.length) return false;
+    this.grant(runId, name || "another agent");
+    return true;
+  }
+
   /** The holder started a screen step: its lease doesn't run out until the step ends. */
   begin(runId: string): void {
     if (this.current?.runId !== runId) return;
@@ -107,6 +115,14 @@ export class ScreenLease {
   /** The holder made a screen action: restart its idle count. */
   touch(runId: string): void {
     if (this.current?.runId === runId && this.busy === 0) this.startIdle();
+  }
+
+  /** Give back a screen taken for one step (a held run's read): only if this run has it and no screen step of it is
+   *  in progress; otherwise a no-op that returns false. */
+  releaseIfIdle(runId: string): boolean {
+    if (this.current?.runId !== runId || this.busy > 0) return false;
+    this.release(runId);
+    return true;
   }
 
   /** The run ended (or its lease ran out): hand the screen on, or leave the line. */
