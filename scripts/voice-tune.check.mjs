@@ -11,7 +11,8 @@ assert.equal(chooseEarly(run({ 700: ["01"], 900: ["01"], 1100: ["02"] })), null)
 assert.equal(chooseEarly(run({ null: ["02"], 700: ["02"] })), 700); // the 1.5 s wait cuts that one off too
 assert.equal(chooseEarly([]), null); // nothing recorded proves nothing
 assert.equal(insideGitRepo(import.meta.dirname), true);
-assert.equal(insideGitRepo("C:/"), false);
+// the drive or filesystem root: outside any repo on every OS ("C:/" is a relative path on Linux and macOS)
+assert.equal(insideGitRepo(path.parse(import.meta.dirname).root), false);
 // recording sets: the default keeps today's folder and lines; a named set gets its own of both
 {
   const base = path.join("C:/rec", "clowder-voice-tuning");

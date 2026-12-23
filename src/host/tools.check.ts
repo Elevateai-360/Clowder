@@ -73,10 +73,15 @@ async function main() {
     const ask = (kind: string, modelId: string) => ({ ...request, connection: { kind }, modelId, tools: { ...request.tools, disabled: false, computer: true } }) as unknown as RunRequest;
     const names = async (r: RunRequest) => (await buildHostTools(r, "openai", files, new AbortController().signal)).tools.map((t) => t.name);
     const withVision = await names(ask("openai", "gpt-5.2"));
-    for (const n of SIX) assert.ok(withVision.includes(n), n + " offered to a vision model");
     const without = await names(ask("openrouter", "deepseek-reasoner"));
-    for (const n of SIX) assert.ok(!without.includes(n), n + " hidden from a text-only model");
-    assert.ok(without.includes("computer_click"), "the control tools stay");
+    if (computerSupported(process.platform)) {
+      for (const n of SIX) assert.ok(withVision.includes(n), n + " offered to a vision model");
+      for (const n of SIX) assert.ok(!without.includes(n), n + " hidden from a text-only model");
+      assert.ok(without.includes("computer_click"), "the control tools stay");
+    } else {
+      // no This PC here (Linux): neither the screen tools nor the control tools are offered
+      for (const n of [...SIX, "computer_click"]) assert.ok(!withVision.includes(n), n + " not offered where This PC isn't supported");
+    }
     assert.equal(toolKeyFor("screen_look"), "computer.read");
     assert.equal(toolKeyFor("screen_zoom"), "computer.read", "zoom only captures, like a look");
     for (const n of SIX.slice(1, 5)) assert.equal(toolKeyFor(n), "computer.act", n);
